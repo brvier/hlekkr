@@ -156,9 +156,6 @@ func TestPairingBetweenDaemons(t *testing.T) {
 	if join.Kind != "join" {
 		t.Fatalf("join %+v", join)
 	}
-	if out, err := a.ctl("adopt", join.Payload, "--trust", "untrusted", "--folder", "f"); err == nil || !strings.Contains(out, "vault") {
-		t.Fatalf("folder shared with an untrusted device before phase 4: %v\n%s", err, out)
-	}
 	out = a.mustCtl("adopt", join.Payload, "--trust", "untrusted")
 	if !strings.Contains(out, "gamma") || !strings.Contains(out, "non fiable") {
 		t.Fatalf("adopt: %s", out)

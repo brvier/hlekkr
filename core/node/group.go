@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"hlekkr/core/config"
+	"hlekkr/core/engine"
 	"hlekkr/core/identity"
 	"hlekkr/core/model"
 	"hlekkr/core/pairing"
@@ -139,6 +140,15 @@ func (n *Node) handleStatements(from identity.DeviceID, sts []*pb.SignedStatemen
 	n.saveGroup()
 	for _, st := range accepted {
 		n.relay(st, from)
+		if st.IsAnnounce() && st.Subject == n.id.ID {
+			// This device just learned it is an untrusted node: folders
+			// offered before become vaults.
+			for _, o := range n.model.Offered() {
+				if id, err := identity.ParseDeviceID(o.Device); err == nil {
+					n.folderOffered(id, o.ID)
+				}
+			}
+		}
 	}
 }
 
@@ -316,7 +326,7 @@ func (n *Node) forgetPeer(id identity.DeviceID, d model.Device) {
 	delete(n.discovered, id)
 	n.mu.Unlock()
 	for _, fc := range changed {
-		if d.Trust == model.Trusted {
+		if d.Trust == model.Trusted && fc.Type != engine.Vault.String() {
 			n.needKeyRotation(fc.ID, id, d.Name)
 		}
 		n.restartFolder(fc)

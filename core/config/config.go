@@ -83,11 +83,13 @@ type Peer struct {
 	IntroducedBy string `toml:"introduced_by,omitempty"`
 }
 
-// Folder is a synchronized folder.
+// Folder is a synchronized folder. A folder of type "vault" is kept by an
+// untrusted node for its trusted devices: it has no path, only encrypted
+// copies in the state directory (SPEC.md §14).
 type Folder struct {
 	ID      string   `toml:"id"`
 	Label   string   `toml:"label"`
-	Path    string   `toml:"path"`
+	Path    string   `toml:"path,omitempty"`
 	Type    string   `toml:"type"`
 	Devices []string `toml:"devices"`
 	Ignore  []string `toml:"ignore,omitempty"`
@@ -178,13 +180,20 @@ func (c *Config) Validate() error {
 			errs = append(errs, fmt.Errorf("folder %s listed twice", f.ID))
 		}
 		ids[f.ID] = true
-		if _, err := engine.ParseFolderType(f.Type); err != nil {
-			errs = append(errs, fmt.Errorf("folder %s: %w", f.ID, err))
-		}
-		p, err := ExpandPath(f.Path)
+		ft, err := engine.ParseFolderType(f.Type)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("folder %s: %w", f.ID, err))
-		} else {
+		}
+		vault := err == nil && ft == engine.Vault
+		switch {
+		case vault && f.Path != "":
+			errs = append(errs, fmt.Errorf("folder %s: a vault has no path, its encrypted copies live in the state directory", f.ID))
+		case !vault:
+			p, err := ExpandPath(f.Path)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("folder %s: %w", f.ID, err))
+				break
+			}
 			for other, op := range paths {
 				if p == op || strings.HasPrefix(p, op+"/") || strings.HasPrefix(op, p+"/") {
 					errs = append(errs, fmt.Errorf("folder %s: path overlaps folder %s", f.ID, other))
@@ -198,18 +207,17 @@ func (c *Config) Validate() error {
 				errs = append(errs, fmt.Errorf("folder %s: device %q: %w", f.ID, d, err))
 			} else if !peers[id] {
 				errs = append(errs, fmt.Errorf("folder %s: device %s is not a known peer", f.ID, id.Short()))
-			} else if untrusted[id] {
-				errs = append(errs, fmt.Errorf("folder %s: device %s is untrusted: %w", f.ID, id.Short(), ErrUntrustedShare))
+			} else if vault && untrusted[id] {
+				errs = append(errs, fmt.Errorf("folder %s: device %s: %w", f.ID, id.Short(), ErrVaultUntrusted))
 			}
 		}
 	}
 	return errors.Join(errs...)
 }
 
-// ErrUntrustedShare: an untrusted device may only keep encrypted copies, in
-// vault mode, which does not exist yet (SPEC.md phase 4). Until then no
-// folder is shared with it.
-var ErrUntrustedShare = errors.New("folders can only be shared with an untrusted device in vault mode, not available yet")
+// ErrVaultUntrusted: a vault is kept for trusted devices only; two untrusted
+// nodes never exchange anything (SPEC.md §14).
+var ErrVaultUntrusted = errors.New("a vault is only shared with trusted devices")
 
 // ExpandPath resolves "~/" and requires an absolute path.
 func ExpandPath(p string) (string, error) {

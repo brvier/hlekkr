@@ -1243,6 +1243,11 @@ type ClusterFolder struct {
 	// Folder keys, only ever sent to trusted devices (docs/CRYPTO.md §6.1).
 	Keys          []*FolderKey `protobuf:"bytes,8,rep,name=keys,proto3" json:"keys,omitempty"`
 	KeyGeneration uint32       `protobuf:"varint,9,opt,name=key_generation,json=keyGeneration,proto3" json:"key_generation,omitempty"`
+	// Sent by an untrusted node: key IDs it no longer accepts (§6.6).
+	RetiredKeys [][]byte `protobuf:"bytes,10,rep,name=retired_keys,json=retiredKeys,proto3" json:"retired_keys,omitempty"`
+	// The sender asks for the recipient's whole index again, from
+	// peer_max_sequence (it can now read entries it could not, §6.6).
+	Resend        bool `protobuf:"varint,11,opt,name=resend,proto3" json:"resend,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1340,6 +1345,20 @@ func (x *ClusterFolder) GetKeyGeneration() uint32 {
 	return 0
 }
 
+func (x *ClusterFolder) GetRetiredKeys() [][]byte {
+	if x != nil {
+		return x.RetiredKeys
+	}
+	return nil
+}
+
+func (x *ClusterFolder) GetResend() bool {
+	if x != nil {
+		return x.Resend
+	}
+	return false
+}
+
 type ClusterConfig struct {
 	state      protoimpl.MessageState `protogen:"open.v1"`
 	DeviceName string                 `protobuf:"bytes,1,opt,name=device_name,json=deviceName,proto3" json:"device_name,omitempty"`
@@ -1348,7 +1367,9 @@ type ClusterConfig struct {
 	Hub        bool                   `protobuf:"varint,4,opt,name=hub,proto3" json:"hub,omitempty"`
 	// Statements the sender knows, so that announcements and revocations reach
 	// every member, through any path.
-	Statements    []*SignedStatement `protobuf:"bytes,5,rep,name=statements,proto3" json:"statements,omitempty"`
+	Statements []*SignedStatement `protobuf:"bytes,5,rep,name=statements,proto3" json:"statements,omitempty"`
+	// Public records of the recovery sheets known to the sender (§6.7).
+	Recovery      []*RecoveryRecord `protobuf:"bytes,6,rep,name=recovery,proto3" json:"recovery,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1414,6 +1435,13 @@ func (x *ClusterConfig) GetHub() bool {
 func (x *ClusterConfig) GetStatements() []*SignedStatement {
 	if x != nil {
 		return x.Statements
+	}
+	return nil
+}
+
+func (x *ClusterConfig) GetRecovery() []*RecoveryRecord {
+	if x != nil {
+		return x.Recovery
 	}
 	return nil
 }
@@ -1829,6 +1857,7 @@ type Envelope struct {
 	Version       *Vector                `protobuf:"bytes,4,opt,name=version,proto3" json:"version,omitempty"`
 	Deleted       bool                   `protobuf:"varint,5,opt,name=deleted,proto3" json:"deleted,omitempty"`
 	Blocks        []*EncryptedBlock      `protobuf:"bytes,6,rep,name=blocks,proto3" json:"blocks,omitempty"`
+	KeyId         []byte                 `protobuf:"bytes,7,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"` // identifies the folder key that sealed the entry
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1901,6 +1930,13 @@ func (x *Envelope) GetDeleted() bool {
 func (x *Envelope) GetBlocks() []*EncryptedBlock {
 	if x != nil {
 		return x.Blocks
+	}
+	return nil
+}
+
+func (x *Envelope) GetKeyId() []byte {
+	if x != nil {
+		return x.KeyId
 	}
 	return nil
 }
@@ -2025,14 +2061,16 @@ func (x *SealedIndexUpdate) GetFiles() []*SealedFile {
 	return nil
 }
 
-// Asks an untrusted node to forget every entry and block of generations below
-// the given one (after a key rotation).
+// Asks an untrusted node to forget every entry sealed with another key than
+// keep_key_id whose generation is at most the given one, and to refuse such
+// keys from then on (docs/CRYPTO.md §6.6).
 type VaultPurge struct {
-	state           protoimpl.MessageState `protogen:"open.v1"`
-	Folder          string                 `protobuf:"bytes,1,opt,name=folder,proto3" json:"folder,omitempty"`
-	BelowGeneration uint32                 `protobuf:"varint,2,opt,name=below_generation,json=belowGeneration,proto3" json:"below_generation,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Folder        string                 `protobuf:"bytes,1,opt,name=folder,proto3" json:"folder,omitempty"`
+	Generation    uint32                 `protobuf:"varint,2,opt,name=generation,proto3" json:"generation,omitempty"`
+	KeepKeyId     []byte                 `protobuf:"bytes,3,opt,name=keep_key_id,json=keepKeyId,proto3" json:"keep_key_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *VaultPurge) Reset() {
@@ -2072,11 +2110,382 @@ func (x *VaultPurge) GetFolder() string {
 	return ""
 }
 
-func (x *VaultPurge) GetBelowGeneration() uint32 {
+func (x *VaultPurge) GetGeneration() uint32 {
 	if x != nil {
-		return x.BelowGeneration
+		return x.Generation
 	}
 	return 0
+}
+
+func (x *VaultPurge) GetKeepKeyId() []byte {
+	if x != nil {
+		return x.KeepKeyId
+	}
+	return nil
+}
+
+// RecoveryRecord is the public part of a recovery sheet (docs/CRYPTO.md §6.7).
+type RecoveryRecord struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Ed25519Public []byte                 `protobuf:"bytes,1,opt,name=ed25519_public,json=ed25519Public,proto3" json:"ed25519_public,omitempty"`
+	MldsaPublic   []byte                 `protobuf:"bytes,2,opt,name=mldsa_public,json=mldsaPublic,proto3" json:"mldsa_public,omitempty"`
+	CreatedNs     int64                  `protobuf:"varint,3,opt,name=created_ns,json=createdNs,proto3" json:"created_ns,omitempty"`
+	Keys          []*CoveredKey          `protobuf:"bytes,4,rep,name=keys,proto3" json:"keys,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RecoveryRecord) Reset() {
+	*x = RecoveryRecord{}
+	mi := &file_core_protocol_pb_hlekkr_proto_msgTypes[23]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RecoveryRecord) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RecoveryRecord) ProtoMessage() {}
+
+func (x *RecoveryRecord) ProtoReflect() protoreflect.Message {
+	mi := &file_core_protocol_pb_hlekkr_proto_msgTypes[23]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RecoveryRecord.ProtoReflect.Descriptor instead.
+func (*RecoveryRecord) Descriptor() ([]byte, []int) {
+	return file_core_protocol_pb_hlekkr_proto_rawDescGZIP(), []int{23}
+}
+
+func (x *RecoveryRecord) GetEd25519Public() []byte {
+	if x != nil {
+		return x.Ed25519Public
+	}
+	return nil
+}
+
+func (x *RecoveryRecord) GetMldsaPublic() []byte {
+	if x != nil {
+		return x.MldsaPublic
+	}
+	return nil
+}
+
+func (x *RecoveryRecord) GetCreatedNs() int64 {
+	if x != nil {
+		return x.CreatedNs
+	}
+	return 0
+}
+
+func (x *RecoveryRecord) GetKeys() []*CoveredKey {
+	if x != nil {
+		return x.Keys
+	}
+	return nil
+}
+
+type CoveredKey struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Folder        string                 `protobuf:"bytes,1,opt,name=folder,proto3" json:"folder,omitempty"`
+	KeyId         []byte                 `protobuf:"bytes,2,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CoveredKey) Reset() {
+	*x = CoveredKey{}
+	mi := &file_core_protocol_pb_hlekkr_proto_msgTypes[24]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CoveredKey) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CoveredKey) ProtoMessage() {}
+
+func (x *CoveredKey) ProtoReflect() protoreflect.Message {
+	mi := &file_core_protocol_pb_hlekkr_proto_msgTypes[24]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CoveredKey.ProtoReflect.Descriptor instead.
+func (*CoveredKey) Descriptor() ([]byte, []int) {
+	return file_core_protocol_pb_hlekkr_proto_rawDescGZIP(), []int{24}
+}
+
+func (x *CoveredKey) GetFolder() string {
+	if x != nil {
+		return x.Folder
+	}
+	return ""
+}
+
+func (x *CoveredKey) GetKeyId() []byte {
+	if x != nil {
+		return x.KeyId
+	}
+	return nil
+}
+
+// RecoverySheet is printed, never sent over the network.
+type RecoverySheet struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Secret        []byte                 `protobuf:"bytes,1,opt,name=secret,proto3" json:"secret,omitempty"`
+	Folders       []*SheetFolder         `protobuf:"bytes,2,rep,name=folders,proto3" json:"folders,omitempty"`
+	Nodes         []*SheetNode           `protobuf:"bytes,3,rep,name=nodes,proto3" json:"nodes,omitempty"`
+	CreatedNs     int64                  `protobuf:"varint,4,opt,name=created_ns,json=createdNs,proto3" json:"created_ns,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RecoverySheet) Reset() {
+	*x = RecoverySheet{}
+	mi := &file_core_protocol_pb_hlekkr_proto_msgTypes[25]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RecoverySheet) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RecoverySheet) ProtoMessage() {}
+
+func (x *RecoverySheet) ProtoReflect() protoreflect.Message {
+	mi := &file_core_protocol_pb_hlekkr_proto_msgTypes[25]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RecoverySheet.ProtoReflect.Descriptor instead.
+func (*RecoverySheet) Descriptor() ([]byte, []int) {
+	return file_core_protocol_pb_hlekkr_proto_rawDescGZIP(), []int{25}
+}
+
+func (x *RecoverySheet) GetSecret() []byte {
+	if x != nil {
+		return x.Secret
+	}
+	return nil
+}
+
+func (x *RecoverySheet) GetFolders() []*SheetFolder {
+	if x != nil {
+		return x.Folders
+	}
+	return nil
+}
+
+func (x *RecoverySheet) GetNodes() []*SheetNode {
+	if x != nil {
+		return x.Nodes
+	}
+	return nil
+}
+
+func (x *RecoverySheet) GetCreatedNs() int64 {
+	if x != nil {
+		return x.CreatedNs
+	}
+	return 0
+}
+
+type SheetFolder struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Label         string                 `protobuf:"bytes,2,opt,name=label,proto3" json:"label,omitempty"`
+	Keys          []*FolderKey           `protobuf:"bytes,3,rep,name=keys,proto3" json:"keys,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SheetFolder) Reset() {
+	*x = SheetFolder{}
+	mi := &file_core_protocol_pb_hlekkr_proto_msgTypes[26]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SheetFolder) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SheetFolder) ProtoMessage() {}
+
+func (x *SheetFolder) ProtoReflect() protoreflect.Message {
+	mi := &file_core_protocol_pb_hlekkr_proto_msgTypes[26]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SheetFolder.ProtoReflect.Descriptor instead.
+func (*SheetFolder) Descriptor() ([]byte, []int) {
+	return file_core_protocol_pb_hlekkr_proto_rawDescGZIP(), []int{26}
+}
+
+func (x *SheetFolder) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *SheetFolder) GetLabel() string {
+	if x != nil {
+		return x.Label
+	}
+	return ""
+}
+
+func (x *SheetFolder) GetKeys() []*FolderKey {
+	if x != nil {
+		return x.Keys
+	}
+	return nil
+}
+
+type SheetNode struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	DeviceId      []byte                 `protobuf:"bytes,1,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
+	Addresses     []string               `protobuf:"bytes,2,rep,name=addresses,proto3" json:"addresses,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SheetNode) Reset() {
+	*x = SheetNode{}
+	mi := &file_core_protocol_pb_hlekkr_proto_msgTypes[27]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SheetNode) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SheetNode) ProtoMessage() {}
+
+func (x *SheetNode) ProtoReflect() protoreflect.Message {
+	mi := &file_core_protocol_pb_hlekkr_proto_msgTypes[27]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SheetNode.ProtoReflect.Descriptor instead.
+func (*SheetNode) Descriptor() ([]byte, []int) {
+	return file_core_protocol_pb_hlekkr_proto_rawDescGZIP(), []int{27}
+}
+
+func (x *SheetNode) GetDeviceId() []byte {
+	if x != nil {
+		return x.DeviceId
+	}
+	return nil
+}
+
+func (x *SheetNode) GetAddresses() []string {
+	if x != nil {
+		return x.Addresses
+	}
+	return nil
+}
+
+// RecoveryProof travels in Auth.recovery_proof: a dual signature of the
+// channel binding by the key pair derived from a sheet's secret.
+type RecoveryProof struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Ed25519Public []byte                 `protobuf:"bytes,1,opt,name=ed25519_public,json=ed25519Public,proto3" json:"ed25519_public,omitempty"`
+	SigEd25519    []byte                 `protobuf:"bytes,2,opt,name=sig_ed25519,json=sigEd25519,proto3" json:"sig_ed25519,omitempty"`
+	SigMldsa      []byte                 `protobuf:"bytes,3,opt,name=sig_mldsa,json=sigMldsa,proto3" json:"sig_mldsa,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RecoveryProof) Reset() {
+	*x = RecoveryProof{}
+	mi := &file_core_protocol_pb_hlekkr_proto_msgTypes[28]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RecoveryProof) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RecoveryProof) ProtoMessage() {}
+
+func (x *RecoveryProof) ProtoReflect() protoreflect.Message {
+	mi := &file_core_protocol_pb_hlekkr_proto_msgTypes[28]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RecoveryProof.ProtoReflect.Descriptor instead.
+func (*RecoveryProof) Descriptor() ([]byte, []int) {
+	return file_core_protocol_pb_hlekkr_proto_rawDescGZIP(), []int{28}
+}
+
+func (x *RecoveryProof) GetEd25519Public() []byte {
+	if x != nil {
+		return x.Ed25519Public
+	}
+	return nil
+}
+
+func (x *RecoveryProof) GetSigEd25519() []byte {
+	if x != nil {
+		return x.SigEd25519
+	}
+	return nil
+}
+
+func (x *RecoveryProof) GetSigMldsa() []byte {
+	if x != nil {
+		return x.SigMldsa
+	}
+	return nil
 }
 
 type BlockRequest struct {
@@ -2094,7 +2503,7 @@ type BlockRequest struct {
 
 func (x *BlockRequest) Reset() {
 	*x = BlockRequest{}
-	mi := &file_core_protocol_pb_hlekkr_proto_msgTypes[23]
+	mi := &file_core_protocol_pb_hlekkr_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2106,7 +2515,7 @@ func (x *BlockRequest) String() string {
 func (*BlockRequest) ProtoMessage() {}
 
 func (x *BlockRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_core_protocol_pb_hlekkr_proto_msgTypes[23]
+	mi := &file_core_protocol_pb_hlekkr_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2119,7 +2528,7 @@ func (x *BlockRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BlockRequest.ProtoReflect.Descriptor instead.
 func (*BlockRequest) Descriptor() ([]byte, []int) {
-	return file_core_protocol_pb_hlekkr_proto_rawDescGZIP(), []int{23}
+	return file_core_protocol_pb_hlekkr_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *BlockRequest) GetId() uint64 {
@@ -2182,7 +2591,7 @@ type BlockResponse struct {
 
 func (x *BlockResponse) Reset() {
 	*x = BlockResponse{}
-	mi := &file_core_protocol_pb_hlekkr_proto_msgTypes[24]
+	mi := &file_core_protocol_pb_hlekkr_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2194,7 +2603,7 @@ func (x *BlockResponse) String() string {
 func (*BlockResponse) ProtoMessage() {}
 
 func (x *BlockResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_core_protocol_pb_hlekkr_proto_msgTypes[24]
+	mi := &file_core_protocol_pb_hlekkr_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2207,7 +2616,7 @@ func (x *BlockResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BlockResponse.ProtoReflect.Descriptor instead.
 func (*BlockResponse) Descriptor() ([]byte, []int) {
-	return file_core_protocol_pb_hlekkr_proto_rawDescGZIP(), []int{24}
+	return file_core_protocol_pb_hlekkr_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *BlockResponse) GetId() uint64 {
@@ -2318,7 +2727,7 @@ const file_core_protocol_pb_hlekkr_proto_rawDesc = "" +
 	"\n" +
 	"generation\x18\x01 \x01(\rR\n" +
 	"generation\x12\x10\n" +
-	"\x03key\x18\x02 \x01(\fR\x03key\"\xb6\x02\n" +
+	"\x03key\x18\x02 \x01(\fR\x03key\"\xf1\x02\n" +
 	"\rClusterFolder\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
 	"\x05label\x18\x02 \x01(\tR\x05label\x12)\n" +
@@ -2328,7 +2737,10 @@ const file_core_protocol_pb_hlekkr_proto_rawDesc = "" +
 	"\rpeer_index_id\x18\x06 \x01(\fR\vpeerIndexId\x12*\n" +
 	"\x11peer_max_sequence\x18\a \x01(\x04R\x0fpeerMaxSequence\x12(\n" +
 	"\x04keys\x18\b \x03(\v2\x14.hlekkr.v1.FolderKeyR\x04keys\x12%\n" +
-	"\x0ekey_generation\x18\t \x01(\rR\rkeyGeneration\"\xd0\x01\n" +
+	"\x0ekey_generation\x18\t \x01(\rR\rkeyGeneration\x12!\n" +
+	"\fretired_keys\x18\n" +
+	" \x03(\fR\vretiredKeys\x12\x16\n" +
+	"\x06resend\x18\v \x01(\bR\x06resend\"\x87\x02\n" +
 	"\rClusterConfig\x12\x1f\n" +
 	"\vdevice_name\x18\x01 \x01(\tR\n" +
 	"deviceName\x122\n" +
@@ -2337,7 +2749,8 @@ const file_core_protocol_pb_hlekkr_proto_rawDesc = "" +
 	"\x03hub\x18\x04 \x01(\bR\x03hub\x12:\n" +
 	"\n" +
 	"statements\x18\x05 \x03(\v2\x1a.hlekkr.v1.SignedStatementR\n" +
-	"statements\"/\n" +
+	"statements\x125\n" +
+	"\brecovery\x18\x06 \x03(\v2\x19.hlekkr.v1.RecoveryRecordR\brecovery\"/\n" +
 	"\aCounter\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\x04R\x05value\"8\n" +
@@ -2369,7 +2782,7 @@ const file_core_protocol_pb_hlekkr_proto_rawDesc = "" +
 	"\x05files\x18\x03 \x03(\v2\x13.hlekkr.v1.FileInfoR\x05files\"4\n" +
 	"\x0eEncryptedBlock\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\fR\x02id\x12\x12\n" +
-	"\x04size\x18\x02 \x01(\rR\x04size\"\xd5\x01\n" +
+	"\x04size\x18\x02 \x01(\rR\x04size\"\xec\x01\n" +
 	"\bEnvelope\x12\x16\n" +
 	"\x06folder\x18\x01 \x01(\tR\x06folder\x12\x17\n" +
 	"\afile_id\x18\x02 \x01(\fR\x06fileId\x12\x1e\n" +
@@ -2378,7 +2791,8 @@ const file_core_protocol_pb_hlekkr_proto_rawDesc = "" +
 	"generation\x12+\n" +
 	"\aversion\x18\x04 \x01(\v2\x11.hlekkr.v1.VectorR\aversion\x12\x18\n" +
 	"\adeleted\x18\x05 \x01(\bR\adeleted\x121\n" +
-	"\x06blocks\x18\x06 \x03(\v2\x19.hlekkr.v1.EncryptedBlockR\x06blocks\"\\\n" +
+	"\x06blocks\x18\x06 \x03(\v2\x19.hlekkr.v1.EncryptedBlockR\x06blocks\x12\x15\n" +
+	"\x06key_id\x18\a \x01(\fR\x05keyId\"\\\n" +
 	"\n" +
 	"SealedFile\x12\x1a\n" +
 	"\benvelope\x18\x01 \x01(\fR\benvelope\x12\x16\n" +
@@ -2387,11 +2801,42 @@ const file_core_protocol_pb_hlekkr_proto_rawDesc = "" +
 	"\x11SealedIndexUpdate\x12\x16\n" +
 	"\x06folder\x18\x01 \x01(\tR\x06folder\x12\x19\n" +
 	"\bindex_id\x18\x02 \x01(\fR\aindexId\x12+\n" +
-	"\x05files\x18\x03 \x03(\v2\x15.hlekkr.v1.SealedFileR\x05files\"O\n" +
+	"\x05files\x18\x03 \x03(\v2\x15.hlekkr.v1.SealedFileR\x05files\"d\n" +
 	"\n" +
 	"VaultPurge\x12\x16\n" +
-	"\x06folder\x18\x01 \x01(\tR\x06folder\x12)\n" +
-	"\x10below_generation\x18\x02 \x01(\rR\x0fbelowGeneration\"\xa8\x01\n" +
+	"\x06folder\x18\x01 \x01(\tR\x06folder\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x02 \x01(\rR\n" +
+	"generation\x12\x1e\n" +
+	"\vkeep_key_id\x18\x03 \x01(\fR\tkeepKeyId\"\xa4\x01\n" +
+	"\x0eRecoveryRecord\x12%\n" +
+	"\x0eed25519_public\x18\x01 \x01(\fR\red25519Public\x12!\n" +
+	"\fmldsa_public\x18\x02 \x01(\fR\vmldsaPublic\x12\x1d\n" +
+	"\n" +
+	"created_ns\x18\x03 \x01(\x03R\tcreatedNs\x12)\n" +
+	"\x04keys\x18\x04 \x03(\v2\x15.hlekkr.v1.CoveredKeyR\x04keys\";\n" +
+	"\n" +
+	"CoveredKey\x12\x16\n" +
+	"\x06folder\x18\x01 \x01(\tR\x06folder\x12\x15\n" +
+	"\x06key_id\x18\x02 \x01(\fR\x05keyId\"\xa4\x01\n" +
+	"\rRecoverySheet\x12\x16\n" +
+	"\x06secret\x18\x01 \x01(\fR\x06secret\x120\n" +
+	"\afolders\x18\x02 \x03(\v2\x16.hlekkr.v1.SheetFolderR\afolders\x12*\n" +
+	"\x05nodes\x18\x03 \x03(\v2\x14.hlekkr.v1.SheetNodeR\x05nodes\x12\x1d\n" +
+	"\n" +
+	"created_ns\x18\x04 \x01(\x03R\tcreatedNs\"]\n" +
+	"\vSheetFolder\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
+	"\x05label\x18\x02 \x01(\tR\x05label\x12(\n" +
+	"\x04keys\x18\x03 \x03(\v2\x14.hlekkr.v1.FolderKeyR\x04keys\"F\n" +
+	"\tSheetNode\x12\x1b\n" +
+	"\tdevice_id\x18\x01 \x01(\fR\bdeviceId\x12\x1c\n" +
+	"\taddresses\x18\x02 \x03(\tR\taddresses\"t\n" +
+	"\rRecoveryProof\x12%\n" +
+	"\x0eed25519_public\x18\x01 \x01(\fR\red25519Public\x12\x1f\n" +
+	"\vsig_ed25519\x18\x02 \x01(\fR\n" +
+	"sigEd25519\x12\x1b\n" +
+	"\tsig_mldsa\x18\x03 \x01(\fR\bsigMldsa\"\xa8\x01\n" +
 	"\fBlockRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x16\n" +
 	"\x06folder\x18\x02 \x01(\tR\x06folder\x12\x12\n" +
@@ -2442,7 +2887,7 @@ func file_core_protocol_pb_hlekkr_proto_rawDescGZIP() []byte {
 }
 
 var file_core_protocol_pb_hlekkr_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_core_protocol_pb_hlekkr_proto_msgTypes = make([]protoimpl.MessageInfo, 25)
+var file_core_protocol_pb_hlekkr_proto_msgTypes = make([]protoimpl.MessageInfo, 31)
 var file_core_protocol_pb_hlekkr_proto_goTypes = []any{
 	(TrustLevel)(0),           // 0: hlekkr.v1.TrustLevel
 	(FolderType)(0),           // 1: hlekkr.v1.FolderType
@@ -2472,8 +2917,14 @@ var file_core_protocol_pb_hlekkr_proto_goTypes = []any{
 	(*SealedFile)(nil),        // 25: hlekkr.v1.SealedFile
 	(*SealedIndexUpdate)(nil), // 26: hlekkr.v1.SealedIndexUpdate
 	(*VaultPurge)(nil),        // 27: hlekkr.v1.VaultPurge
-	(*BlockRequest)(nil),      // 28: hlekkr.v1.BlockRequest
-	(*BlockResponse)(nil),     // 29: hlekkr.v1.BlockResponse
+	(*RecoveryRecord)(nil),    // 28: hlekkr.v1.RecoveryRecord
+	(*CoveredKey)(nil),        // 29: hlekkr.v1.CoveredKey
+	(*RecoverySheet)(nil),     // 30: hlekkr.v1.RecoverySheet
+	(*SheetFolder)(nil),       // 31: hlekkr.v1.SheetFolder
+	(*SheetNode)(nil),         // 32: hlekkr.v1.SheetNode
+	(*RecoveryProof)(nil),     // 33: hlekkr.v1.RecoveryProof
+	(*BlockRequest)(nil),      // 34: hlekkr.v1.BlockRequest
+	(*BlockResponse)(nil),     // 35: hlekkr.v1.BlockResponse
 }
 var file_core_protocol_pb_hlekkr_proto_depIdxs = []int32{
 	6,  // 0: hlekkr.v1.Message.auth:type_name -> hlekkr.v1.Auth
@@ -2482,8 +2933,8 @@ var file_core_protocol_pb_hlekkr_proto_depIdxs = []int32{
 	17, // 3: hlekkr.v1.Message.cluster_config:type_name -> hlekkr.v1.ClusterConfig
 	22, // 4: hlekkr.v1.Message.index_update:type_name -> hlekkr.v1.IndexUpdate
 	26, // 5: hlekkr.v1.Message.sealed_index_update:type_name -> hlekkr.v1.SealedIndexUpdate
-	28, // 6: hlekkr.v1.Message.block_request:type_name -> hlekkr.v1.BlockRequest
-	29, // 7: hlekkr.v1.Message.block_response:type_name -> hlekkr.v1.BlockResponse
+	34, // 6: hlekkr.v1.Message.block_request:type_name -> hlekkr.v1.BlockRequest
+	35, // 7: hlekkr.v1.Message.block_response:type_name -> hlekkr.v1.BlockResponse
 	13, // 8: hlekkr.v1.Message.device_announce:type_name -> hlekkr.v1.DeviceAnnounce
 	14, // 9: hlekkr.v1.Message.device_revoke:type_name -> hlekkr.v1.DeviceRevoke
 	7,  // 10: hlekkr.v1.Message.ping:type_name -> hlekkr.v1.Ping
@@ -2501,20 +2952,25 @@ var file_core_protocol_pb_hlekkr_proto_depIdxs = []int32{
 	15, // 22: hlekkr.v1.ClusterFolder.keys:type_name -> hlekkr.v1.FolderKey
 	16, // 23: hlekkr.v1.ClusterConfig.folders:type_name -> hlekkr.v1.ClusterFolder
 	11, // 24: hlekkr.v1.ClusterConfig.statements:type_name -> hlekkr.v1.SignedStatement
-	18, // 25: hlekkr.v1.Vector.counters:type_name -> hlekkr.v1.Counter
-	2,  // 26: hlekkr.v1.FileInfo.type:type_name -> hlekkr.v1.FileType
-	19, // 27: hlekkr.v1.FileInfo.version:type_name -> hlekkr.v1.Vector
-	20, // 28: hlekkr.v1.FileInfo.blocks:type_name -> hlekkr.v1.BlockInfo
-	21, // 29: hlekkr.v1.IndexUpdate.files:type_name -> hlekkr.v1.FileInfo
-	19, // 30: hlekkr.v1.Envelope.version:type_name -> hlekkr.v1.Vector
-	23, // 31: hlekkr.v1.Envelope.blocks:type_name -> hlekkr.v1.EncryptedBlock
-	25, // 32: hlekkr.v1.SealedIndexUpdate.files:type_name -> hlekkr.v1.SealedFile
-	3,  // 33: hlekkr.v1.BlockResponse.error:type_name -> hlekkr.v1.BlockError
-	34, // [34:34] is the sub-list for method output_type
-	34, // [34:34] is the sub-list for method input_type
-	34, // [34:34] is the sub-list for extension type_name
-	34, // [34:34] is the sub-list for extension extendee
-	0,  // [0:34] is the sub-list for field type_name
+	28, // 25: hlekkr.v1.ClusterConfig.recovery:type_name -> hlekkr.v1.RecoveryRecord
+	18, // 26: hlekkr.v1.Vector.counters:type_name -> hlekkr.v1.Counter
+	2,  // 27: hlekkr.v1.FileInfo.type:type_name -> hlekkr.v1.FileType
+	19, // 28: hlekkr.v1.FileInfo.version:type_name -> hlekkr.v1.Vector
+	20, // 29: hlekkr.v1.FileInfo.blocks:type_name -> hlekkr.v1.BlockInfo
+	21, // 30: hlekkr.v1.IndexUpdate.files:type_name -> hlekkr.v1.FileInfo
+	19, // 31: hlekkr.v1.Envelope.version:type_name -> hlekkr.v1.Vector
+	23, // 32: hlekkr.v1.Envelope.blocks:type_name -> hlekkr.v1.EncryptedBlock
+	25, // 33: hlekkr.v1.SealedIndexUpdate.files:type_name -> hlekkr.v1.SealedFile
+	29, // 34: hlekkr.v1.RecoveryRecord.keys:type_name -> hlekkr.v1.CoveredKey
+	31, // 35: hlekkr.v1.RecoverySheet.folders:type_name -> hlekkr.v1.SheetFolder
+	32, // 36: hlekkr.v1.RecoverySheet.nodes:type_name -> hlekkr.v1.SheetNode
+	15, // 37: hlekkr.v1.SheetFolder.keys:type_name -> hlekkr.v1.FolderKey
+	3,  // 38: hlekkr.v1.BlockResponse.error:type_name -> hlekkr.v1.BlockError
+	39, // [39:39] is the sub-list for method output_type
+	39, // [39:39] is the sub-list for method input_type
+	39, // [39:39] is the sub-list for extension type_name
+	39, // [39:39] is the sub-list for extension extendee
+	0,  // [0:39] is the sub-list for field type_name
 }
 
 func init() { file_core_protocol_pb_hlekkr_proto_init() }
@@ -2543,7 +2999,7 @@ func file_core_protocol_pb_hlekkr_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_core_protocol_pb_hlekkr_proto_rawDesc), len(file_core_protocol_pb_hlekkr_proto_rawDesc)),
 			NumEnums:      5,
-			NumMessages:   25,
+			NumMessages:   31,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

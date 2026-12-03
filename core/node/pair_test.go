@@ -82,9 +82,6 @@ func TestPairingBothDirections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.UsePairing(ctx, join.Payload, pairing.Grant{Trust: "untrusted", Folders: []string{"f"}}); !errors.Is(err, config.ErrUntrustedShare) {
-		t.Fatalf("sharing a folder with an untrusted device: %v", err)
-	}
 	if _, err := a.UsePairing(ctx, join.Payload, pairing.Grant{Trust: "untrusted"}); err != nil {
 		t.Fatal(err)
 	}

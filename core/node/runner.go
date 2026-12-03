@@ -15,16 +15,20 @@ import (
 	"hlekkr/core/identity"
 	"hlekkr/core/index"
 	"hlekkr/core/model"
+	"hlekkr/core/vault"
 )
 
 // runner owns one folder: it serializes scans and pulls and reacts to file
-// change notifications, remote changes and timers.
+// change notifications, remote changes and timers. For a vault (untrusted
+// node), vf and store replace eng and db, and there is nothing to scan.
 type runner struct {
-	n    *Node
-	cfg  config.Folder
-	eng  *engine.Folder
-	db   *index.DB
-	path string
+	n     *Node
+	cfg   config.Folder
+	eng   *engine.Folder
+	db    *index.DB
+	vf    *vault.Folder
+	store *vault.Store
+	path  string
 
 	scanCh chan struct{}
 	pullCh chan struct{}
@@ -58,6 +62,9 @@ func (n *Node) dbPath(folderID string) string {
 // model. A missing root is not fatal: the folder shows the error and is
 // retried by its runner.
 func (n *Node) openFolder(fc config.Folder) (*runner, error) {
+	if ft, _ := engine.ParseFolderType(fc.Type); ft == engine.Vault {
+		return n.openVault(fc)
+	}
 	path, err := config.ExpandPath(fc.Path)
 	if err != nil {
 		return nil, err
@@ -152,6 +159,10 @@ func (r *runner) stop() {
 	if r.watch != nil {
 		r.watch.Close()
 	}
+	if r.store != nil {
+		r.store.Close()
+		return
+	}
 	r.db.Close()
 }
 
@@ -171,6 +182,10 @@ func (r *runner) run() {
 
 	if r.cfg.Paused {
 		<-r.ctx.Done()
+		return
+	}
+	if r.vf != nil {
+		r.runVault()
 		return
 	}
 	r.startWatch()
@@ -262,6 +277,8 @@ func (r *runner) cycle(scan bool) cycleResult {
 		scan = false
 		st, err := r.eng.Pull(r.ctx, r.n.model)
 		r.recordPull(st)
+		// Untrusted nodes may forget other keys once everything is here.
+		r.n.model.CheckPurges(r.cfg.ID)
 		if err != nil {
 			if r.ctx.Err() == nil {
 				r.n.log.Warn("pull failed", "folder", r.cfg.ID, "err", err)

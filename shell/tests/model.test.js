@@ -87,6 +87,7 @@ test("folder and device lines", () => {
   const f = overview.folders[0]
   assert.equal(Model.folderMeta(f, t), "3 à recevoir · 12 fichiers · 3.4 Mo")
   assert.equal(Model.folderMeta({ paused: true, localFiles: 0, localBytes: 0 }, t), "suspendu · 0 fichiers · 0 o")
+  assert.equal(Model.folderMeta({ type: "vault", state: "idle", localFiles: 2, localBytes: 10 }, t), "à jour · coffre chiffré · 2 fichiers · 10 o")
   assert.equal(Model.folderTitle(f), "Documents")
   const now = Date.parse("2026-12-01T13:00:00Z")
   assert.equal(Model.deviceMeta(overview.devices[0], now, t), "vu il y a 3 h · de confiance · pivot")

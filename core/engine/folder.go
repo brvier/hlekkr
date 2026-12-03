@@ -33,6 +33,9 @@ const (
 	SendReceive FolderType = iota
 	SendOnly
 	ReceiveOnly
+	// Vault is a folder kept by an untrusted node (SPEC.md §14): never run
+	// by the engine, it is handled by core/vault.
+	Vault
 )
 
 func (t FolderType) String() string {
@@ -41,6 +44,8 @@ func (t FolderType) String() string {
 		return "sendonly"
 	case ReceiveOnly:
 		return "receiveonly"
+	case Vault:
+		return "vault"
 	default:
 		return "sendreceive"
 	}
@@ -55,6 +60,8 @@ func ParseFolderType(s string) (FolderType, error) {
 		return SendOnly, nil
 	case "receiveonly":
 		return ReceiveOnly, nil
+	case "vault":
+		return Vault, nil
 	}
 	return 0, fmt.Errorf("unknown folder type %q", s)
 }

@@ -114,6 +114,13 @@ type ShareRequest struct {
 	Device string `json:"device"`
 }
 
+// RestoreRequest is the body of POST /restore: the text of a recovery sheet
+// and the directory that receives one subdirectory per folder.
+type RestoreRequest struct {
+	Sheet string `json:"sheet"`
+	Dir   string `json:"dir"`
+}
+
 // Handler serves the API for a node.
 func Handler(n *node.Node) http.Handler {
 	mux := http.NewServeMux()
@@ -213,6 +220,27 @@ func Handler(n *node.Node) http.Handler {
 			return
 		}
 		ok(w)
+	})
+	mux.HandleFunc("POST /recovery-sheet", func(w http.ResponseWriter, r *http.Request) {
+		sheet, err := n.CreateRecoverySheet()
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, sheet)
+	})
+	mux.HandleFunc("POST /restore", func(w http.ResponseWriter, r *http.Request) {
+		var req RestoreRequest
+		if err := decode(r, &req); err != nil {
+			writeErr(w, err)
+			return
+		}
+		res, err := n.Restore(req.Sheet, req.Dir)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
 	})
 	mux.HandleFunc("POST /conflicts/resolve", func(w http.ResponseWriter, r *http.Request) {
 		var req ResolveRequest

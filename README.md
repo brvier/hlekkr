@@ -11,15 +11,16 @@ ce qui est construit et ce qui n'est pas garanti.
 - API locale : [`docs/API.md`](docs/API.md)
 - Recette : [`docs/RECETTE.md`](docs/RECETTE.md)
 - Nœud pivot (Raspberry Pi, ouverture de port, DNS dynamique) : [`docs/PIVOT.md`](docs/PIVOT.md)
+- Nœud non fiable, fiche de secours, restauration : [`docs/NOEUD-NON-FIABLE.md`](docs/NOEUD-NON-FIABLE.md)
 
 ## État
 
-En cours de développement, phase par phase (`SPEC.md` §12). Phase 3 : nœud pivot joignable
-depuis l'extérieur (Raspberry Pi, `linux/arm64`), avec auto-test de son adresse publique, DNS
-dynamique par une commande à soi et limitation des connexions par adresse. Déjà là : appairage
-par QR code ou par chaîne, groupe d'appareils avec annonces et révocations signées, découverte sur
-le réseau local, panneau Omarchy, notifications de bureau. Le nœud non fiable qui ne stocke que
-du chiffré (phase 4) et Android (phases 5 et 6) viennent ensuite.
+En cours de développement, phase par phase (`SPEC.md` §12). Phase 4 : nœud non fiable, qui garde
+et relaie des copies chiffrées sans pouvoir les lire ni les altérer sans que cela se voie, fiche
+de secours imprimable et restauration depuis ce nœud seul. Déjà là : nœud pivot joignable depuis
+l'extérieur (Raspberry Pi, `linux/arm64`), appairage par QR code ou par chaîne, groupe
+d'appareils avec annonces et révocations signées, découverte sur le réseau local, panneau
+Omarchy, notifications de bureau. Android (phases 5 et 6) vient ensuite.
 
 ## Construire
 
@@ -71,8 +72,8 @@ portable$ hlekkrctl adopt 'hlekkr://join?…' [--trust untrusted]
 
 Les autres appareils du groupe apprennent le nouveau venu par une annonce signée ; inutile de
 répéter l'appairage. `hlekkrctl device remove <nom>` révoque un appareil chez tous les membres.
-Un appareil non fiable ne peut ni ajouter ni révoquer personne, et ne recevra des dossiers qu'en
-phase 4 (chiffrés).
+Un appareil non fiable ne peut ni ajouter ni révoquer personne ; les dossiers qu'on lui partage,
+il les garde chiffrés, sans pouvoir les lire (`docs/NOEUD-NON-FIABLE.md`).
 
 Déclarer un appareil à la main reste possible (`hlekkrctl device add ID --addr hôte:port`).
 
@@ -101,7 +102,10 @@ omarchy plugin enable fr.rvier.hlekkr
   résout, et fait l'objet d'une notification de bureau : fichier en erreur, conflit, appareil
   absent, fichiers en attente d'un appareil absent, version incompatible, déclaration d'un
   appareil non fiable, clé de dossier à renouveler, pivot injoignable à son adresse publique,
-  échec du DNS dynamique (`docs/API.md`).
+  échec du DNS dynamique, données altérées par un nœud non fiable, fiche de secours à imprimer
+  (`docs/API.md`).
+- Un nœud non fiable ne voit ni les noms ni les contenus ; tout ce qu'il renvoie est vérifié
+  avant d'être utilisé.
 - Un conflit se résout par `hlekkrctl resolve <dossier> <copie> --keep original|conflict|both` ;
   ce qui est écarté va dans la corbeille.
 
@@ -113,5 +117,7 @@ omarchy plugin enable fr.rvier.hlekkr
 | `~/.local/state/hlekkr/identity.key` | clés de l'appareil (droits `0600`) |
 | `~/.local/state/hlekkr/folder-keys` | clés des dossiers (droits `0600`) |
 | `~/.local/state/hlekkr/group.json` | clés publiques, annonces et révocations du groupe |
-| `~/.local/state/hlekkr/index/<dossier>.db` | index SQLite de chaque dossier |
+| `~/.local/state/hlekkr/index/<dossier>.db` | index SQLite de chaque dossier (entrées scellées sur un nœud non fiable) |
+| `~/.local/state/hlekkr/vault/<dossier>/` | blocs chiffrés d'un coffre (nœud non fiable) |
+| `~/.local/state/hlekkr/recovery-pending` | secret d'une restauration en cours, effacé quand les nœuds l'ont acceptée |
 | `$XDG_RUNTIME_DIR/hlekkr.sock` | API locale (droits `0600`) |

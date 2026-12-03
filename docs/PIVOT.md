@@ -8,7 +8,7 @@ n'importe quel autre.
 
 C'est le même programme que sur un ordinateur, avec `hub = true` dans sa configuration. Un pivot
 peut être de confiance (le Pi de la maison, qui voit les fichiers en clair) ou non fiable (une
-machine louée, qui ne verra que du chiffré : phase 4).
+machine louée, qui ne voit que du chiffré : `docs/NOEUD-NON-FIABLE.md`).
 
 ## Installation sur le Pi (linux/arm64)
 

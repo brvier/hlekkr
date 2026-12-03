@@ -132,8 +132,32 @@ traités dans l'ordre de réception.
   l'événement `device-disconnected`.
 - Reconnexion par l'appelant avec attente exponentielle de 1 s à 1 min, à ±20 % près.
 
-## Messages réservés
+## Nœud non fiable : `SealedIndexUpdate`, `VaultPurge`, blocs chiffrés
 
-`SealedIndexUpdate`, `VaultPurge` et `BlockRequest.encrypted` (phase 4) existent dans le schéma
-dès la version 1. Reçus hors de leur contexte, ils ferment la session. `PairRequest` hors d'une
-session d'appairage est ignorée.
+Un dossier partagé entre un appareil de confiance et un nœud non fiable passe par un lien
+**scellé** (`docs/CRYPTO.md` §6) ; entre deux nœuds non fiables, rien ne passe.
+
+- `ClusterConfig` vers un nœud : ni libellé, ni liste d'appareils, ni clés ; `index_id` dérive de
+  l'index de l'émetteur et de sa clé courante (`docs/DECISIONS.md` D22). Du nœud vers un appareil
+  de confiance : `retired_keys`, les clés qu'il refuse depuis une purge. Dans les deux sens,
+  `resend` demande au destinataire de renvoyer tout son index pour ce dossier.
+- `recovery` : les enregistrements publics des fiches de secours (16 au plus), acceptés seulement
+  d'un appareil de confiance.
+- `SealedIndexUpdate { dossier, index_id, entrées }` remplace `IndexUpdate` : chaque entrée est
+  une enveloppe en clair pour le nœud (identifiant de fichier, version, suppression, identifiants
+  et tailles des blocs chiffrés, clé) et l'entrée complète scellée. Mêmes lots qu'`IndexUpdate`.
+  Un appareil de confiance ouvre chaque entrée et l'écarte si un contrôle échoue (événement
+  `vault-tampered`, avertissement de niveau erreur) ; une entrée scellée avec une clé qu'il n'a
+  pas est comptée comme illisible, sans plus.
+- `BlockRequest.encrypted = true` : le bloc est désigné par son identifiant chiffré (SHA-256 du
+  bloc chiffré) et sa taille chiffrée. Un nœud le lit dans son magasin ; un appareil de confiance
+  le chiffre à partir de sa copie en clair. Le demandeur vérifie l'identifiant, puis, s'il est de
+  confiance, le déchiffrement et l'empreinte en clair.
+- `VaultPurge { dossier, génération, id_clé }` : d'un appareil de confiance vers le nœud, quand
+  les conditions de `docs/CRYPTO.md` §6.6 sont remplies.
+- `Auth.recovery_proof` : preuve d'une fiche de secours, présentée par un appareil qui restaure
+  (`docs/CRYPTO.md` §6.7). Un nœud qui garde un coffre l'examine pour un client inconnu ; elle est
+  ignorée partout ailleurs.
+
+Ces messages, reçus pour un dossier qui n'est pas partagé de cette façon avec l'émetteur, sont
+ignorés. `PairRequest` hors d'une session d'appairage est ignorée.

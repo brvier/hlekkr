@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -43,6 +44,8 @@ Commandes :
   resolve ID NOM --keep original|conflict|both
                                   résout un conflit (NOM : la copie en conflit)
   rotate-key ID                   renouvelle la clé d'un dossier
+  recovery-sheet                  fiche de secours des dossiers gardés par un nœud non fiable
+  restore FICHIER|- DOSSIER       restaure depuis une fiche de secours (un sous-dossier vide par dossier)
   devices                         liste des appareils
   device add ID [--name N] [--addr HÔTE:PORT]... [--trust trusted|untrusted]
   device remove APPAREIL          révoque un appareil (transmis à tout le groupe)
@@ -173,6 +176,10 @@ func run(args []string, out io.Writer) error {
 		}
 		fmt.Fprintf(c.out, "Nouvelle clé du dossier %s : génération %d.\n", rest[0], res["generation"])
 		return nil
+	case "recovery-sheet":
+		return c.recoverySheet(ctx)
+	case "restore":
+		return c.restore(ctx, rest)
 	case "pair":
 		if len(rest) == 1 && rest[0] == "cancel" {
 			return c.simple(ctx, "DELETE", "/pairing", "Jetons d'appairage annulés.")
@@ -376,10 +383,28 @@ func (c *cli) folder(ctx context.Context, id string) error {
 		devs[i] = shortID(d)
 	}
 	fmt.Fprintf(c.out, "Partagé avec : %s\n", strings.Join(devs, ", "))
-	if f.KeyGeneration > 0 {
+	switch {
+	case f.Vault != nil:
+		v := f.Vault
+		fmt.Fprintf(c.out, "Coffre chiffré : %d entrées (%d suppressions), %d blocs, %s ; aucune clé ici\n",
+			v.Entries, v.Deleted, v.Blocks, humanBytes(v.Bytes))
+	case f.KeyGeneration > 0:
 		fmt.Fprintf(c.out, "Clé de dossier : génération %d\n", f.KeyGeneration)
-	} else {
+	default:
 		fmt.Fprintln(c.out, "Clé de dossier : en attente d'un appareil de confiance")
+	}
+	for _, vp := range f.Nodes {
+		fmt.Fprintf(c.out, "Gardé par le nœud non fiable %s", shortID(vp.Device.String()))
+		if vp.Tampered > 0 {
+			fmt.Fprintf(c.out, " — %d altération(s) détectée(s), dernière : %s", vp.Tampered, vp.LastTamper)
+		}
+		if vp.Unreadable > 0 {
+			fmt.Fprintf(c.out, " — %d entrée(s) scellée(s) avec une clé absente ici", vp.Unreadable)
+		}
+		if vp.KeyRetired {
+			fmt.Fprint(c.out, " — refuse la clé courante de cet appareil")
+		}
+		fmt.Fprintln(c.out)
 	}
 	fmt.Fprintf(c.out, "État : %s", label(stateLabel, string(f.State)))
 	if f.Error != "" {
@@ -716,4 +741,91 @@ func (c *cli) overview(ctx context.Context) error {
 		o.Devices = []node.DeviceStatus{}
 	}
 	return c.print(o)
+}
+
+// sheetText lays the sheet out for printing and retyping: groups of six
+// characters, eight groups per line (spaces and case do not matter when
+// typed back).
+func sheetText(text string) string {
+	prefix, body, _ := strings.Cut(text, ":")
+	var b strings.Builder
+	b.WriteString(prefix + ":\n")
+	for i := 0; i < len(body); i += 6 {
+		b.WriteString(body[i:min(i+6, len(body))])
+		switch {
+		case i+6 >= len(body):
+			b.WriteString("\n")
+		case (i/6)%8 == 7:
+			b.WriteString("\n")
+		default:
+			b.WriteString(" ")
+		}
+	}
+	return b.String()
+}
+
+func (c *cli) recoverySheet(ctx context.Context) error {
+	var sh node.RecoverySheet
+	if err := c.c.Do(ctx, "POST", "/recovery-sheet", nil, &sh); err != nil {
+		return err
+	}
+	if c.json {
+		return c.print(sh)
+	}
+	fmt.Fprintf(c.out, "Fiche de secours — créée le %s\n", sh.Created.Local().Format("2006-01-02 15:04"))
+	fmt.Fprintf(c.out, "Dossiers : %s\n", strings.Join(sh.Folders, ", "))
+	fmt.Fprintf(c.out, "Nœuds non fiables : %s\n\n", strings.Join(sh.Nodes, ", "))
+	fmt.Fprintln(c.out, "Imprimez cette fiche et rangez-la hors ligne. Avec elle et un de ces nœuds, un nouvel")
+	fmt.Fprintln(c.out, "appareil restaure ces dossiers : "+brand.CLIName+" restore FICHIER DOSSIER.")
+	fmt.Fprintln(c.out, "Qui la lit peut lire ces dossiers. Elle ne couvre pas les clés renouvelées après sa création.")
+	fmt.Fprintln(c.out)
+	fmt.Fprint(c.out, sheetText(sh.Text))
+	if sh.QR != nil {
+		fmt.Fprintln(c.out)
+		fmt.Fprint(c.out, sh.QR.Terminal())
+	}
+	return nil
+}
+
+func (c *cli) restore(ctx context.Context, args []string) error {
+	if len(args) != 2 {
+		return errors.New("restore FICHIER|- DOSSIER")
+	}
+	var b []byte
+	var err error
+	if args[0] == "-" {
+		b, err = io.ReadAll(io.LimitReader(os.Stdin, 1<<20))
+	} else {
+		b, err = os.ReadFile(args[0])
+	}
+	if err != nil {
+		return err
+	}
+	dir := args[1]
+	if !strings.HasPrefix(dir, "~") {
+		if dir, err = filepath.Abs(dir); err != nil {
+			return err
+		}
+	}
+	if dir, err = config.ExpandPath(dir); err != nil {
+		return err
+	}
+	var res node.RestoreResult
+	if err := c.c.Do(ctx, "POST", "/restore", api.RestoreRequest{Sheet: string(b), Dir: dir}, &res); err != nil {
+		return err
+	}
+	if c.json {
+		return c.print(res)
+	}
+	ids := make([]string, 0, len(res.Folders))
+	for id := range res.Folders {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	fmt.Fprintln(c.out, "Restauration commencée ; les fichiers arrivent à mesure que les nœuds les envoient :")
+	for _, id := range ids {
+		fmt.Fprintf(c.out, "  %s -> %s\n", id, res.Folders[id])
+	}
+	fmt.Fprintf(c.out, "Suivi : %s status\n", brand.CLIName)
+	return nil
 }

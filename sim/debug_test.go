@@ -47,7 +47,14 @@ func TestDebugSeed(t *testing.T) {
 	if name == "" || *oneSeed == 0 {
 		t.Skip("set SIM_DEBUG_NAME and -seed")
 	}
-	c, err := NewCluster(uint64(*oneSeed), Options{Nodes: *nodeFlag, Dir: t.TempDir()})
+	mode := NoVault
+	if *vaultArg != "" {
+		var err error
+		if mode, err = ParseVaultMode(*vaultArg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, err := NewCluster(uint64(*oneSeed), Options{Nodes: *nodeFlag, Dir: t.TempDir(), Vault: mode})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +66,10 @@ func TestDebugSeed(t *testing.T) {
 			t.Log(l)
 		}
 	}
-	for _, n := range c.nodes {
+	if mode != NoVault {
+		t.Logf("%s", c.vaultDump(name))
+	}
+	for _, n := range c.trusted() {
 		disk := "absent"
 		if st, err := n.mfs.Lstat(name); err == nil {
 			disk = fmt.Sprintf("%v size=%d mtime=%d", st.Mode(), st.Size(), st.ModTime().UnixNano())

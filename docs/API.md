@@ -40,6 +40,15 @@ Un dossier contient sa configuration (`id`, `label`, `path`, `type`, `devices`, 
 de chaque appareil absent), `keyGeneration` (0 tant qu'aucune clé n'est connue) et les
 informations de progression (`lastProgress`, `lastPull*`).
 
+Nœud non fiable (`docs/CRYPTO.md` §6) :
+
+- sur un appareil de confiance, `nodes` liste les nœuds non fiables qui gardent le dossier :
+  `device`, `tampered` (altérations détectées), `lastTamper`, `lastTamperAt`, `unreadable`
+  (entrées scellées avec une clé absente ici), `keyRetired` (le nœud refuse la clé courante) ;
+- sur le nœud, un coffre a `type` `vault`, pour chemin son répertoire d'état, et `vault` :
+  `entries` (suppressions comprises), `deleted`, `blocks`, `bytes`, `needed`, `neededBytes`.
+  `localFiles` y compte les entrées qui ne sont pas des suppressions.
+
 ### Problèmes
 
 Chaque problème a `level` (`warning` ou `error`), `kind`, `message`, et selon le cas `folder`,
@@ -61,8 +70,12 @@ Chaque problème a `level` (`warning` ou `error`), `kind`, `message`, et selon l
 | `self-revoked` | un membre du groupe a révoqué cet appareil | `dismiss` |
 | `hub-unreachable` | le pivot ne se trouve pas à son adresse publique (deux auto-tests ratés) et aucun appareil ne s'y est connecté depuis l'extérieur depuis une heure | — |
 | `ddns-failed` | la commande de DNS dynamique a échoué deux fois de suite | — |
-
-`vault-tampered` et `no-recovery-sheet` (phase 4) s'ajouteront.
+| `vault-tampered` | un nœud non fiable a présenté une entrée ou un bloc altéré, échangé, rejeté ou forgé ; rien n'a été appliqué (niveau `error`) | `dismiss` |
+| `vault-block-corrupt` | sur le nœud : un bloc chiffré ne correspond plus à son identifiant (disque abîmé ?) ; il n'est pas servi, et n'est pas réparé automatiquement (niveau `error`) | `dismiss` |
+| `vault-key-retired` | le nœud refuse la clé courante de cet appareil : une clé plus récente existe, à recevoir d'un appareil de confiance en connexion directe | — |
+| `vault-unreadable` | des entrées du nœud sont scellées avec une clé que cet appareil n'a pas | — |
+| `no-recovery-sheet` | un nœud garde ce dossier, mais aucune fiche de secours ne couvre sa clé courante | `recovery-sheet` |
+| `restore-pending` | restauration commencée : ce nœud n'a pas encore accepté cet appareil | — |
 
 ## Dossiers
 
@@ -75,7 +88,18 @@ Chaque problème a `level` (`warning` ou `error`), `kind`, `message`, et selon l
 | `POST /folders/{id}/pause`, `…/resume` | — | suspend ou reprend |
 | `POST /folders/{id}/devices` | `{"device"}` | partage le dossier avec un appareil |
 | `DELETE /folders/{id}/devices/{device}` | — | retire le partage |
-| `POST /folders/{id}/rotate-key` | — | crée une nouvelle génération de clé et la transmet aux appareils de confiance ; répond `{"generation"}` |
+| `POST /folders/{id}/rotate-key` | — | crée une nouvelle génération de clé, la transmet aux appareils de confiance et scelle tout de nouveau pour les nœuds ; répond `{"generation"}` |
+
+Un dossier de type `vault` (coffre d'un nœud non fiable, sans `path`) se crée de lui-même quand un
+appareil de confiance en partage un avec un nœud qui se sait non fiable ; le retirer garde ses
+entrées et ses blocs.
+
+## Fiche de secours et restauration
+
+| Route | Corps | Effet |
+|---|---|---|
+| `POST /recovery-sheet` | — | sur un appareil de confiance : nouvelle fiche pour les dossiers gardés par un nœud non fiable. Répond `{"text", "qr"?, "folders", "nodes", "created"}` ; le secret n'est gardé nulle part ailleurs que sur la fiche |
+| `POST /restore` | `{"sheet", "dir"}` | restaure chaque dossier de la fiche dans `dir/<libellé>`, qui doit être vide ou absent, depuis les nœuds de la fiche. Répond `{"folders": {id: chemin}, "nodes"}` ; les fichiers arrivent ensuite |
 
 ## Conflits et avertissements
 
@@ -96,9 +120,9 @@ Chaque problème a `level` (`warning` ou `error`), `kind`, `message`, et selon l
 | `POST /pairing/adopt` | `{"payload", "trust"?, "folders"?}` | adopte l'appareil qui a affiché `hlekkr://join?…` |
 
 Un jeton vaut 5 minutes et ne sert qu'une fois ; une tentative avec un mauvais jeton ne le
-consomme pas. `trust` vaut `trusted` (défaut) ou `untrusted`. Jusqu'à la phase 4, un appareil non
-fiable ne peut recevoir aucun dossier : un jeton qui lui en partage est refusé. La
-construction est décrite dans `docs/CRYPTO.md` §4 et §5.
+consomme pas. `trust` vaut `trusted` (défaut) ou `untrusted`. Un appareil non fiable qui reçoit
+des dossiers les garde en coffres chiffrés. La construction est décrite dans `docs/CRYPTO.md` §4
+et §5.
 
 ## Événements
 
@@ -116,7 +140,12 @@ Chaque événement a `id` (croissant), `type`, `time`, et selon le cas `folder`,
   `untrusted-statement`, `statement-rejected` ;
 - clés : `folder-key-received`, `folder-key-conflict`, `folder-key-rejected`,
   `key-rotation-needed`, `key-rotated` ;
-- pivot : `hub-unreachable`, `ddns-failed`.
+- pivot : `hub-unreachable`, `ddns-failed` ;
+- nœud non fiable, côté appareil de confiance : `vault-tampered`, `vault-unreadable`,
+  `vault-purge-requested`, `recovery-sheet-created`, `restore-started`,
+  `restore-node-accepted` ;
+- nœud non fiable, côté nœud : `vault-updated`, `vault-entry-refused`, `vault-purged`,
+  `vault-block-corrupt`, `device-restored`.
 
 Le démon envoie aussi une notification de bureau (`notify-send`) pour chaque nouveau problème
 présent deux contrôles de suite, et pour les appairages et révocations (option

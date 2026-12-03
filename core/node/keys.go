@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strconv"
 	"time"
@@ -14,21 +13,50 @@ import (
 	"hlekkr/core/identity"
 	"hlekkr/core/model"
 	"hlekkr/core/protocol/pb"
+	"hlekkr/core/vault"
 )
 
 // Folder keys (docs/CRYPTO.md §6.1): created with a folder, sent to trusted
-// devices only, stored as a secret.
+// devices only, stored as a secret. Every key received is kept: two devices
+// that created a folder before exchanging keys hold two keys of generation
+// 1, and entries sealed with either stay readable (docs/DECISIONS.md D11).
+// The current key, used for sealing, is the one of the highest generation,
+// then the smallest.
 
 const folderKeysSecret = "folder-keys"
 
+type storedKey struct {
+	Generation uint32 `json:"generation"`
+	Key        []byte `json:"key"`
+}
+
 type folderKey struct {
-	Current uint32            `json:"current"`
-	Keys    map[string][]byte `json:"keys"` // generation -> key
+	Keys []storedKey `json:"keys"`
+}
+
+// current returns the current generation (0 if none).
+func (fk *folderKey) current() uint32 {
+	var g uint32
+	for _, k := range fk.Keys {
+		g = max(g, k.Generation)
+	}
+	return g
+}
+
+func (fk *folderKey) has(gen uint32, key []byte) bool {
+	return slices.ContainsFunc(fk.Keys, func(k storedKey) bool { return k.Generation == gen && bytes.Equal(k.Key, key) })
 }
 
 type storedKeys struct {
 	Version int                   `json:"version"`
 	Folders map[string]*folderKey `json:"folders"`
+}
+
+// storedKeysV1 is the first format: one key per generation.
+type storedKeysV1 struct {
+	Folders map[string]struct {
+		Keys map[string][]byte `json:"keys"`
+	} `json:"folders"`
 }
 
 func (n *Node) loadFolderKeys() error {
@@ -39,19 +67,58 @@ func (n *Node) loadFolderKeys() error {
 	if err != nil {
 		return err
 	}
-	var s storedKeys
-	if err := json.Unmarshal(b, &s); err != nil {
+	var head struct {
+		Version int `json:"version"`
+	}
+	if err := json.Unmarshal(b, &head); err != nil {
 		return fmt.Errorf("folder keys: %w", err)
 	}
-	if s.Folders != nil {
-		n.folderKeys = s.Folders
+	switch head.Version {
+	case 1:
+		var v1 storedKeysV1
+		if err := json.Unmarshal(b, &v1); err != nil {
+			return fmt.Errorf("folder keys: %w", err)
+		}
+		for folder, f := range v1.Folders {
+			fk := &folderKey{}
+			for g, k := range f.Keys {
+				if gen, err := strconv.ParseUint(g, 10, 32); err == nil && gen > 0 {
+					fk.Keys = append(fk.Keys, storedKey{Generation: uint32(gen), Key: k})
+				}
+			}
+			sortKeys(fk)
+			n.folderKeys[folder] = fk
+		}
+		n.keysMu.Lock()
+		defer n.keysMu.Unlock()
+		return n.saveFolderKeys()
+	case 2:
+		var s storedKeys
+		if err := json.Unmarshal(b, &s); err != nil {
+			return fmt.Errorf("folder keys: %w", err)
+		}
+		if s.Folders != nil {
+			n.folderKeys = s.Folders
+		}
+		return nil
 	}
-	return nil
+	return fmt.Errorf("folder keys: unknown format %d", head.Version)
 }
 
-// saveFolderKeys is called with keysMu held.
+func sortKeys(fk *folderKey) {
+	slices.SortFunc(fk.Keys, func(a, b storedKey) int {
+		if a.Generation != b.Generation {
+			return int(a.Generation) - int(b.Generation)
+		}
+		return bytes.Compare(a.Key, b.Key)
+	})
+}
+
+// saveFolderKeys is called with keysMu held. It also drops the cached
+// keyrings.
 func (n *Node) saveFolderKeys() error {
-	b, err := json.Marshal(storedKeys{Version: 1, Folders: n.folderKeys})
+	clear(n.keyrings)
+	b, err := json.Marshal(storedKeys{Version: 2, Folders: n.folderKeys})
 	if err != nil {
 		return err
 	}
@@ -59,7 +126,7 @@ func (n *Node) saveFolderKeys() error {
 }
 
 func randomKey() ([]byte, error) {
-	k := make([]byte, 32)
+	k := make([]byte, vault.KeySize)
 	_, err := rand.Read(k)
 	return k, err
 }
@@ -79,35 +146,79 @@ func (n *Node) ensureFolderKey(folder string, offered bool) error {
 	if err != nil {
 		return err
 	}
-	n.folderKeys[folder] = &folderKey{Current: 1, Keys: map[string][]byte{"1": k}}
+	n.folderKeys[folder] = &folderKey{Keys: []storedKey{{Generation: 1, Key: k}}}
 	return n.saveFolderKeys()
 }
 
-// keysFor returns the keys of a folder to send to a device: all
-// generations, to trusted devices only.
-func (n *Node) keysFor(to identity.DeviceID, folder string) ([]*pb.FolderKey, uint32) {
-	if d, ok := n.model.Device(to); !ok || d.Trust != model.Trusted {
-		return nil, 0
+// importFolderKeys adds keys from a recovery sheet.
+func (n *Node) importFolderKeys(folder string, keys []*pb.FolderKey) error {
+	n.keysMu.Lock()
+	fk := n.folderKeys[folder]
+	if fk == nil {
+		fk = &folderKey{}
+		n.folderKeys[folder] = fk
 	}
+	for _, k := range keys {
+		if k.Generation > 0 && len(k.Key) == vault.KeySize && !fk.has(k.Generation, k.Key) {
+			fk.Keys = append(fk.Keys, storedKey{Generation: k.Generation, Key: bytes.Clone(k.Key)})
+		}
+	}
+	sortKeys(fk)
+	err := n.saveFolderKeys()
+	n.keysMu.Unlock()
+	return err
+}
+
+// folderKeysPB returns every key of a folder (nil if none).
+func (n *Node) folderKeysPB(folder string) []*pb.FolderKey {
 	n.keysMu.Lock()
 	defer n.keysMu.Unlock()
 	fk := n.folderKeys[folder]
 	if fk == nil {
-		return nil, 0
+		return nil
 	}
 	var out []*pb.FolderKey
-	for _, g := range slices.Sorted(maps.Keys(fk.Keys)) {
-		gen, err := strconv.ParseUint(g, 10, 32)
-		if err != nil {
-			continue
-		}
-		out = append(out, &pb.FolderKey{Generation: uint32(gen), Key: bytes.Clone(fk.Keys[g])})
+	for _, k := range fk.Keys {
+		out = append(out, &pb.FolderKey{Generation: k.Generation, Key: bytes.Clone(k.Key)})
 	}
-	return out, fk.Current
+	return out
+}
+
+// keysFor returns the keys of a folder to send to a device: all of them, to
+// trusted devices only.
+func (n *Node) keysFor(to identity.DeviceID, folder string) ([]*pb.FolderKey, uint32) {
+	if d, ok := n.model.Device(to); !ok || d.Trust != model.Trusted {
+		return nil, 0
+	}
+	keys := n.folderKeysPB(folder)
+	return keys, n.FolderKeyGeneration(folder)
+}
+
+// keyring returns the vault keys of a folder (the model's Keyring hook).
+func (n *Node) keyring(folder string) *vault.Keyring {
+	n.keysMu.Lock()
+	defer n.keysMu.Unlock()
+	if r, ok := n.keyrings[folder]; ok {
+		return r
+	}
+	var keys []*vault.Key
+	if fk := n.folderKeys[folder]; fk != nil {
+		for _, k := range fk.Keys {
+			vk, err := vault.NewKey(folder, k.Generation, k.Key)
+			if err != nil {
+				n.log.Error("folder key", "folder", folder, "err", err)
+				continue
+			}
+			keys = append(keys, vk)
+		}
+	}
+	r := vault.NewKeyring(folder, keys)
+	n.keyrings[folder] = r
+	return r
 }
 
 // receiveFolderKeys merges keys sent by a peer for a folder configured here.
-func (n *Node) receiveFolderKeys(from identity.DeviceID, folder string, keys []*pb.FolderKey, current uint32) {
+func (n *Node) receiveFolderKeys(from identity.DeviceID, folder string, keys []*pb.FolderKey, _ uint32) {
 	if d, ok := n.model.Device(from); !ok || d.Trust != model.Trusted {
 		n.publish(model.Event{Type: "folder-key-rejected", Folder: folder, Device: from.String(),
 			Message: "folder key sent by an untrusted device ignored"})
@@ -116,51 +227,40 @@ func (n *Node) receiveFolderKeys(from identity.DeviceID, folder string, keys []*
 	n.keysMu.Lock()
 	fk := n.folderKeys[folder]
 	if fk == nil {
-		fk = &folderKey{Keys: map[string][]byte{}}
+		fk = &folderKey{}
 		n.folderKeys[folder] = fk
 	}
-	changed, conflict := false, false
+	added, conflict := false, false
 	for _, k := range keys {
-		if k.Generation == 0 || len(k.Key) != 32 {
+		if k.Generation == 0 || len(k.Key) != vault.KeySize || fk.has(k.Generation, k.Key) {
 			continue
 		}
-		g := strconv.FormatUint(uint64(k.Generation), 10)
-		old, ok := fk.Keys[g]
-		switch {
-		case !ok:
-			fk.Keys[g] = bytes.Clone(k.Key)
-			changed = true
-		case !bytes.Equal(old, k.Key):
-			// Both devices created the folder before exchanging keys: keep
-			// the smaller key so that the whole group converges.
+		if slices.ContainsFunc(fk.Keys, func(s storedKey) bool { return s.Generation == k.Generation }) {
 			conflict = true
-			if bytes.Compare(k.Key, old) < 0 {
-				fk.Keys[g] = bytes.Clone(k.Key)
-				changed = true
-			}
 		}
-		if _, ok := fk.Keys[g]; ok && k.Generation > fk.Current && k.Generation <= current {
-			fk.Current = k.Generation
-			changed = true
-		}
+		fk.Keys = append(fk.Keys, storedKey{Generation: k.Generation, Key: bytes.Clone(k.Key)})
+		added = true
 	}
 	var err error
-	if changed {
+	if added {
+		sortKeys(fk)
 		err = n.saveFolderKeys()
 	}
+	gen := fk.current()
 	n.keysMu.Unlock()
 	if err != nil {
 		n.log.Error("save folder keys", "folder", folder, "err", err)
 	}
 	if conflict {
 		n.publish(model.Event{Type: "folder-key-conflict", Folder: folder, Device: from.String(),
-			Message: "two keys for the same generation: the smaller one is kept"})
+			Message: "two keys for the same generation: both are kept, the smaller one seals"})
 	}
-	if changed {
+	if added {
 		n.settleRotation(folder)
 		n.publish(model.Event{Type: "folder-key-received", Folder: folder, Device: from.String(),
-			Message: fmt.Sprintf("generation %d", current)})
+			Message: fmt.Sprintf("generation %d", gen)})
 		n.model.ResendClusterConfig()
+		n.model.KeysChanged(folder)
 	}
 }
 
@@ -185,7 +285,7 @@ func (n *Node) FolderKeyGeneration(folder string) uint32 {
 	n.keysMu.Lock()
 	defer n.keysMu.Unlock()
 	if fk := n.folderKeys[folder]; fk != nil {
-		return fk.Current
+		return fk.current()
 	}
 	return 0
 }
@@ -213,12 +313,16 @@ func (n *Node) needKeyRotation(folder string, dev identity.DeviceID, name string
 		Message: "the folder key must be renewed: " + name + " knew it"})
 }
 
-// RotateKey creates a new generation of a folder's key and distributes it to
-// the trusted devices (docs/CRYPTO.md §6.6; re-sending to untrusted nodes
-// comes with them, in phase 4).
+// RotateKey creates a new generation of a folder's key and distributes it:
+// to trusted devices with the configuration, to untrusted nodes by sealing
+// everything again (docs/CRYPTO.md §6.6).
 func (n *Node) RotateKey(folder string) (uint32, error) {
-	if _, err := n.runner(folder); err != nil {
+	r, err := n.runner(folder)
+	if err != nil {
 		return 0, err
+	}
+	if r.vf != nil {
+		return 0, errors.New("a vault holds no key")
 	}
 	k, err := randomKey()
 	if err != nil {
@@ -227,18 +331,11 @@ func (n *Node) RotateKey(folder string) (uint32, error) {
 	n.keysMu.Lock()
 	fk := n.folderKeys[folder]
 	if fk == nil {
-		fk = &folderKey{Keys: map[string][]byte{}}
+		fk = &folderKey{}
 		n.folderKeys[folder] = fk
 	}
-	gen := fk.Current + 1
-	for {
-		if _, used := fk.Keys[strconv.FormatUint(uint64(gen), 10)]; !used {
-			break
-		}
-		gen++
-	}
-	fk.Keys[strconv.FormatUint(uint64(gen), 10)] = k
-	fk.Current = gen
+	gen := fk.current() + 1
+	fk.Keys = append(fk.Keys, storedKey{Generation: gen, Key: k})
 	err = n.saveFolderKeys()
 	n.keysMu.Unlock()
 	if err != nil {
@@ -246,6 +343,7 @@ func (n *Node) RotateKey(folder string) (uint32, error) {
 	}
 	n.settleRotation(folder)
 	n.model.ResendClusterConfig()
+	n.model.KeysChanged(folder)
 	n.publish(model.Event{Type: "key-rotated", Folder: folder, Message: fmt.Sprintf("generation %d", gen)})
 	return gen, nil
 }

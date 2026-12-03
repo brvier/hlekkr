@@ -91,6 +91,12 @@ func (n *Node) acceptPeer(p transport.Peer) error {
 	if n.model.IsKnown(p.ID) || p.ID == n.id.ID {
 		return nil
 	}
+	if len(p.RecoveryProof) > 0 {
+		// A device restoring from a recovery sheet (docs/CRYPTO.md §6.7).
+		if err := n.acceptRecovery(p); err == nil {
+			return nil
+		}
+	}
 	if n.tokens.Active() {
 		// Pairing window: the session may only carry a PairRequest
 		// (docs/CRYPTO.md §5).
@@ -264,7 +270,7 @@ func (n *Node) dial(ctx context.Context, id identity.DeviceID, addrs []string) *
 		}
 		remaining = slices.DeleteFunc(remaining, func(a string) bool { return a == addr })
 		hctx, cancel := context.WithTimeout(ctx, transport.DefaultTimeout)
-		c, err := transport.Client(hctx, raw, n.transportOptions(), id)
+		c, err := transport.Client(hctx, raw, n.dialOptions(id), id)
 		cancel()
 		if err != nil {
 			n.connectionFailed(addr, err)
@@ -332,6 +338,9 @@ func (n *Node) startSession(c *transport.Conn, outgoing bool) *protocol.Session 
 	}
 	n.log.Info("connected", "device", id.Short(), "name", c.Peer.Name, "addr", c.RemoteAddr().String(), "outgoing", outgoing)
 	n.learnKeys(c.Peer)
+	if outgoing {
+		n.restoreAccepted(id)
+	}
 	n.wg.Add(1)
 	go func() {
 		defer n.wg.Done()

@@ -76,6 +76,21 @@ type FolderStatus struct {
 	// Waiting lists devices whose changes are needed but which are not
 	// connected, with the number of entries waiting for each.
 	Waiting map[string]int `json:"waiting,omitempty"`
+	// Vault describes a vault kept by this untrusted node.
+	Vault *VaultStatus `json:"vault,omitempty"`
+	// Nodes are the untrusted nodes keeping this folder, as seen from here.
+	Nodes []model.VaultPeer `json:"nodes,omitempty"`
+}
+
+// VaultStatus counts what a vault holds: entries (deletions included),
+// encrypted blocks, and entries waiting for their blocks.
+type VaultStatus struct {
+	Entries     int   `json:"entries"`
+	Deleted     int   `json:"deleted"`
+	Blocks      int   `json:"blocks"`
+	Bytes       int64 `json:"bytes"`
+	Needed      int   `json:"needed"`
+	NeededBytes int64 `json:"neededBytes"`
 }
 
 // DeviceStatus describes a known device.
@@ -134,11 +149,28 @@ func (n *Node) Folder(id string) (FolderStatus, error) {
 	if err != nil {
 		return FolderStatus{}, err
 	}
-	st, err := r.eng.Status()
-	if err != nil {
-		return FolderStatus{}, err
+	var fs FolderStatus
+	if r.vf != nil {
+		vs, err := r.vf.Status()
+		if err != nil {
+			return FolderStatus{}, err
+		}
+		fs.Status = engine.Status{ID: id, Label: r.cfg.Label, Type: engine.Vault.String(), Path: r.path, State: engine.StateIdle,
+			LocalFiles: vs.Entries - vs.Deleted, LocalBytes: vs.Bytes, NeedFiles: vs.Needed, NeedBytes: vs.NeededBytes,
+			Sequence: r.store.Sequence(), Errors: []engine.FileError{}, Conflicts: []string{}}
+		if vs.Needed > 0 {
+			fs.State = engine.StateSyncing
+		}
+		fs.Vault = &VaultStatus{Entries: vs.Entries, Deleted: vs.Deleted, Blocks: vs.Blocks, Bytes: vs.Bytes,
+			Needed: vs.Needed, NeededBytes: vs.NeededBytes}
+	} else {
+		if fs.Status, err = r.eng.Status(); err != nil {
+			return FolderStatus{}, err
+		}
+		fs.KeyGeneration = n.FolderKeyGeneration(id)
+		fs.Nodes = n.model.VaultPeers(id)
 	}
-	fs := FolderStatus{Status: st, Devices: r.cfg.Devices, Paused: r.cfg.Paused, KeyGeneration: n.FolderKeyGeneration(id)}
+	fs.Devices, fs.Paused = r.cfg.Devices, r.cfg.Paused
 	var ps engine.PullStats
 	fs.LastProgress, fs.LastPull, ps = r.progress()
 	fs.LastPullApplied, fs.LastPullDeferred, fs.LastPullFailed = ps.Applied, ps.Deferred, ps.Failed
@@ -226,6 +258,17 @@ func (n *Node) Status() Status {
 					Since:   lastSeen[d]})
 			}
 		}
+		for _, vp := range f.Nodes {
+			d := vp.Device.String()
+			if vp.KeyRetired {
+				add(Problem{Level: StateWarning, Kind: "vault-key-retired", Folder: f.ID, Device: d,
+					Message: fmt.Sprintf("%s no longer accepts the key this device seals with: connect to another trusted device to receive the new key", names[d])})
+			}
+			if vp.Unreadable > 0 {
+				add(Problem{Level: StateWarning, Kind: "vault-unreadable", Folder: f.ID, Device: d,
+					Message: fmt.Sprintf("%d entries kept by %s are sealed with a key this device lacks", vp.Unreadable, names[d])})
+			}
+		}
 		if f.NeedFiles+f.NeedDeletions > 0 && len(f.Waiting) < len(f.Devices) {
 			syncing = true
 			if now.Sub(f.LastProgress) > StallAfter && f.PendingDeletions == 0 {
@@ -260,7 +303,19 @@ func (n *Node) Status() Status {
 		}
 	}
 
+	for _, f := range n.sheetMissing(cfg) {
+		add(Problem{Level: StateWarning, Kind: "no-recovery-sheet", Folder: f, Action: "recovery-sheet",
+			Message: "an untrusted node keeps this folder, but no recovery sheet covers its current key: print one"})
+	}
 	n.mu.Lock()
+	if r := n.restore; r != nil {
+		for _, d := range r.Nodes {
+			if !slices.Contains(r.Done, d) {
+				add(Problem{Level: StateWarning, Kind: "restore-pending", Device: d, Since: r.Started,
+					Message: fmt.Sprintf("restoration started %s: %s has not accepted this device yet", formatSince(r.Started), names[d])})
+			}
+		}
+	}
 	for f, r := range n.keyRotation {
 		add(Problem{Level: StateWarning, Kind: "key-rotation-needed", Folder: f, Device: r.Device, Since: r.Since,
 			Message: fmt.Sprintf("%s was revoked and knew the key of this folder: renew it", r.Name), Action: "rotate-key"})

@@ -324,14 +324,16 @@ func (n *Node) dialPairing(ctx context.Context, p pairing.Payload) (*transport.C
 	return nil, fmt.Errorf("cannot reach %s: %w", p.ID.Short(), lastErr)
 }
 
-// checkGrant validates the folders granted to a new device.
-func (n *Node) checkGrant(trust model.Trust, folders []string) error {
-	if trust == model.Untrusted && len(folders) > 0 {
-		return config.ErrUntrustedShare
-	}
+// checkGrant validates the folders granted to a new device. An untrusted
+// device gets them sealed (SPEC.md §14); a vault is never granted.
+func (n *Node) checkGrant(_ model.Trust, folders []string) error {
 	for _, f := range folders {
-		if _, err := n.runner(f); err != nil {
+		r, err := n.runner(f)
+		if err != nil {
 			return err
+		}
+		if r.vf != nil {
+			return errVault
 		}
 	}
 	return nil

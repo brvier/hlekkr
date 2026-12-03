@@ -141,6 +141,10 @@ func Generate() (*Identity, error) {
 	return fromSeeds(edSeed, mlSeed)
 }
 
+// FromSeeds builds a key pair from its two 32-byte seeds (recovery keys,
+// docs/CRYPTO.md §6.7, use the same construction as device identities).
+func FromSeeds(edSeed, mlSeed []byte) (*Identity, error) { return fromSeeds(edSeed, mlSeed) }
+
 func fromSeeds(edSeed, mlSeed []byte) (*Identity, error) {
 	if len(edSeed) != seedSize || len(mlSeed) != seedSize {
 		return nil, errors.New("identity: bad seed size")

@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -13,10 +14,13 @@ var (
 	oneSeed  = flag.Int("seed", 0, "run only this seed, with its full trace on failure")
 	steps    = flag.Int("steps", 120, "random steps per scenario")
 	nodeFlag = flag.Int("nodes", 3, "devices per scenario")
+	vaultArg = flag.String("vault", "", "with -seed: add an untrusted node (honest, relay or malicious)")
 )
 
-func runSeed(t *testing.T, seed uint64, verbose bool) {
-	c, err := NewCluster(seed, Options{Nodes: *nodeFlag, Steps: *steps, Dir: t.TempDir()})
+// runSeed runs one scenario and returns the attacks injected and detected
+// (malicious node only).
+func runSeed(t *testing.T, seed uint64, verbose bool, mode VaultMode) (injected, detected int) {
+	c, err := NewCluster(seed, Options{Nodes: *nodeFlag, Steps: *steps, Dir: t.TempDir(), Vault: mode})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,6 +29,7 @@ func runSeed(t *testing.T, seed uint64, verbose bool) {
 	if err == nil {
 		err = c.Check()
 	}
+	injected, detected = c.Attacks()
 	if verbose {
 		t.Logf("%s", c.Summary())
 	}
@@ -33,16 +38,24 @@ func runSeed(t *testing.T, seed uint64, verbose bool) {
 		if !verbose && len(trace) > 60 {
 			trace = trace[len(trace)-60:]
 		}
-		t.Fatalf("seed %d failed (rerun: go test ./sim -run TestSimulation -args -seed=%d):\n%v\n--- trace ---\n%s",
-			seed, seed, err, strings.Join(trace, "\n"))
+		t.Fatalf("seed %d failed (rerun: go test ./sim -run TestSimulation -args -seed=%d -vault=%s):\n%v\n--- trace ---\n%s",
+			seed, seed, mode, err, strings.Join(trace, "\n"))
 	}
+	return injected, detected
 }
 
 // TestSimulation runs random multi-device scenarios with partitions and
 // crashes and checks convergence and the absence of data loss.
 func TestSimulation(t *testing.T) {
 	if *oneSeed != 0 {
-		runSeed(t, uint64(*oneSeed), true)
+		mode := NoVault
+		if *vaultArg != "" {
+			var err error
+			if mode, err = ParseVaultMode(*vaultArg); err != nil {
+				t.Fatal(err)
+			}
+		}
+		runSeed(t, uint64(*oneSeed), true, mode)
 		return
 	}
 	n := *seeds
@@ -52,7 +65,35 @@ func TestSimulation(t *testing.T) {
 	for s := *first; s < *first+n; s++ {
 		t.Run(fmt.Sprint(s), func(t *testing.T) {
 			t.Parallel()
-			runSeed(t, uint64(s), false)
+			runSeed(t, uint64(s), false, NoVault)
 		})
+	}
+}
+
+// TestSimulationVault runs the same scenarios with an untrusted node:
+// honest, as the only link between trusted devices, and malicious (SPEC.md
+// §14). Each mode gets a third of the seeds.
+func TestSimulationVault(t *testing.T) {
+	if *oneSeed != 0 {
+		t.Skip("use TestSimulation with -seed and -vault")
+	}
+	n := max(*seeds/3, 1)
+	if testing.Short() {
+		n = min(n, 5)
+	}
+	var injected, detected atomic.Int64
+	t.Cleanup(func() {
+		t.Logf("%d scenarios per mode; malicious node: %d tamperings injected, %d detected",
+			n, injected.Load(), detected.Load())
+	})
+	for _, mode := range []VaultMode{HonestVault, RelayVault, MaliciousVault} {
+		for s := *first; s < *first+n; s++ {
+			t.Run(fmt.Sprintf("%s/%d", mode, s), func(t *testing.T) {
+				t.Parallel()
+				i, d := runSeed(t, uint64(s), false, mode)
+				injected.Add(int64(i))
+				detected.Add(int64(d))
+			})
+		}
 	}
 }

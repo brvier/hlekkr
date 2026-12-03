@@ -55,6 +55,21 @@ CREATE TABLE IF NOT EXISTS need (
 	deletion INTEGER NOT NULL,
 	bytes INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS sealed (
+	device BLOB NOT NULL,
+	name TEXT NOT NULL,
+	key_id BLOB NOT NULL,
+	version BLOB NOT NULL,
+	blocks BLOB NOT NULL,
+	PRIMARY KEY (device, name)
+);
+CREATE TABLE IF NOT EXISTS vault_blocks (
+	key_id BLOB NOT NULL,
+	hash BLOB NOT NULL,
+	id BLOB NOT NULL,
+	PRIMARY KEY (key_id, hash)
+);
+CREATE INDEX IF NOT EXISTS vault_blocks_id ON vault_blocks(id);
 `
 
 // Options tune durability. The daemon uses the defaults; the simulator
@@ -616,6 +631,9 @@ func (t *Tx) DropRemote(dev identity.DeviceID) error {
 	if _, err := t.tx.Exec(`DELETE FROM remote WHERE device=?`, dev[:]); err != nil {
 		return err
 	}
+	if _, err := t.tx.Exec(`DELETE FROM sealed WHERE device=?`, dev[:]); err != nil {
+		return err
+	}
 	_, err := t.tx.Exec(`DELETE FROM remote_state WHERE device=?`, dev[:])
 	return err
 }
@@ -638,3 +656,151 @@ func (t *Tx) SetNeed(name string, need *Need) error {
 
 // MarkDirty forces a recomputation of the need status of name.
 func (t *Tx) MarkDirty(name string) error { return t.markDirty(name) }
+
+// ---------------------------------------------------------------- vault
+
+// SealedRef is what a trusted device keeps about an entry read from an
+// untrusted node, apart from the entry itself (docs/CRYPTO.md §6.4): the key
+// that sealed it, its version, and the encrypted ID of each block.
+type SealedRef struct {
+	Name    string
+	KeyID   []byte
+	Version *pb.Vector
+	Blocks  [][]byte
+}
+
+func packIDs(ids [][]byte) []byte {
+	out := make([]byte, 0, 32*len(ids))
+	for _, id := range ids {
+		out = append(out, id...)
+	}
+	return out
+}
+
+func unpackIDs(b []byte) [][]byte {
+	var out [][]byte
+	for len(b) >= 32 {
+		out = append(out, bytes.Clone(b[:32]))
+		b = b[32:]
+	}
+	return out
+}
+
+// PutSealedRefs records the sealed references of entries stored from dev in
+// the same transaction.
+func (t *Tx) PutSealedRefs(dev identity.DeviceID, refs []SealedRef) error {
+	for _, r := range refs {
+		if _, err := t.tx.Exec(`INSERT INTO sealed(device, name, key_id, version, blocks) VALUES (?,?,?,?,?)
+			ON CONFLICT(device, name) DO UPDATE SET key_id=excluded.key_id, version=excluded.version, blocks=excluded.blocks`,
+			dev[:], r.Name, r.KeyID, marshalVector(r.Version), packIDs(r.Blocks)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func marshalVector(v *pb.Vector) []byte {
+	b, _ := proto.MarshalOptions{Deterministic: true}.Marshal(Normalize(Clone(v)))
+	return b
+}
+
+func scanRef(name string, key, vb, blocks []byte) SealedRef {
+	v := &pb.Vector{}
+	proto.Unmarshal(vb, v)
+	return SealedRef{Name: name, KeyID: key, Version: v, Blocks: unpackIDs(blocks)}
+}
+
+// SealedRef returns the sealed reference of dev's entry for name, or nil.
+func (d *DB) SealedRef(dev identity.DeviceID, name string) (*SealedRef, error) {
+	var key, vb, blocks []byte
+	err := d.db.QueryRow(`SELECT key_id, version, blocks FROM sealed WHERE device=? AND name=?`, dev[:], name).Scan(&key, &vb, &blocks)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	r := scanRef(name, key, vb, blocks)
+	return &r, nil
+}
+
+// SealedRefs returns every sealed reference of dev, by name.
+func (d *DB) SealedRefs(dev identity.DeviceID) (map[string]SealedRef, error) {
+	rows, err := d.db.Query(`SELECT name, key_id, version, blocks FROM sealed WHERE device=?`, dev[:])
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]SealedRef{}
+	for rows.Next() {
+		var name string
+		var key, vb, blocks []byte
+		if err := rows.Scan(&name, &key, &vb, &blocks); err != nil {
+			return nil, err
+		}
+		out[name] = scanRef(name, key, vb, blocks)
+	}
+	return out, rows.Err()
+}
+
+// VaultBlock maps a plaintext block hash to its encrypted ID under a key.
+type VaultBlock struct {
+	KeyID, Hash, ID []byte
+}
+
+// VaultBlockID returns the encrypted ID of a block under a key, if known.
+func (d *DB) VaultBlockID(keyID, hash []byte) ([]byte, error) {
+	var id []byte
+	err := d.db.QueryRow(`SELECT id FROM vault_blocks WHERE key_id=? AND hash=?`, keyID, hash).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return id, err
+}
+
+// VaultBlockByID returns the key and plaintext hash of an encrypted block
+// made here, or nil.
+func (d *DB) VaultBlockByID(id []byte) (*VaultBlock, error) {
+	vb := &VaultBlock{ID: bytes.Clone(id)}
+	err := d.db.QueryRow(`SELECT key_id, hash FROM vault_blocks WHERE id=? LIMIT 1`, id).Scan(&vb.KeyID, &vb.Hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return vb, nil
+}
+
+// PutVaultBlocks records encrypted block IDs, in one transaction.
+func (d *DB) PutVaultBlocks(blocks []VaultBlock) error {
+	if len(blocks) == 0 {
+		return nil
+	}
+	return d.Update(func(t *Tx) error {
+		for _, b := range blocks {
+			if _, err := t.tx.Exec(`INSERT OR IGNORE INTO vault_blocks(key_id, hash, id) VALUES (?,?,?)`, b.KeyID, b.Hash, b.ID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// Meta returns a value stored with SetMeta, or nil.
+func (d *DB) Meta(key string) ([]byte, error) {
+	var v []byte
+	err := d.db.QueryRow(`SELECT value FROM meta WHERE key=?`, "x:"+key).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return v, err
+}
+
+// SetMeta stores a small value under key.
+func (d *DB) SetMeta(key string, value []byte) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err := d.db.Exec(`INSERT INTO meta(key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, "x:"+key, value)
+	return err
+}

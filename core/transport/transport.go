@@ -5,6 +5,7 @@
 package transport
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/tls"
@@ -67,8 +68,10 @@ type Peer struct {
 	// Protocol is the negotiated protocol version.
 	Protocol uint32
 	// RecoveryProof is the client's proof of a recovery secret, if any
-	// (docs/CRYPTO.md §6.7). Only set on the server side.
+	// (docs/CRYPTO.md §6.7), and EKM the channel's exported keying material
+	// it is bound to. Only set on the server side.
 	RecoveryProof []byte
+	EKM           []byte
 }
 
 // Options configure one side of a connection.
@@ -200,7 +203,7 @@ func Server(ctx context.Context, raw net.Conn, opts Options, accept AcceptFunc) 
 	if err != nil {
 		return fail(err)
 	}
-	peer.RecoveryProof = a.RecoveryProof
+	peer.RecoveryProof, peer.EKM = a.RecoveryProof, bytes.Clone(c.ekm)
 	if err := accept(peer); err != nil {
 		return fail(fmt.Errorf("%w: %s: %v", ErrRejected, peer.ID.Short(), err))
 	}

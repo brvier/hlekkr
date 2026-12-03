@@ -171,9 +171,12 @@ func TestGroupRules(t *testing.T) {
 	if k, ok := g.Keys(x.ID); !ok || k.ID() != x.ID {
 		t.Fatal("announced keys not registered")
 	}
-	// The untrusted node cannot revoke anyone.
+	// The untrusted node can neither revoke nor announce anyone.
 	if v := g.Evaluate(mustRevoke(t, u, a.ID, t0), trust.fn); v != UntrustedIssuer {
 		t.Fatalf("revocation by untrusted node: %v", v)
+	}
+	if v := g.Evaluate(announce(t, u, newID(t), pb.TrustLevel_TRUSTED, t0), trust.fn); v != UntrustedIssuer {
+		t.Fatalf("announcement by untrusted node: %v", v)
 	}
 	// The newly known device is not trusted yet (not in the trust map).
 	if v := g.Evaluate(mustRevoke(t, x, a.ID, t0), trust.fn); v != UnknownIssuer {

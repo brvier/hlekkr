@@ -232,43 +232,52 @@ l'appairage, la connexion est fermée ; les sessions ordinaires (§3) prennent l
 
 ## 6. Nœuds non fiables
 
+Vocabulaire : le **nœud** est l'appareil non fiable, en mode `vault` ; un **appareil de
+confiance** est tout autre membre du groupe. Implémentation : `core/vault`.
+
 ### 6.1 Clés de dossier
 
-- `K` : 32 octets aléatoires par dossier et par génération `g` (entier, 1 à la création).
-- Sous-clés, avec `info = étiquette ‖ 0x00 ‖ id du dossier ‖ 0x00 ‖ g (32 bits gros-boutiste)` :
+- `K` : 32 octets aléatoires. Une clé appartient à une génération `g` (entier, 1 à la création du
+  dossier) et se désigne par son identifiant `id_clé` (16 octets, voir ci-dessous).
+- Dérivations, avec `info(étiquette) = étiquette ‖ 0x00 ‖ id du dossier ‖ 0x00 ‖ g (32 bits
+  gros-boutiste)` :
 
 ```
-K_noms    = HKDF-SHA-256(K, sel = "hlekkr-folder-v1", info("names"))
-K_meta    = HKDF-SHA-256(K, sel = "hlekkr-folder-v1", info("meta"))
-K_donnees = HKDF-SHA-256(K, sel = "hlekkr-folder-v1", info("data"))
+id_clé    = HKDF-SHA-256(K, sel = "hlekkr-folder-v1", info("id"), 16 octets)
+K_noms    = HKDF-SHA-256(K, sel = "hlekkr-folder-v1", info("names"), 32 octets)
+K_meta    = HKDF-SHA-256(K, sel = "hlekkr-folder-v1", info("meta"), 32 octets)
+K_donnees = HKDF-SHA-256(K, sel = "hlekkr-folder-v1", info("data"), 32 octets)
 ```
 
+- `id_clé` est public (il figure dans chaque enveloppe) : HKDF étant une fonction pseudo-aléatoire,
+  il ne dit rien de `K`.
 - `K` n'est transmise qu'aux appareils de confiance, dans `ClusterConfig`, sur une session
-  authentifiée (§3). Elle n'est jamais transmise à un nœud non fiable ni relayée par lui.
+  authentifiée (§3), toutes clés connues du dossier comprises. Elle n'est jamais transmise à un
+  nœud ni relayée par lui. Réception : seulement d'un appareil de confiance (sinon : ignorée,
+  événement visible).
 - Création : à l'ajout d'un dossier qui n'est proposé par aucun pair. Un dossier accepté depuis une
-  proposition attend la clé d'un pair de confiance.
-- Réception : seulement d'un pair de confiance (sinon : ignorée, événement visible). Génération
-  inconnue : conservée. Même génération, clé différente (deux appareils ont créé le même dossier
-  avant d'échanger leurs clés) : chaque appareil garde la plus petite des deux (ordre des octets),
-  ce qui fait converger le groupe, et un événement est produit. En phase 2 aucune donnée n'est
-  scellée, ce choix est donc sans perte ; la phase 4 devra traiter le cas d'entrées déjà scellées
-  avec la clé écartée avant d'activer le scellement.
-- Stockage : secret `folder-keys` (§1 : fichier `0600` sous Linux, Keystore sous Android), toutes
-  générations conservées.
+  proposition attend la clé d'un appareil de confiance.
+- **Plusieurs clés par génération** (D11, révisé en phase 4). Deux appareils qui créent le même
+  dossier avant d'échanger leurs clés, ou qui renouvellent la clé en même temps, produisent deux
+  clés de même génération. Chaque appareil garde **toutes** les clés reçues : une entrée scellée
+  avec l'une reste lisible. La **clé courante**, celle qui sert à sceller, est la clé de plus haute
+  génération, puis la plus petite (ordre des octets) : dès qu'ils connaissent les mêmes clés, tous
+  les appareils choisissent la même. Un événement signale deux clés de même génération.
+- Stockage : secret `folder-keys` (§1 : fichier `0600` sous Linux, Keystore sous Android).
 
 ### 6.2 Identifiant opaque de fichier
 
 `id = HMAC-SHA-256(K_noms, chemin)` où `chemin` est le chemin relatif normalisé (NFC, `/`).
-Déterministe : tous les appareils de confiance calculent le même identifiant pour un même fichier,
-d'une version à l'autre. Il change à chaque génération de clé.
+Déterministe : tous les appareils de confiance calculent le même identifiant pour un même fichier
+et une même clé, d'une version à l'autre. Il change avec la clé.
 
 ### 6.3 Blocs chiffrés
 
 Pour un bloc en clair `P` (au plus 1 Mio) de haché `h = SHA-256(P)` :
 
 ```
-k_b = HMAC-SHA-256(K_donnees, h)
-C   = AES-256-GCM(clé = k_b, nonce = 0¹², clair = P, données associées = "hlekkr-block-v1")
+k_b     = HMAC-SHA-256(K_donnees, h)
+C       = AES-256-GCM(clé = k_b, nonce = 0¹², clair = P, données associées = "hlekkr-block-v1")
 id_bloc = SHA-256(C)
 ```
 
@@ -277,17 +286,21 @@ id_bloc = SHA-256(C)
 - Le nonce nul est sûr parce que chaque clé `k_b` ne chiffre qu'un seul clair (celui dont elle
   dérive) : deux chiffrements avec la même clé produisent le même chiffré. Une réutilisation avec
   deux clairs différents exigerait une collision de SHA-256.
-- Fuite assumée : le nœud non fiable voit l'égalité de deux blocs et leur taille.
+- Fuite assumée : le nœud voit l'égalité de deux blocs et leur taille (taille du clair + 16).
 - Lecture : vérifier `SHA-256(C) = id_bloc` attendu, déchiffrer (étiquette GCM), puis vérifier
   `SHA-256(P) = h` attendu. Tout échec est une altération.
+- Un appareil de confiance garde, par dossier, la correspondance `(id_clé, h) → id_bloc` des blocs
+  qu'il a chiffrés. Quand le nœud lui demande `id_bloc`, il retrouve `h`, relit le bloc dans un
+  fichier local (haché vérifié), le chiffre et vérifie que le résultat a bien pour haché
+  `id_bloc` avant de l'envoyer.
 
 ### 6.4 Entrées scellées
 
-Le nœud non fiable stocke, par fichier, une **enveloppe** en clair et une **entrée scellée** :
+Le nœud stocke, par fichier, une **enveloppe** en clair et une **entrée scellée** :
 
 ```
-Envelope { id_dossier, id_fichier (32 o), génération, vecteur de versions, supprimé,
-           blocs chiffrés [ (id_bloc, taille) ] }
+Envelope { id_dossier, id_fichier (32 o), génération, id_clé (16 o), vecteur de versions,
+           supprimé, blocs chiffrés [ (id_bloc, taille) ] }
 sealed  = AES-256-GCM(K_meta, nonce aléatoire de 12 octets,
                       clair = FileInfo complet, données associées = octets de l'enveloppe)
 ```
@@ -300,47 +313,143 @@ sealed  = AES-256-GCM(K_meta, nonce aléatoire de 12 octets,
   `(h, taille, id_bloc)`.
 - Nonce aléatoire (`cipher.NewGCMWithRandomNonce`) : la borne de 2³² chiffrements par clé est
   très au-delà d'un usage personnel ; la clé change à chaque génération.
+- Les entrées marquées invalides (modification locale d'un dossier en réception seule) ne sont pas
+  scellées : elles ne sont envoyées à personne.
 
 Descellement par un appareil de confiance, chaque point étant vérifié :
 
-1. génération connue, clé disponible ;
+1. clé `(génération, id_clé)` connue ; sinon l'entrée est **illisible** (clé pas encore reçue),
+   comptée et signalée, mais ce n'est pas une altération ;
 2. déchiffrement GCM réussi avec l'enveloppe comme données associées ;
 3. `id_dossier` de l'enveloppe = dossier attendu ;
 4. `HMAC(K_noms, chemin du FileInfo)` = `id_fichier` de l'enveloppe ;
-5. vecteur de versions, indicateur de suppression et liste des blocs identiques entre enveloppe et
-   `FileInfo` ;
-6. pas de régression : pour un même nœud et un même fichier, une version strictement antérieure à
-   une version déjà présentée par ce nœud est une altération (le nœud ne remplace une entrée que
-   par une version qui la domine).
+5. vecteur de versions, indicateur de suppression et liste des blocs (`id_bloc` et taille du
+   chiffré = taille du clair + 16) identiques entre enveloppe et `FileInfo` ;
+6. pas de régression : l'appareil de confiance garde, pour chaque nœud et chaque chemin, l'entrée
+   retenue et la clé qui l'a scellée. Même clé (donc même `id_fichier`) et version strictement
+   antérieure : altération (le nœud ne remplace une entrée que par une version qui la domine).
 
-Tout échec produit l'événement « altération détectée » et l'entrée est ignorée : aucune donnée
-locale n'est modifiée.
+Tout échec des points 2 à 6 produit l'événement et le problème « altération détectée » ; l'entrée
+est ignorée et aucune donnée locale n'est modifiée.
 
-### 6.5 Ce que le nœud non fiable peut et ne peut pas faire
+Une entrée descellée est traitée comme une entrée d'index **du nœud** : le nœud est, pour la
+décision (`SPEC.md` §8), un appareil distant comme un autre, garde-fous compris. Les champs propres
+au scellement (`id_bloc`, clé) sont rangés à part et ne se retrouvent jamais dans une entrée locale
+ni dans un index envoyé à un appareil de confiance. Deux entrées d'un même chemin scellées avec des
+clés différentes (renouvellement en cours) : la plus récente est retenue ; à versions égales ou
+concurrentes, celle de la clé courante.
+
+### 6.5 Ce que fait le nœud
+
+- Il garde, par `id_fichier`, une seule entrée : la dernière reçue dont la version **domine**
+  strictement celle qu'il a. Il ne l'adopte qu'après avoir obtenu tous ses blocs chiffrés (haché
+  vérifié), auprès de l'appareil qui l'a annoncée ou d'un autre appareil de confiance.
+- Version concurrente : il garde celle qu'il a. L'auteur de l'autre version la lit sur le nœud,
+  voit le conflit et le règle comme tout conflit (`SPEC.md` §8), ce qui produit une version qui
+  domine les deux.
+- Il ne scanne rien et ne décide rien d'autre. Il transmet ses entrées aux appareils de confiance
+  qui partagent le dossier.
+- Blocs que plus aucune entrée ne référence : conservés pendant la durée de rétention de la
+  corbeille (`SPEC.md` §8), puis supprimés.
+- Stockage : un index SQLite (enveloppes, entrées scellées, identifiants) et un magasin de blocs
+  (un fichier par `id_bloc`), sans aucune arborescence en clair.
 
 Il ne peut ni lire, ni forger, ni modifier une entrée ou un bloc sans détection (§6.3, §6.4), ni
 déplacer une entrée d'un fichier à un autre (l'identifiant est dans les données associées), ni
 fabriquer une suppression (elle exige une entrée scellée), ni annoncer ou révoquer un appareil
-(§4). Il peut retenir des données, en servir d'anciennes à un appareil qui ne connaît rien de plus
-récent, ou tout effacer. Il voit : identifiants opaques, nombre de fichiers, tailles, égalité de
-blocs, vecteurs de versions (donc quels appareils modifient et à quel rythme), horaires d'activité.
+(§4), ni ajouter une clé de dossier ou de restauration (acceptées des seuls appareils de
+confiance). Il peut retenir des données, en servir d'anciennes à un appareil qui ne connaît rien de
+plus récent, ou tout effacer. Il voit : identifiants opaques, identifiants de clés, nombre de
+fichiers, tailles, égalité de blocs, vecteurs de versions (donc quels appareils modifient et à quel
+rythme), horaires d'activité, identifiants des dossiers et des appareils.
 
-### 6.6 Renouvellement de clé
+### 6.6 Changement de clé courante, renouvellement, purge
 
-Après révocation d'un appareil de confiance : nouvelle génération `g+1` créée par un appareil de
-confiance, distribuée aux appareils de confiance restants, ré-envoi de toutes les entrées et de
-tous les blocs avec les nouvelles clés (nouveaux identifiants), puis demande au nœud non fiable
-d'oublier les générations antérieures. Déclenchement manuel en version 1.
+Quand la clé courante d'un appareil de confiance change (renouvellement fait sur place, clé d'une
+génération plus récente reçue, ou plus petite clé de même génération reçue), il renvoie **toutes**
+ses entrées, scellées avec la nouvelle clé, à chaque nœud qui partage le dossier. L'appareil retient,
+par dossier et par nœud, la clé avec laquelle il a tout envoyé.
+
+Purge : un appareil de confiance demande au nœud d'oublier les autres clés quand, pour ce dossier,
+
+1. il n'a plus rien à recevoir ;
+2. chacune de ses entrées locales est présente sur le nœud, scellée avec la clé courante `K` (de
+   génération `g`), avec la même version ;
+3. aucune entrée du nœud n'est restée illisible pendant la session.
+
+Il envoie alors `VaultPurge { dossier, id_clé de K, g }`, une fois par clé. Le nœud supprime toute
+entrée scellée avec une autre clé de génération inférieure ou égale à `g`, et aussitôt les blocs
+qui ne sont plus référencés (ils restent lisibles avec l'ancienne clé). Il retient ces clés comme
+**retirées** : toute entrée scellée avec une clé retirée, ou d'une génération inférieure à `g`, est
+ensuite refusée. Il annonce les clés retirées dans sa `ClusterConfig` : un appareil de confiance
+dont la clé courante est retirée affiche un avertissement (clé dépassée, à recevoir d'un appareil
+de confiance en connexion directe).
+
+Les entrées supprimées par une purge appartiennent à des appareils dont la clé courante n'est pas
+`K` ; quand ils l'adoptent, ils renvoient tout. Leurs données ne sont donc jamais perdues : elles
+restent chez eux, et reviennent sur le nœud dès qu'ils ont la clé courante.
+
+Renouvellement après révocation d'un appareil de confiance (`SPEC.md` §14) : nouvelle génération
+`g+1` créée par un appareil de confiance, distribuée aux appareils de confiance restants, puis le
+mécanisme ci-dessus (renvoi complet, purge). Déclenchement manuel en version 1. Limite : une clé
+ne circule qu'entre appareils de confiance en connexion directe ; un appareil qui ne joint ses
+pairs que par le nœud ne reçoit pas la nouvelle clé (il le signale).
+
+Après un changement de clé, un appareil de confiance redemande au nœud tout son index (`resend`
+dans `ClusterConfig`) pour lire les entrées qui lui étaient illisibles.
 
 ### 6.7 Fiche de secours
 
-Texte `hlekkr-recovery-v1:` suivi du base32 d'un message protobuf, et le même contenu en QR code :
+Contenu, produit par un appareil de confiance :
 
-- pour chaque dossier confié à un nœud non fiable : identifiant, libellé, générations et clés ;
-- pour chaque nœud non fiable : `DeviceID`, adresses connues ;
-- un secret de restauration `R` de 32 octets.
+- un secret de restauration `R`, 32 octets aléatoires, propre à chaque fiche ;
+- pour chaque dossier confié à un nœud : identifiant, libellé, toutes ses clés (génération et
+  `K`) ;
+- pour chaque nœud : `DeviceID` et adresses connues ;
+- la date de production.
 
-Le nœud non fiable conserve seulement `SHA-256("hlekkr-recovery-v1" ‖ R)`. Un nouvel appareil qui
-présente `R` est accepté par le nœud non fiable comme membre de confiance **pour ce seul nœud**
-(qui n'a aucun pouvoir sur les autres appareils), puis restaure les dossiers à partir des entrées
-scellées. La fiche donne accès à toutes les données : elle se conserve comme une clé de coffre.
+Texte : `HLEKKR-RECOVERY-V1:` suivi du base32 (RFC 4648, majuscules, sans bourrage) du message
+protobuf `RecoverySheet`, imprimé par groupes de six caractères ; le même texte en QR code quand il
+y tient. À la lecture, la casse, les espaces, les retours à la ligne et tout texte qui précède le
+préfixe sont ignorés : une fiche retapée, ou la sortie complète de la commande qui l'a imprimée, se
+relit. La fiche donne accès à toutes les données : elle se conserve comme une clé de coffre.
+
+Paire de clés de restauration, dérivée de `R` (même construction que l'identité, §1) :
+
+```
+graine_ed = HKDF-SHA-256(R, sel = "hlekkr-recovery-v1", info = "ed25519", 32 octets)
+graine_ml = HKDF-SHA-256(R, sel = "hlekkr-recovery-v1", info = "mldsa65", 32 octets)
+```
+
+L'appareil qui produit la fiche n'en garde que l'**enregistrement** public
+`RecoveryRecord { clé publique Ed25519, clé publique ML-DSA-65, date, [(dossier, id_clé)]
+couverts }`. Les enregistrements circulent dans `ClusterConfig` vers tous les appareils, nœuds
+compris, et ne sont acceptés que d'un appareil de confiance (seize au plus, les plus récents).
+
+Restauration : le nouvel appareil se connecte au nœud avec, dans `Auth.recovery_proof`, le message
+`RecoveryProof { clé publique Ed25519, DoubleSign("hlekkr-recovery-v1", "hlekkr-recovery-v1" ‖
+0x00 ‖ ekm) }` (§1, §3). Le nœud, face à un client inconnu, cherche l'enregistrement de cette clé
+publique et vérifie les deux signatures avec ses clés. La preuve est liée au canal (`ekm`) : elle
+ne se rejoue pas. En cas de succès, le client est enregistré comme appareil de confiance pour ce
+seul nœud (qui n'a aucun pouvoir sur les autres appareils ; il n'est annoncé à personne), et les
+coffres des dossiers que l'enregistrement couvre lui sont partagés. Il lit alors les entrées
+scellées avec les clés de la fiche et reconstitue les dossiers, chacun dans un répertoire vide.
+Seul un nœud qui garde au moins un coffre examine une preuve ; un appareil de confiance n'en
+accepte jamais.
+
+Côté appareil qui restaure, le secret `R` reste dans le stockage des secrets tant qu'un nœud de la
+fiche ne l'a pas accepté (avertissement « restauration en attente ») ; il est effacé dès que tous
+l'ont accepté. La preuve n'est envoyée qu'aux nœuds listés sur la fiche.
+
+Limite : un appareil neuf n'a rien vu avant la restauration ; il ne peut pas distinguer une
+ancienne version valide, présentée par le nœud à la place de la dernière, de la dernière. Les
+contrôles du §6.4 (régression) ne protègent que les appareils qui ont déjà vu une version plus
+récente.
+
+Ce que contient l'état d'un appareil, nœud compris : des clés publiques de restauration seulement.
+Seule la fiche permet la restauration. Sans fiche et sans appareil de confiance survivant, les
+données du nœud sont irrécupérables.
+
+Problème « aucune fiche de secours » : un dossier partagé avec un nœud dont la clé courante
+`(dossier, id_clé)` n'est couverte par aucun enregistrement connu. Après un renouvellement de clé,
+la fiche est donc à refaire.

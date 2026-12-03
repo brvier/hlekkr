@@ -110,6 +110,22 @@ func (f *Folder) ApplyRemote(dev identity.DeviceID, indexID []byte, files []*pb.
 	return f.refreshNeedsLocked()
 }
 
+// ApplyRemoteSealed stores entries read from an untrusted node with their
+// sealed references (docs/CRYPTO.md §6.4), in one transaction. The entries
+// must already be valid (ValidateRemote) and stripped of encrypted IDs.
+func (f *Folder) ApplyRemoteSealed(dev identity.DeviceID, indexID []byte, files []*pb.FileInfo, refs []index.SealedRef) error {
+	err := f.db.Update(func(tx *index.Tx) error {
+		if err := tx.PutRemote(dev, indexID, files); err != nil {
+			return err
+		}
+		return tx.PutSealedRefs(dev, refs)
+	})
+	if err != nil {
+		return err
+	}
+	return f.refreshNeedsLocked()
+}
+
 // DropRemote forgets a device's entries for this folder (device removed or
 // folder unshared).
 func (f *Folder) DropRemote(dev identity.DeviceID) error {

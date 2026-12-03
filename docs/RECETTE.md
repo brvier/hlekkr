@@ -216,3 +216,103 @@ test relève désormais l'état des deux nœuds en cas d'échec.
 
 Non vérifié en phase 3 : un vrai Raspberry Pi, une vraie ouverture de port sur la box (IPv4 et
 IPv6), un client réellement extérieur (4G), la commande DNS dynamique d'un vrai fournisseur.
+
+## Phase 4 — nœud non fiable (2026-12-04)
+
+Même machine, vrais démons (`test/e2e`, `TestUntrustedNodeAcceptance`, 75 s) : `alpha` et `beta`
+appareils de confiance, un nœud adopté comme non fiable qui reçoit le dossier `f` (libellé
+« Documents » : 5 fichiers dont un de 5 Mio, un répertoire, un lien symbolique, des droits
+`0600`), puis `delta`, `epsilon` et `zeta`, appareils neufs.
+
+### Rien de lisible sur le nœud
+
+Après l'envoi initial puis après les échanges relayés, tout le répertoire du nœud (configuration,
+état, base SQLite et son journal WAL, blocs, journaux) est parcouru : aucun nom de fichier ou de
+répertoire, aucun contenu, ni la cible du lien, ni le libellé du dossier, ni dans les chemins ni
+dans les octets. Le banc `sim/` vérifie en plus **tout ce qui est transmis** au nœud (index
+scellés, blocs servis, configuration) dans chaque scénario. Résultat : OK.
+
+Ce que le nœud voit, tel que documenté (`docs/NOEUD-NON-FIABLE.md`) : identifiants du dossier
+et des appareils, nombre d'entrées, tailles, blocs identiques, horaires.
+
+### Relais entre appareils de confiance qui ne se connectent jamais
+
+`alpha` cesse d'écouter, `beta` n'écoute pas : ils ne peuvent pas se joindre, et le test vérifie
+qu'ils ne sont jamais connectés. Un fichier créé sur `alpha` arrive sur `beta`, un fichier créé et
+un fichier modifié sur `beta` arrivent sur `alpha`, une suppression sur `alpha` est appliquée sur
+`beta` ; les deux arborescences finissent identiques. Résultat : OK.
+
+### Restauration depuis la fiche et le nœud seul
+
+`alpha` produit la fiche (l'avertissement « fiche de secours à imprimer » disparaît), puis
+`alpha` et `beta` sont arrêtés. `delta`, neuf, reçoit le fichier de la fiche (la sortie complète
+de `hlekkrctl recovery-sheet`, texte et QR code) et un répertoire vide : arborescence identique à
+celle d'`alpha`, contenus (SHA-256), droits, lien symbolique et dates de modification compris ;
+l'avertissement « restauration en attente » disparaît. Résultat : OK.
+
+Une restauration vers un répertoire non vide est refusée (test du nœud en un seul processus).
+
+### Nœud malveillant
+
+| Attaque | Comment | Résultat |
+|---|---|---|
+| Bloc altéré | démon compilé avec l'étiquette `malicious_node` (sert ses blocs sans les vérifier), un octet changé dans un bloc chiffré de l'image de 5 Mio ; `epsilon` restaure | erreur « données altérées par un nœud non fiable » ; `image.raw` jamais écrit, les autres fichiers restaurés |
+| Entrée altérée | un octet de l'entrée scellée changé dans la base du nœud | détectée, rien d'appliqué |
+| Entrées échangées | enveloppes et entrées scellées de deux fichiers croisées | détectées, rien d'appliqué |
+| Suppression forgée | enveloppe d'un fichier passée à « supprimé », entrée scellée d'origine | détectée, rien d'appliqué |
+| Entrée ancienne rejouée | entrée d'origine d'un fichier modifié depuis, présentée à nouveau | détectée, rien d'appliqué |
+| Fausse révocation | `hlekkrctl device remove beta` sur le nœud | ignorée, avertissement chez `alpha`, `beta` toujours là |
+| Fausse annonce | le nœud appaire `zeta` et l'annonce au groupe | ignorée, avertissement chez `alpha`, qui ne connaît pas `zeta` |
+
+Les altérations d'entrées sont faites dans la base du nœud arrêté, comme le ferait son
+exploitant, avec de nouveaux numéros de séquence pour qu'elles soient envoyées. `alpha` en
+détecte au moins cinq ; l'erreur reste affichée ; l'arborescence d'`alpha` est identique avant et
+après. Résultat : OK.
+
+### Banc `sim/`
+
+`make sim SEEDS=1000` : 1 000 scénarios sans nœud, puis 333 scénarios par mode avec un nœud non
+fiable (`honest` : nœud qui garde une copie ; `relay` : les appareils de confiance ne se joignent
+que par lui ; `malicious` : entrées altérées, échangées, rejouées, retenues, suppressions forgées
+et blocs altérés en transit). Chaque scénario vérifie la convergence, l'absence de perte, que le
+nœud honnête garde l'état courant de chaque fichier, l'absence de clair dans tout ce que le nœud
+stocke et reçoit, et que chaque altération injectée a été détectée. 842 altérations injectées,
+842 détectées. Résultat : OK.
+
+### Renouvellement de clé
+
+Test du nœud en un seul processus : après `rotate-key`, le nœud reçoit tout de nouveau, scellé
+avec la génération 2, puis oublie la première ; l'avertissement « fiche de secours à imprimer »
+revient. L'appareil restauré, qui ne rencontre jamais `alpha`, ne reçoit pas la nouvelle clé et
+affiche « clé de dossier refusée par un nœud non fiable » : c'est la limite documentée (une clé
+ne circule qu'entre appareils de confiance en connexion directe). Non testé avec de vrais démons.
+
+### Limites constatées
+
+- Une clé ne circule qu'entre appareils de confiance directement connectés (ci-dessus).
+- Un appareil restauré ne peut pas détecter qu'une version ancienne mais valide lui est présentée
+  à la place de la dernière (`SPEC.md` §14, D23).
+- L'appareil restauré n'est de confiance que pour le nœud ; il doit être appairé pour rejoindre
+  le groupe.
+- Un nœud honnête dont le disque altère un bloc refuse de le servir et l'affiche en erreur
+  (« bloc chiffré abîmé sur le disque de ce nœud », vérifié par le test du nœud en un seul
+  processus). Le bloc n'est pas réparé automatiquement ; côté appareil de confiance, le fichier
+  reste à recevoir de ce nœud (non vérifié avec de vrais démons).
+
+### Autres vérifications
+
+`make check` ; tests avec le détecteur de concurrence de `core/` et `cmd/` ; `make fuzz
+FUZZTIME=30s` (dix cibles, dont les nouvelles `FuzzUnseal` et `FuzzDecodeSheet`) ; `make e2e`
+(7 min 24 s) ; `make build-arm64` ; plugin validé (`omarchy plugin validate`, `qmllint`). Paquet
+0.4.0 construit par `makepkg`, tests de `check()` compris.
+
+Défauts trouvés et corrigés pendant la recette :
+
+- la fiche imprimée avec son QR code ne se relisait plus (le décodage prenait les caractères du
+  QR code pour la suite du texte) ;
+- un bloc abîmé sur le disque du nœud était refusé sans rien signaler : c'est maintenant une
+  erreur visible sur le nœud ;
+- la fausse annonce par le nœud n'était testée qu'au niveau des règles du groupe : elle l'est
+  maintenant avec de vrais démons ;
+- le commentaire du test de renouvellement décrivait un comportement faux (corrigé, et la limite
+  est maintenant vérifiée).

@@ -150,6 +150,11 @@ message ClusterFolder {
   // Folder keys, only ever sent to trusted devices (docs/CRYPTO.md §6.1).
   repeated FolderKey keys = 8;
   uint32 key_generation = 9;
+  // Sent by an untrusted node: key IDs it no longer accepts (§6.6).
+  repeated bytes retired_keys = 10;
+  // The sender asks for the recipient's whole index again, from
+  // peer_max_sequence (it can now read entries it could not, §6.6).
+  bool resend = 11;
 }
 
 message ClusterConfig {
@@ -160,6 +165,8 @@ message ClusterConfig {
   // Statements the sender knows, so that announcements and revocations reach
   // every member, through any path.
   repeated SignedStatement statements = 5;
+  // Public records of the recovery sheets known to the sender (§6.7).
+  repeated RecoveryRecord recovery = 6;
 }
 
 // ---------------------------------------------------------------- index
@@ -223,6 +230,7 @@ message Envelope {
   Vector version = 4;
   bool deleted = 5;
   repeated EncryptedBlock blocks = 6;
+  bytes key_id = 7; // identifies the folder key that sealed the entry
 }
 
 message SealedFile {
@@ -237,11 +245,55 @@ message SealedIndexUpdate {
   repeated SealedFile files = 3;
 }
 
-// Asks an untrusted node to forget every entry and block of generations below
-// the given one (after a key rotation).
+// Asks an untrusted node to forget every entry sealed with another key than
+// keep_key_id whose generation is at most the given one, and to refuse such
+// keys from then on (docs/CRYPTO.md §6.6).
 message VaultPurge {
   string folder = 1;
-  uint32 below_generation = 2;
+  uint32 generation = 2;
+  bytes keep_key_id = 3;
+}
+
+// ---------------------------------------------------------------- recovery
+
+// RecoveryRecord is the public part of a recovery sheet (docs/CRYPTO.md §6.7).
+message RecoveryRecord {
+  bytes ed25519_public = 1;
+  bytes mldsa_public = 2;
+  int64 created_ns = 3;
+  repeated CoveredKey keys = 4;
+}
+
+message CoveredKey {
+  string folder = 1;
+  bytes key_id = 2;
+}
+
+// RecoverySheet is printed, never sent over the network.
+message RecoverySheet {
+  bytes secret = 1;
+  repeated SheetFolder folders = 2;
+  repeated SheetNode nodes = 3;
+  int64 created_ns = 4;
+}
+
+message SheetFolder {
+  string id = 1;
+  string label = 2;
+  repeated FolderKey keys = 3;
+}
+
+message SheetNode {
+  bytes device_id = 1;
+  repeated string addresses = 2;
+}
+
+// RecoveryProof travels in Auth.recovery_proof: a dual signature of the
+// channel binding by the key pair derived from a sheet's secret.
+message RecoveryProof {
+  bytes ed25519_public = 1;
+  bytes sig_ed25519 = 2;
+  bytes sig_mldsa = 3;
 }
 
 // ---------------------------------------------------------------- blocks

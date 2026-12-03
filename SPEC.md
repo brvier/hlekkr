@@ -315,8 +315,8 @@ HTTP + JSON sur socket Unix `$XDG_RUNTIME_DIR/hlekkr.sock` (droits `0600`) :
 - `POST /conflicts/{id}/resolve` : garder l'une, l'autre, ou les deux ;
 - `POST /folders/{id}/confirm-deletions` ;
 - `POST /folders/{id}/rotate-key` : renouvelle la clé du dossier (section 14) ;
-- `POST /recovery-sheet` : produit la fiche de secours ; `POST /folders/restore` : restaure un
-  dossier à partir de la fiche et d'un nœud non fiable ;
+- `POST /recovery-sheet` : produit la fiche de secours ; `POST /restore` : restaure tous les
+  dossiers de la fiche à partir d'un nœud non fiable, chacun dans un répertoire vide ;
 - `GET /events` : flux d'événements (JSON par ligne).
 
 `hlekkrctl` est un client de cette API ; il sert aussi aux tests.
@@ -334,6 +334,7 @@ Chaque condition produit un événement, un état `warning` ou `error`, et une n
 - racine de dossier absente ;
 - version de protocole incompatible ;
 - altération détectée sur un nœud non fiable (entrée ou bloc invalide) ;
+- sur le nœud non fiable lui-même : bloc chiffré abîmé sur son disque (jamais servi) ;
 - annonce ou révocation émise par un nœud non fiable (ignorée) ;
 - clé de dossier à renouveler après la révocation d'un appareil de confiance ;
 - aucune fiche de secours produite alors qu'un dossier est confié à un nœud non fiable.

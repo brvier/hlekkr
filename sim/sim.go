@@ -21,6 +21,7 @@ import (
 	"hlekkr/core/index"
 	"hlekkr/core/model"
 	"hlekkr/core/protocol/pb"
+	"hlekkr/core/vault"
 )
 
 // Node is one simulated device.
@@ -37,13 +38,24 @@ type Node struct {
 	model     *model.Model
 	conflicts []string
 	errors    []string
+
+	// An untrusted node keeps a vault instead of a folder (sim/vault.go).
+	untrusted bool
+	vfs       *fsys.MemFS
+	store     *vault.Store
+	vf        *vault.Folder
+	// tampered counts the tampering this trusted device detected.
+	tampered int
 }
 
 type link struct {
-	a, b  int
-	up    bool
-	conns [2]*conn         // conns[0] is a's end (talks to b), conns[1] is b's end
-	queue [2][]*pb.Message // queue[0]: a -> b, queue[1]: b -> a
+	a, b int
+	up   bool
+	// forbidden links never come up (devices that only meet through the
+	// untrusted node).
+	forbidden bool
+	conns     [2]*conn         // conns[0] is a's end (talks to b), conns[1] is b's end
+	queue     [2][]*pb.Message // queue[0]: a -> b, queue[1]: b -> a
 }
 
 type conn struct {
@@ -84,7 +96,14 @@ func (k *conn) RequestBlock(_ context.Context, req *pb.BlockRequest) (*pb.BlockR
 	if k.closed {
 		return nil, errClosed
 	}
-	return k.to().model.HandleBlockRequest(k.from().id, req), nil
+	resp := k.to().model.HandleBlockRequest(k.from().id, req)
+	if k.c.mode == MaliciousVault && k.to().untrusted {
+		resp = k.c.tamperBlock(k.from(), resp)
+	}
+	if k.from().untrusted {
+		k.c.leakCheck(resp)
+	}
+	return resp, nil
 }
 
 func (k *conn) Close(reason string) { k.c.disconnect(k.l) }
@@ -103,6 +122,10 @@ type Cluster struct {
 	// Watch, when set, logs every change of that name's local index entry.
 	Watch     string
 	watchLast map[int]string
+
+	mode VaultMode
+	key  *vault.Key
+	malice
 }
 
 // Options configure a scenario.
@@ -110,6 +133,8 @@ type Options struct {
 	Nodes int
 	Steps int
 	Dir   string // temporary directory for databases
+	// Vault adds an untrusted node (SPEC.md §14).
+	Vault VaultMode
 }
 
 func (c *Cluster) now() time.Time { return c.clock }
@@ -127,8 +152,23 @@ func NewCluster(seed uint64, opts Options) (*Cluster, error) {
 		dir:      opts.Dir,
 		contents: map[string]bool{},
 	}
-	for i := range opts.Nodes {
+	c.mode = opts.Vault
+	total := opts.Nodes
+	if c.mode != NoVault {
+		total++
+		key, err := vault.NewKey("shared", 1, bytes.Repeat([]byte{byte(seed)}, vault.KeySize))
+		if err != nil {
+			return nil, err
+		}
+		c.key = key
+		c.malice.init()
+	}
+	for i := range total {
 		n := &Node{c: c, idx: i, name: fmt.Sprintf("n%d", i)}
+		if i >= opts.Nodes {
+			n.name, n.untrusted = "v", true
+			n.vfs = fsys.NewMemFS(n.name, c.now)
+		}
 		n.id = identity.ComputeID([]byte(fmt.Sprintf("sim-%d-%s", seed, n.name)), nil)
 		n.mfs = fsys.NewMemFS(n.name, c.now)
 		n.dbPath = filepath.Join(opts.Dir, n.name+".db")
@@ -142,11 +182,24 @@ func NewCluster(seed uint64, opts Options) (*Cluster, error) {
 	for i := range c.nodes {
 		for j := i + 1; j < len(c.nodes); j++ {
 			l := &link{a: i, b: j}
+			// Relay: trusted devices never meet, only through the node.
+			l.forbidden = c.mode == RelayVault && !c.nodes[i].untrusted && !c.nodes[j].untrusted
 			c.links = append(c.links, l)
 			c.connect(l)
 		}
 	}
 	return c, nil
+}
+
+// trusted lists the trusted devices.
+func (c *Cluster) trusted() []*Node {
+	var out []*Node
+	for _, n := range c.nodes {
+		if !n.untrusted {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 func (n *Node) folderConfig() engine.Config {
@@ -162,6 +215,9 @@ func (n *Node) folderConfig() engine.Config {
 }
 
 func (n *Node) start() error {
+	if n.untrusted {
+		return n.startVault()
+	}
 	db, err := index.Open(n.dbPath, index.Options{Synchronous: "OFF"})
 	if err != nil {
 		return err
@@ -169,11 +225,24 @@ func (n *Node) start() error {
 	n.db = db
 	n.gfs = &GuardFS{FS: n.mfs}
 	var m *model.Model
-	m = model.New(n.id, n.name, n.c.now, model.Hooks{Async: func(fn func()) { fn() }}, nil)
+	m = model.New(n.id, n.name, n.c.now, model.Hooks{
+		Async:   func(fn func()) { fn() },
+		Keyring: n.c.keyring,
+		Event: func(e model.Event) {
+			if e.Type == "vault-tampered" {
+				n.tampered++
+				n.c.logf("%s: tampering detected: %s", n.name, e.Message)
+			}
+		},
+	}, nil)
 	var others []identity.DeviceID
 	for _, o := range n.c.nodes {
 		if o != n {
-			m.SetDevice(model.Device{ID: o.id, Name: o.name})
+			trust := model.Trusted
+			if o.untrusted {
+				trust = model.Untrusted
+			}
+			m.SetDevice(model.Device{ID: o.id, Name: o.name, Trust: trust})
 			others = append(others, o.id)
 		}
 	}
@@ -197,7 +266,7 @@ func (n *Node) start() error {
 }
 
 func (c *Cluster) connect(l *link) {
-	if l.up {
+	if l.up || l.forbidden {
 		return
 	}
 	l.up = true
@@ -225,6 +294,12 @@ func (c *Cluster) deliver(l *link, dir, n int) (int, error) {
 		msg := l.queue[dir][0]
 		l.queue[dir] = l.queue[dir][1:]
 		recv := l.conns[1-dir]
+		if c.mode == MaliciousVault && recv.to().untrusted {
+			msg = c.tamperMessage(recv.from(), msg)
+		}
+		if recv.from().untrusted {
+			c.leakCheck(msg)
+		}
 		if err := recv.from().model.OnMessage(recv, msg); err != nil {
 			return done, fmt.Errorf("%s handling %T: %w", recv.from().name, msg.Body, err)
 		}
@@ -264,7 +339,12 @@ func (c *Cluster) restart(n *Node) error {
 		}
 	}
 	n.mfs.Crash()
-	n.db.Close()
+	if n.untrusted {
+		n.vfs.Crash()
+		n.store.Close()
+	} else {
+		n.db.Close()
+	}
 	if err := n.start(); err != nil {
 		return err
 	}
@@ -275,15 +355,22 @@ func (c *Cluster) restart(n *Node) error {
 }
 
 func (n *Node) scan() (engine.ScanStats, error) {
+	if n.untrusted {
+		return engine.ScanStats{}, nil // a node never scans
+	}
 	return n.eng.Scan(context.Background())
 }
 
 // pull runs a pull, optionally crashing after crashAfter filesystem
 // mutations. It reports whether a crash happened.
 func (n *Node) pull(crashAfter int) (st engine.PullStats, crashed bool, err error) {
+	fs := n.mfs
+	if n.untrusted {
+		fs = n.vfs
+	}
 	if crashAfter > 0 {
-		n.mfs.CrashAfter(crashAfter)
-		defer n.mfs.CrashAfter(0)
+		fs.CrashAfter(crashAfter)
+		defer fs.CrashAfter(0)
 	}
 	defer func() {
 		if r := recover(); r != nil {
@@ -294,7 +381,12 @@ func (n *Node) pull(crashAfter int) (st engine.PullStats, crashed bool, err erro
 			panic(r)
 		}
 	}()
+	if n.untrusted {
+		vs, err := n.vf.Pull(context.Background(), n.model)
+		return engine.PullStats{Applied: vs.Applied, Deferred: vs.Deferred, Failed: vs.Failed}, false, err
+	}
 	st, err = n.eng.Pull(context.Background(), n.model)
+	n.model.CheckPurges("shared")
 	return st, false, err
 }
 
@@ -461,7 +553,7 @@ func (c *Cluster) watchStep() {
 	if c.watchLast == nil {
 		c.watchLast = map[int]string{}
 	}
-	for _, n := range c.nodes {
+	for _, n := range c.trusted() {
 		fi, _ := n.db.Local(c.Watch)
 		cur := "<none>"
 		if fi != nil {
@@ -483,7 +575,9 @@ func (c *Cluster) Run(steps int) error {
 		n := c.nodes[c.rng.IntN(len(c.nodes))]
 		switch r := c.rng.IntN(100); {
 		case r < 35:
-			c.userOp(n)
+			if !n.untrusted {
+				c.userOp(n)
+			}
 		case r < 50:
 			st, err := n.scan()
 			if err != nil {
@@ -612,7 +706,15 @@ func (c *Cluster) Check() error {
 	add := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
 
 	ref := c.nodes[0].live()
-	for _, n := range c.nodes {
+	if c.mode != NoVault {
+		c.checkVault(add)
+		for _, n := range c.trusted() {
+			if want := c.injected[n.idx]; n.tampered != want {
+				add("%s detected %d tamperings, %d were made", n.name, n.tampered, want)
+			}
+		}
+	}
+	for _, n := range c.trusted() {
 		for _, v := range n.gfs.Violations() {
 			add("%s: unsafe filesystem operation: %s", n.name, v)
 		}
@@ -639,7 +741,7 @@ func (c *Cluster) Check() error {
 			}
 		}
 		for _, cname := range n.conflicts {
-			for _, o := range c.nodes {
+			for _, o := range c.trusted() {
 				if _, err := o.mfs.Lstat(cname); err != nil {
 					add("conflict copy %s (made by %s) missing on %s", cname, n.name, o.name)
 				}
@@ -686,6 +788,9 @@ func (c *Cluster) Close() {
 		if n.db != nil {
 			n.db.Close()
 		}
+		if n.store != nil {
+			n.store.Close()
+		}
 	}
 }
 
@@ -710,5 +815,20 @@ func (c *Cluster) Summary() string {
 			files++
 		}
 	}
-	return fmt.Sprintf("trace lines %d, live files %d, contents %d, ops %v", len(c.trace), files, len(c.contents), ops)
+	out := fmt.Sprintf("trace lines %d, live files %d, contents %d, ops %v", len(c.trace), files, len(c.contents), ops)
+	if c.mode != NoVault {
+		attacks, detected := c.Attacks()
+		out += fmt.Sprintf(", vault %s: %d attacks, %d detected", c.mode, attacks, detected)
+	}
+	return out
+}
+
+// Attacks returns the tamperings the malicious node injected towards
+// trusted devices, and those the trusted devices reported.
+func (c *Cluster) Attacks() (injected, detected int) {
+	for _, n := range c.trusted() {
+		injected += c.injected[n.idx]
+		detected += n.tampered
+	}
+	return injected, detected
 }

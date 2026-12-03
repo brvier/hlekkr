@@ -177,6 +177,7 @@ function folderMeta(f, tr, fmt) {
   else if ((f.needFiles || 0) + (f.needDeletions || 0) > 0)
     parts.push(t("folder.toReceive", "%1 to receive").replace("%1", n((f.needFiles || 0) + (f.needDeletions || 0))))
   else parts.push(t("folder.upToDate", "up to date"))
+  if (f.type === "vault") parts.push(t("folder.vault", "encrypted vault"))
   parts.push(t("folder.files", "%1 files").replace("%1", n(f.localFiles || 0)))
   parts.push(formatBytes(f.localBytes, fmt, tr))
   return parts.join(" · ")

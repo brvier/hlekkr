@@ -96,7 +96,7 @@ Une entrée par décision non couverte par `SPEC.md` : contexte, choix, alternat
   graine ajoutée aux non-régressions de `sim/`, 1 000 scénarios standard et 3 000 scénarios
   longs (4 appareils, 400 étapes) sans échec.
 
-## D9 — Aucun dossier pour un appareil non fiable avant la phase 4 (phase 2)
+## D9 — Aucun dossier pour un appareil non fiable avant la phase 4 (phase 2, remplacée par D20)
 
 - Contexte : un appareil non fiable ne doit voir que du chiffré (`SPEC.md` §14) ; le chiffrement
   des index et des blocs n'arrive qu'en phase 4.
@@ -129,6 +129,12 @@ Une entrée par décision non couverte par `SPEC.md` : contexte, choix, alternat
   coûte rien.
 - À reprendre en phase 4 : une clé déjà utilisée pour sceller des données sur un nœud non fiable
   ne doit plus être remplacée ; le scellement attendra qu'une seule clé existe dans le groupe.
+- **Révisée en phase 4** : toutes les clés reçues sont gardées (format des clés stockées, version
+  2, migration automatique de la version 1). La clé **courante**, qui scelle, est celle de plus
+  haute génération, puis la plus petite ; toutes ouvrent. Ainsi une entrée scellée avec une clé
+  « perdante » reste lisible, et le groupe converge vers la même clé courante sans rien remplacer.
+  Attendre une clé unique avant de sceller a été écarté : un appareil seul avec son nœud
+  n'aurait jamais scellé.
 
 ## D12 — Découverte locale et écoute par défaut (phase 2)
 
@@ -244,3 +250,71 @@ Une entrée par décision non couverte par `SPEC.md` : contexte, choix, alternat
 - Le banc `sim/` (coupures qui perdent ce qui n'est pas synchronisé) a trouvé une erreur dans la
   première version : un répertoire supprimé plus loin dans le même passage ne peut plus être
   synchronisé. Graines 201540 et 202518 ajoutées aux régressions.
+
+## D20 — Le nœud non fiable vu comme un appareil distant (phase 4)
+
+- Détail de la construction : `docs/CRYPTO.md` §6.
+- Un dossier ordinaire peut maintenant être partagé avec un appareil non fiable (D9 levée) : le
+  lien est alors **scellé** (entrées scellées, blocs chiffrés) au lieu d'être en clair. Le modèle
+  distingue trois liens : en clair entre appareils de confiance, scellé entre un appareil de
+  confiance et un nœud, aucun entre deux nœuds.
+- Sur le nœud, le dossier est un **coffre** (`type = "vault"`, sans chemin) : une base d'entrées
+  scellées dans `état/index/<id>.db` et un magasin de blocs chiffrés dans `état/vault/<id>/`.
+  Un nœud qui se sait non fiable (annonce du groupe) accepte de lui-même un dossier proposé par un
+  appareil de confiance ; il ne peut rien y lire. Retirer un coffre ne supprime ni ses entrées ni
+  ses blocs (ce sont peut-être les seules copies restantes).
+- Sur un appareil de confiance, les entrées descellées du nœud sont rangées comme les entrées d'un
+  appareil distant ordinaire : elles rejoignent la décision normale (versions, conflits,
+  suppressions), sans code parallèle. Les identifiants chiffrés des blocs sont gardés à part
+  (table `sealed`) pour ne pas changer la comparaison des entrées.
+- Écarté : un format d'index séparé pour le nœud côté appareil de confiance (deux chemins de
+  décision à maintenir et à tester).
+
+## D21 — Ce que décide le nœud : rien au-delà de la dominance (phase 4)
+
+- Le nœud garde une entrée par identifiant de fichier et n'adopte une version que si elle domine
+  strictement la sienne, après avoir reçu tous ses blocs. Une version concurrente ne remplace
+  pas la sienne : l'appareil de confiance qui la reçoit voit le conflit et le résout comme
+  d'habitude ; sa résolution, qui domine les deux, passe ensuite par le nœud.
+- Les blocs qui ne sont plus référencés restent le temps de la corbeille (`trash_retention_days`),
+  puis sont supprimés.
+- Purge des anciennes clés : demandée par un appareil de confiance seulement quand il n'attend plus
+  rien, retrouve toutes ses entrées sur le nœud scellées avec la clé courante, et n'a aucune
+  entrée illisible ; une fois par nœud et par clé (`docs/CRYPTO.md` §6.6).
+
+## D22 — Identifiant d'index scellé lié à la clé courante (phase 4)
+
+- L'identifiant d'index qu'un appareil de confiance présente au nœud dérive de son identifiant
+  d'index et de la clé courante. Quand la clé change, le nœud voit un nouvel index : il oublie ce
+  que l'appareil lui avait envoyé et reçoit tout de nouveau, scellé avec la nouvelle clé. Sans
+  cela, un renvoi interrompu laisserait des entrées sous deux clés sans moyen de savoir où il en
+  était.
+- Dans l'autre sens, l'appareil demande au nœud de renvoyer tout son index (`resend`) après un
+  changement de clé, pour lire ce qui lui était illisible.
+
+## D23 — Restauration depuis une fiche de secours (phase 4)
+
+- La fiche contient les clés : qui la lit peut lire les dossiers. Elle ne couvre pas les clés
+  créées après elle (avertissement « fiche de secours à imprimer » jusqu'à la suivante).
+- L'appareil restauré est de confiance pour le seul nœud qui l'accepte, et n'est annoncé à
+  personne : pour qu'il rejoigne le groupe, on l'appaire ensuite normalement. Les deux appareils
+  peuvent déjà se synchroniser par le nœud sans se connaître (recette de la phase 4).
+- La restauration n'écrit que dans des répertoires vides ou absents (un par dossier, nommé
+  d'après son libellé) : jamais par-dessus des fichiers.
+- Limite connue : un appareil neuf ne détecte pas une ancienne version valide présentée à la
+  place de la dernière (rien à quoi la comparer).
+
+## D24 — Nœud malveillant pour la recette (phase 4)
+
+- Un nœud honnête vérifie l'empreinte de chaque bloc qu'il sert : un bloc altéré sur son disque
+  n'atteint jamais un appareil de confiance (le nœud refuse de le servir et l'affiche en erreur,
+  `vault-block-corrupt`). Il n'est pas réparé automatiquement : les appareils de confiance ont
+  toujours la donnée, mais une restauration depuis ce seul nœud n'aurait pas ce fichier.
+- Pour vérifier la détection côté appareil de confiance avec de vrais démons, la recette compile
+  un démon avec l'étiquette `malicious_node`, qui sert ses blocs sans vérification ; aucune
+  construction de diffusion ne l'utilise.
+- Les entrées altérées, échangées, rejouées et la suppression forgée sont produites en modifiant
+  la base du nœud arrêté (comme le ferait son exploitant), puis en le redémarrant.
+- Le banc `sim/` couvre les mêmes attaques, plus les blocs altérés en transit, sur des milliers
+  de scénarios (`-vault=malicious`).
+

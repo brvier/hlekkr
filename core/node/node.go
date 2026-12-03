@@ -19,14 +19,19 @@ import (
 	"sync/atomic"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"hlekkr/core/brand"
 	"hlekkr/core/config"
 	"hlekkr/core/discovery"
+	"hlekkr/core/engine"
 	"hlekkr/core/identity"
 	"hlekkr/core/model"
 	"hlekkr/core/pairing"
 	"hlekkr/core/protocol"
+	"hlekkr/core/protocol/pb"
 	"hlekkr/core/transport"
+	"hlekkr/core/vault"
 )
 
 // Options configure a node.
@@ -97,6 +102,13 @@ type Node struct {
 
 	keysMu     sync.Mutex
 	folderKeys map[string]*folderKey
+	keyrings   map[string]*vault.Keyring // cache, cleared on any key change
+
+	// records are the recovery sheets' public keys (docs/CRYPTO.md §6.7);
+	// restore is a restoration from a sheet in progress, if any.
+	records []*pb.RecoveryRecord
+	restore *pendingRestore
+	offerMu sync.Mutex // serializes the acceptance of offered vaults
 
 	// learned: public addresses that peers advertise for themselves.
 	learned map[identity.DeviceID][]string
@@ -146,6 +158,7 @@ func New(opts Options) (*Node, error) {
 		keyRotation: map[string]rotationNeed{},
 		group:       pairing.NewGroup(pairing.KeysOf(id)),
 		folderKeys:  map[string]*folderKey{},
+		keyrings:    map[string]*vault.Keyring{},
 		learned:     map[identity.DeviceID][]string{},
 		hubKick:     make(chan struct{}, 1),
 	}
@@ -156,16 +169,23 @@ func New(opts Options) (*Node, error) {
 	if err := n.loadFolderKeys(); err != nil {
 		return nil, err
 	}
+	if err := n.loadRestore(); err != nil {
+		return nil, err
+	}
 	n.loadGroup()
 	n.model = model.New(id.ID, cfg.Device.Name, n.now, model.Hooks{
 		FolderNeedsPull: n.folderNeedsPull,
-		Event:           n.bus.Publish,
+		Event:           n.modelEvent,
 		Statements:      n.handleStatements,
 		GroupStatements: n.group.Statements,
 		FolderKeys:      n.receiveFolderKeys,
 		KeysFor:         n.keysFor,
 		Advertise:       n.advertise,
 		Advertised:      n.advertised,
+		Keyring:         n.keyring,
+		FolderOffered:   n.folderOffered,
+		RecoveryRecords: n.receiveRecords,
+		Records:         n.recoveryRecords,
 	}, n.log)
 	for _, p := range cfg.Peers {
 		n.applyPeer(p)
@@ -381,6 +401,9 @@ func (n *Node) ConfirmDeletions(folder string) error {
 	if err != nil {
 		return err
 	}
+	if r.eng == nil {
+		return errVault
+	}
 	r.eng.ConfirmDeletions()
 	r.requestPull()
 	n.publish(model.Event{Type: "mass-deletion-confirmed", Folder: folder})
@@ -549,8 +572,10 @@ func (n *Node) AddFolder(f config.Folder) error {
 			}
 		}
 	}
-	if err := n.ensureFolderKey(f.ID, offered); err != nil {
-		return err
+	if f.Type != engine.Vault.String() {
+		if err := n.ensureFolderKey(f.ID, offered); err != nil {
+			return err
+		}
 	}
 	c, err := n.updateConfig(func(c *config.Config) error {
 		if _, ok := c.Folder(f.ID); ok {
@@ -573,10 +598,13 @@ func (n *Node) AddFolder(f config.Folder) error {
 func (n *Node) RemoveFolder(id string) error {
 	n.cfgMu.Lock()
 	defer n.cfgMu.Unlock()
+	var removed config.Folder
 	_, err := n.updateConfig(func(c *config.Config) error {
-		if _, ok := c.Folder(id); !ok {
+		f, ok := c.Folder(id)
+		if !ok {
 			return fmt.Errorf("%w: folder %s", ErrNotFound, id)
 		}
+		removed = *f
 		c.Folders = slices.DeleteFunc(c.Folders, func(f config.Folder) bool { return f.ID == id })
 		return nil
 	})
@@ -584,6 +612,12 @@ func (n *Node) RemoveFolder(id string) error {
 		return err
 	}
 	n.stopFolder(id)
+	if removed.Type == engine.Vault.String() {
+		// The encrypted copies may be the only ones left: they stay, and
+		// adding the vault again finds them.
+		n.publish(model.Event{Type: "folder-removed", Folder: id, Message: "encrypted copies kept in " + n.vaultDir(id)})
+		return nil
+	}
 	for _, suffix := range []string{"", "-wal", "-shm"} {
 		os.Remove(n.dbPath(id) + suffix)
 	}
@@ -619,6 +653,8 @@ type persisted struct {
 	IgnoredStatements []string `json:"ignoredStatements,omitempty"`
 	// Advertised: public addresses peers gave for themselves.
 	Advertised map[string][]string `json:"advertised,omitempty"`
+	// Recovery: public keys of the recovery sheets (docs/CRYPTO.md §6.7).
+	Recovery [][]byte `json:"recovery,omitempty"`
 }
 
 func (n *Node) statePath() string { return filepath.Join(n.paths.StateDir, "state.json") }
@@ -649,6 +685,13 @@ func (n *Node) loadState() {
 		n.keyRotation[f] = r
 	}
 	n.ignoredStatements = p.IgnoredStatements
+	for _, b := range p.Recovery {
+		r := &pb.RecoveryRecord{}
+		if proto.Unmarshal(b, r) == nil && vault.ValidRecord(r) {
+			n.records = append(n.records, r)
+		}
+	}
+	n.records, _ = vault.MergeRecords(nil, n.records...)
 	for s, a := range p.Advertised {
 		if id, err := identity.ParseDeviceID(s); err == nil {
 			n.learned[id] = a
@@ -675,6 +718,11 @@ func (n *Node) saveState() {
 		p.KeyRotation = maps.Clone(n.keyRotation)
 	}
 	p.IgnoredStatements = slices.Clone(n.ignoredStatements)
+	for _, r := range n.records {
+		if b, err := proto.Marshal(r); err == nil {
+			p.Recovery = append(p.Recovery, b)
+		}
+	}
 	for id, a := range n.learned {
 		if p.Advertised == nil {
 			p.Advertised = map[string][]string{}
@@ -740,6 +788,9 @@ func (n *Node) ResolveConflict(folder, name, keep string) (string, error) {
 	r, err := n.runner(folder)
 	if err != nil {
 		return "", err
+	}
+	if r.eng == nil {
+		return "", errVault
 	}
 	kept, err := r.eng.ResolveConflict(name, keep)
 	if err != nil {

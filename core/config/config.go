@@ -53,8 +53,10 @@ type Device struct {
 	// PublicAddress is the address other devices use from outside the LAN
 	// (hub, phase 3).
 	PublicAddress string `toml:"public_address,omitempty"`
-	// DDNSCommand is run to update a dynamic DNS record (hub, phase 3).
-	DDNSCommand string `toml:"ddns_command,omitempty"`
+	// DDNSCommand is run by /bin/sh at start and every DDNSInterval to
+	// update a dynamic DNS record; no provider is built in.
+	DDNSCommand  string   `toml:"ddns_command,omitempty"`
+	DDNSInterval Duration `toml:"ddns_interval,omitzero"`
 	// LocalDiscovery enables mDNS announcements and browsing (phase 2).
 	LocalDiscovery *bool `toml:"local_discovery,omitempty"`
 }

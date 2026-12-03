@@ -136,6 +136,14 @@ func TestTwoNodesSyncBothWays(t *testing.T) {
 
 func TestConcurrentEditKeepsBothVersions(t *testing.T) {
 	a, b := newTestNode(t, "alpha"), newTestNode(t, "beta")
+	defer func() {
+		if t.Failed() {
+			dump(t, a, b)
+			for _, n := range []*tnode{a, b} {
+				t.Logf("%s: refused %d, devices %+v", n.Name(), n.Status().RefusedConnections, n.Devices())
+			}
+		}
+	}()
 	link(t, a, b)
 	waitFor(t, "connection", 10*time.Second, func() bool { return a.Model().Connected(b.ID()) })
 	os.WriteFile(filepath.Join(a.folder, "doc.txt"), []byte("base"), 0o644)

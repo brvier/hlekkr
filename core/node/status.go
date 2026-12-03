@@ -52,6 +52,11 @@ type Status struct {
 	Started   time.Time `json:"started"`
 	// Offered lists folders proposed by peers and not configured here.
 	Offered []model.OfferedFolder `json:"offered"`
+	// Hub describes the public address (hub or dynamic DNS configured).
+	Hub *HubStatus `json:"hub,omitempty"`
+	// RefusedConnections counts connections closed before any handshake
+	// because their source exceeded its limit (docs/CRYPTO.md §2).
+	RefusedConnections uint64 `json:"refusedConnections"`
 }
 
 // FolderStatus is a folder's state with its configuration.
@@ -165,8 +170,10 @@ func (n *Node) Status() Status {
 	st := Status{
 		DeviceID: n.id.ID.String(), Name: cfg.Device.Name, Version: brand.Version,
 		Folders: len(cfg.Folders), Devices: len(cfg.Peers), Listen: n.ListenAddrs(), Started: n.started,
-		Problems: []Problem{},
-		Offered:  n.model.Offered(),
+		Problems:           []Problem{},
+		Offered:            n.model.Offered(),
+		Hub:                n.hubStatus(cfg),
+		RefusedConnections: n.refused.Load(),
 	}
 	if st.Offered == nil {
 		st.Offered = []model.OfferedFolder{}
@@ -260,6 +267,7 @@ func (n *Node) Status() Status {
 	}
 	notices := slices.Collect(maps.Values(n.notices))
 	n.mu.Unlock()
+	n.hubProblems(cfg, now, add)
 	slices.SortFunc(notices, func(a, b Problem) int { return a.Since.Compare(b.Since) })
 	st.Problems = append(st.Problems, notices...)
 

@@ -109,6 +109,11 @@ type Hooks struct {
 	// KeysFor returns the keys of a folder to send to a device (none for an
 	// untrusted device).
 	KeysFor func(to identity.DeviceID, folder string) ([]*pb.FolderKey, uint32)
+	// Advertise returns what this device says of itself in every cluster
+	// configuration: its public addresses and whether it is a hub.
+	Advertise func() (addresses []string, hub bool)
+	// Advertised receives what a peer says of itself.
+	Advertised func(from identity.DeviceID, addresses []string, hub bool)
 }
 
 type folder struct {
@@ -174,6 +179,12 @@ func New(me identity.DeviceID, name string, now func() time.Time, hooks Hooks, l
 	}
 	if hooks.FolderKeys == nil {
 		hooks.FolderKeys = func(identity.DeviceID, string, []*pb.FolderKey, uint32) {}
+	}
+	if hooks.Advertise == nil {
+		hooks.Advertise = func() ([]string, bool) { return nil, false }
+	}
+	if hooks.Advertised == nil {
+		hooks.Advertised = func(identity.DeviceID, []string, bool) {}
 	}
 	if hooks.KeysFor == nil {
 		hooks.KeysFor = func(identity.DeviceID, string) ([]*pb.FolderKey, uint32) { return nil, 0 }
@@ -540,6 +551,7 @@ func (m *Model) sendClusterConfig(c PeerConn) {
 		cc.Folders = append(cc.Folders, cf)
 	}
 	cc.Statements = m.hooks.GroupStatements()
+	cc.Addresses, cc.Hub = m.hooks.Advertise()
 	if err := c.Send(&pb.Message{Body: &pb.Message_ClusterConfig{ClusterConfig: cc}}); err != nil {
 		m.log.Debug("send cluster config", "device", id.Short(), "err", err)
 	}
@@ -655,6 +667,9 @@ func (m *Model) processClusterConfig(c PeerConn, cc *pb.ClusterConfig, replay bo
 	m.mu.Unlock()
 	if len(cc.Statements) > 0 && !replay {
 		m.hooks.Statements(id, cc.Statements)
+	}
+	if !replay {
+		m.hooks.Advertised(id, cc.Addresses, cc.Hub)
 	}
 	for _, k := range received {
 		m.hooks.FolderKeys(id, k.folder, k.keys, k.gen)
@@ -837,31 +852,41 @@ func (m *Model) Fetch(devices []identity.DeviceID, folder, name string, off int6
 
 // NeedSources reports, for a folder, the devices whose entries are needed and
 // which of them are disconnected; used for "waiting for an absent device".
+//
+// It runs on every status read: while every device of the folder is
+// connected (a sync in progress) it reads nothing, and otherwise reads the
+// entries of the absent devices in one query.
 func (m *Model) NeedSources(folderID string) (waiting map[identity.DeviceID]int, err error) {
-	eng, ok := m.Folder(folderID)
+	m.mu.Lock()
+	f, ok := m.folders[folderID]
+	var absent []identity.DeviceID
+	if ok {
+		for _, d := range f.spec.Devices {
+			if _, connected := m.peers[d]; !connected {
+				absent = append(absent, d)
+			}
+		}
+	}
+	m.mu.Unlock()
 	if !ok {
 		return nil, fmt.Errorf("unknown folder %s", folderID)
 	}
-	needs, err := eng.DB().Needs()
+	waiting = map[identity.DeviceID]int{}
+	if len(absent) == 0 {
+		return waiting, nil
+	}
+	needed, err := f.eng.DB().NeededFrom(absent)
 	if err != nil {
 		return nil, err
 	}
-	waiting = map[identity.DeviceID]int{}
-	for _, n := range needs {
-		remotes, err := eng.DB().Remotes(n.Name)
-		if err != nil {
-			return nil, err
-		}
-		local, err := eng.DB().Local(n.Name)
-		if err != nil {
-			return nil, err
-		}
-		for _, r := range remotes {
-			if local == nil || index.Compare(r.File.Version, local.Version) == index.Greater ||
-				index.Compare(r.File.Version, local.Version) == index.Concurrent {
-				if !m.Connected(r.Device) {
-					waiting[r.Device]++
-				}
+	for _, n := range needed {
+		for _, r := range n.Remotes {
+			if n.Local == nil {
+				waiting[r.Device]++
+				continue
+			}
+			if c := index.Compare(r.File.Version, n.Local.Version); c == index.Greater || c == index.Concurrent {
+				waiting[r.Device]++
 			}
 		}
 	}

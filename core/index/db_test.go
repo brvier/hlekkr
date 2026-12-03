@@ -132,3 +132,44 @@ func TestNeedTotals(t *testing.T) {
 		t.Fatalf("Needs lists %d items, totals %d", len(needs), f+del)
 	}
 }
+
+func TestNeededFrom(t *testing.T) {
+	d, _ := openTest(t)
+	var a, b, c identity.DeviceID
+	a[0], b[0], c[0] = 1, 2, 3
+	err := d.Update(func(tx *Tx) error {
+		if err := tx.PutLocal(&pb.FileInfo{Name: "x", Size: 1}); err != nil {
+			return err
+		}
+		for _, dev := range []identity.DeviceID{a, b} {
+			if err := tx.PutRemote(dev, []byte("idx"), []*pb.FileInfo{{Name: "x", Size: 2}, {Name: "y", Size: 3}, {Name: "z", Size: 4}}); err != nil {
+				return err
+			}
+		}
+		if err := tx.SetNeed("x", &Need{Bytes: 2}); err != nil {
+			return err
+		}
+		return tx.SetNeed("y", &Need{Bytes: 3})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.NeededFrom([]identity.DeviceID{b, c})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Name != "x" || got[1].Name != "y" {
+		t.Fatalf("names: %+v", got)
+	}
+	if got[0].Local == nil || got[0].Local.Size != 1 || got[1].Local != nil {
+		t.Fatalf("local entries: %+v %+v", got[0].Local, got[1].Local)
+	}
+	for _, e := range got {
+		if len(e.Remotes) != 1 || e.Remotes[0].Device != b {
+			t.Fatalf("%s: remotes %+v", e.Name, e.Remotes)
+		}
+	}
+	if got, _ := d.NeededFrom(nil); got != nil {
+		t.Fatal("no device, entries returned")
+	}
+}

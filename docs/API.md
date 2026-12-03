@@ -24,11 +24,15 @@ En cas d'échec, la réponse a un code 4xx ou 5xx et le corps `{"error": "…"}`
 
 | Route | Réponse |
 |---|---|
-| `GET /status` | état global : `state` (`ok`, `syncing`, `warning`, `error`), `deviceId`, `name`, `version`, nombre de dossiers et d'appareils, `problems`, `offered` (dossiers proposés par un pair et absents ici), `listen` |
+| `GET /status` | état global : `state` (`ok`, `syncing`, `warning`, `error`), `deviceId`, `name`, `version`, nombre de dossiers et d'appareils, `problems`, `offered` (dossiers proposés par un pair et absents ici), `listen`, `refusedConnections` (connexions fermées avant la poignée de main par la limite par adresse), et `hub` pour un pivot ou si `ddns_command` est configurée (voir ci-dessous) |
 | `GET /folders` | liste des dossiers (voir ci-dessous) |
 | `GET /folders/{id}` | un dossier |
 | `GET /devices` | liste des appareils : `id`, `name`, `trust`, `hub`, `addresses`, `connected`, `address`, `lastSeen`, `problem`, `introducedBy` |
 | `GET /events?since=N&follow=1` | événements, une ligne JSON par événement (`application/x-ndjson`) ; avec `follow`, la connexion reste ouverte et une ligne vide est envoyée toutes les 30 s |
+
+`hub` : `hub`, `publicAddress`, `selfTest` et `selfTestOk` (dernier auto-test, dernier réussi),
+`selfTestError`, `lastExternal` (dernière session ouverte par un appareil connu depuis une
+adresse non locale), `ddns`, `ddnsOk`, `ddnsError` (`docs/PIVOT.md`).
 
 Un dossier contient sa configuration (`id`, `label`, `path`, `type`, `devices`, `paused`), son
 état (`state`, `localFiles`, `localBytes`, `needFiles`, `needBytes`, `needDeletions`,
@@ -55,8 +59,10 @@ Chaque problème a `level` (`warning` ou `error`), `kind`, `message`, et selon l
 | `untrusted-statement` | une annonce ou une révocation signée par un appareil non fiable a été ignorée | `dismiss` |
 | `key-rotation-needed` | un appareil de confiance qui connaissait la clé du dossier a été révoqué | `rotate-key` |
 | `self-revoked` | un membre du groupe a révoqué cet appareil | `dismiss` |
+| `hub-unreachable` | le pivot ne se trouve pas à son adresse publique (deux auto-tests ratés) et aucun appareil ne s'y est connecté depuis l'extérieur depuis une heure | — |
+| `ddns-failed` | la commande de DNS dynamique a échoué deux fois de suite | — |
 
-`hub-unreachable` (phase 3), `vault-tampered` et `no-recovery-sheet` (phase 4) s'ajouteront.
+`vault-tampered` et `no-recovery-sheet` (phase 4) s'ajouteront.
 
 ## Dossiers
 
@@ -109,7 +115,8 @@ Chaque événement a `id` (croissant), `type`, `time`, et selon le cas `folder`,
   `pairing-refused`, `device-introduced`, `device-revoked`, `self-revoked`,
   `untrusted-statement`, `statement-rejected` ;
 - clés : `folder-key-received`, `folder-key-conflict`, `folder-key-rejected`,
-  `key-rotation-needed`, `key-rotated`.
+  `key-rotation-needed`, `key-rotated` ;
+- pivot : `hub-unreachable`, `ddns-failed`.
 
 Le démon envoie aussi une notification de bureau (`notify-send`) pour chaque nouveau problème
 présent deux contrôles de suite, et pour les appairages et révocations (option

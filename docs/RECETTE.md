@@ -29,7 +29,7 @@ Défauts trouvés et corrigés pendant la recette :
   (`core/model` `TestFolderAddedAfterConnection`) ;
 - la copie de conflit créée localement n'entrait dans l'index qu'au scan suivant.
 
-Point ouvert : lors d'un passage de `TestManySmallFiles` sur une machine très chargée (vérifications,
+Point ouvert (résolu en phase 3, `docs/DECISIONS.md` D19) : lors d'un passage de `TestManySmallFiles` sur une machine très chargée (vérifications,
 simulation et fuzzing en parallèle), le récepteur est resté bloqué avec environ 2 700 fichiers à
 recevoir pendant 10 minutes. Cause non trouvée ; non reproduit en neuf passages, dont trois dans les
 mêmes conditions de charge. En conséquence : l'état signale désormais `stalled` (synchronisation
@@ -128,3 +128,91 @@ Défauts trouvés et corrigés pendant la recette :
 Non vérifié en phase 2 : appairage entre deux machines physiques (la découverte locale a été
 testée sur une seule machine), lecture du QR code par un téléphone (phase 5), installation du
 plugin par `omarchy plugin add` depuis un dépôt dédié (non publié : décision de l'auteur, D15).
+
+## Phase 3 — nœud pivot (2026-12-03)
+
+Même machine (x86_64). Le pivot de la recette est le binaire `linux/arm64`, exécuté par
+l'émulation `qemu-user` du noyau (`binfmt_misc`), les autres appareils le binaire natif.
+
+### Un client hors du réseau local synchronise via le pivot
+
+`TestHubRelay` : un pivot (`hub = true`, `public_address = "localhost:<port>"`) et deux
+appareils qui n'écoutent pas et ne cherchent personne sur le réseau local, comme des téléphones.
+Ils sont appairés au pivot « à la maison », puis « partent » : dans leur configuration, les
+adresses locales du pivot sont remplacées par une adresse privée qui ne répond pas. Ils joignent
+alors le pivot par son adresse publique seule, apprise à l'ouverture de session et gardée dans
+leur état, et synchronisent dans les deux sens à travers lui sans jamais se connecter l'un à
+l'autre (chacun connaît l'autre par l'annonce du pivot). Le pivot se trouve lui-même à son
+adresse publique (« auto-test : réussi »). Résultat : OK.
+
+Limite : tout se passe sur une machine. L'« adresse publique » est un nom qui mène à la boucle
+locale ; aucune redirection de port, aucun pare-feu de box, aucun réseau mobile n'est traversé.
+Le vrai test (téléphone en 4G vers le Pi de la maison) est celui de la phase 5.
+
+### Ce qu'obtiennent un balayage de port et un client TLS quelconque
+
+| Sonde | Résultat |
+|---|---|
+| Client TLS 1.3 avec `X25519MLKEM768` et un certificat quelconque (`TestHubExposure`, et `openssl s_client` d'OpenSSL 3.6.5) | poignée de main terminée ; certificat auto-signé au sujet et à l'émetteur vides ; aucun octet ensuite ; déconnecté après 10 s |
+| Client TLS sans certificat | alerte `certificate required`, rien d'autre |
+| Client TLS sans le groupe post-quantique (X25519 seul) | alerte `handshake failure` (7 octets) |
+| Requête HTTP | connexion fermée, 0 octet |
+| `nmap -sV --version-all` (7.992) | `ssl/unknown` |
+| 14 connexions rapides depuis une même adresse | 10 fermées avant toute poignée de main, comptées dans `refusedConnections` |
+| IPv6 (`[::1]`) | le port répond aussi : écoute sur les deux familles |
+
+Fuzzing de la surface exposée : `FuzzServerRawBytes` (nouveau : octets quelconques avant TLS ;
+le serveur ne doit ni paniquer ni envoyer son nom, le nom du logiciel ou sa clé ML-DSA),
+`FuzzServerFirstMessage`, `FuzzVerifyAuth`, `FuzzReadMessage` : 2 min chacun, sans échec ;
+`FuzzAdvertisedAddress` (adresses annoncées par un pair) : 10 s.
+
+### États du pivot
+
+`TestHubProblems` : une adresse publique qui ne mène nulle part produit « pivot injoignable à son
+adresse publique », une commande DNS qui échoue « mise à jour du DNS dynamique en échec » avec la
+dernière ligne de sa sortie ; visibles dans `hlekkrctl status` et en notification de bureau ; les
+deux disparaissent une fois la configuration corrigée. Résultat : OK.
+
+### Compilation arm64
+
+`make build-arm64` : exécutables statiques ELF aarch64, sans cgo. Le démon arm64 passe la recette
+du pivot sous émulation. Non vérifié sur un vrai Raspberry Pi.
+
+### Constat IPv4 / IPv6 de la connexion
+
+Vu depuis la machine : une adresse IPv6 globale attribuée par le fournisseur, une adresse IPv4
+privée derrière la box. Savoir si la box a une IPv4 publique ou partagée (CGNAT) demande son
+interface ou un service extérieur ; ni l'une ni l'autre n'a été consultée (D16). À relever dans
+l'interface de la box : adresse IPv4 « WAN » (`docs/PIVOT.md`).
+
+### Point ouvert de la phase 1 : résolu
+
+Reproduit dès le premier essai sur le vrai disque, avec cette fois les journaux et les piles des
+démons conservés (le banc garde désormais le répertoire d'un test en échec). Ce n'était pas un
+blocage mais une réception très lente : lectures d'état qui monopolisaient l'unique connexion
+SQLite, écriture de l'index et `fsync` après chaque fichier. Analyse et corrections : D19.
+10 000 petits fichiers sur le disque de la machine : plus de 10 min (échec) → 2 min 01 s en
+recette ; dans `/tmp` avec le détecteur de concurrence : 126 s → 84 s.
+
+### Autres vérifications
+
+`make check` ; tests avec le détecteur de concurrence de `core/` et `cmd/` ; `make sim
+SEEDS=1000` ; 3 000 scénarios à 4 nœuds et 400 étapes (graines 200000 à 202999) ; `make fuzz
+FUZZTIME=10s` (huit cibles) ; `make e2e` (6 min 07 s) et `make e2e-big` (5 min 23 s) : OK.
+Paquet 0.3.0 construit par `makepkg`, tests de `check()` compris.
+
+Défauts trouvés et corrigés pendant la recette :
+
+- lecture de la configuration sans verrou au démarrage d'un dossier (`runner.go`), relevée par
+  le détecteur de concurrence dès qu'une session modifie la configuration (drapeau `hub` appris) ;
+- première version de l'écriture par lots : synchronisation différée d'un répertoire supprimé
+  entre-temps (banc `sim/`, graines 201540 et 202518, ajoutées aux régressions) ;
+- le certificat TLS portait le nom du logiciel (`CN`), lisible par n'importe quel client.
+
+Vu une fois, non reproduit : pendant un `makepkg` lancé en même temps que le fuzzing (charge
+supérieure à 10 sur la machine), `TestConcurrentEditKeepsBothVersions` n'a pas vu ses deux nœuds
+connectés en 10 s. Pas d'échec en 240 exécutions ensuite, dont huit processus en parallèle. Le
+test relève désormais l'état des deux nœuds en cas d'échec.
+
+Non vérifié en phase 3 : un vrai Raspberry Pi, une vraie ouverture de port sur la box (IPv4 et
+IPv6), un client réellement extérieur (4G), la commande DNS dynamique d'un vrai fournisseur.

@@ -3,7 +3,7 @@
 # Construction locale :
 #   make dist && cp dist/hlekkr-*.tar.gz packaging/arch/ && cd packaging/arch && makepkg -si
 pkgname=hlekkr
-pkgver=0.2.0
+pkgver=0.3.0
 pkgrel=1
 pkgdesc="Synchronisation de dossiers pair-à-pair, chiffrée en post-quantique"
 arch=('x86_64' 'aarch64')
@@ -34,6 +34,7 @@ package() {
   install -Dm644 packaging/hlekkrd.service "$pkgdir/usr/lib/systemd/user/hlekkrd.service"
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
   install -Dm644 docs/API.md "$pkgdir/usr/share/doc/$pkgname/API.md"
+  install -Dm644 docs/PIVOT.md "$pkgdir/usr/share/doc/$pkgname/PIVOT.md"
   # Plugin Omarchy : omarchy plugin add ne prend qu'un dépôt git ; un lien
   # suffit pour un usage local (voir README).
   install -dm755 "$pkgdir/usr/share/$pkgname/shell/i18n"

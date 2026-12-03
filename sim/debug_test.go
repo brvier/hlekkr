@@ -16,6 +16,8 @@ var regressions = []struct {
 	why          string
 }{
 	{100886, 4, 400, "equal merged versions with different states (deleted vs file)"},
+	{201540, 4, 400, "batched pull: deferred sync of a directory removed later in the same pull"},
+	{202518, 4, 400, "batched pull: deferred sync of a directory removed later in the same pull"},
 }
 
 func TestRegressionSeeds(t *testing.T) {

@@ -200,11 +200,13 @@ func (i *Identity) TLSCertificate() (tls.Certificate, error) {
 	now := time.Now()
 	tmpl := &x509.Certificate{
 		SerialNumber: serial,
-		Subject:      pkix.Name{CommonName: brand.Name},
-		NotBefore:    now.Add(-24 * time.Hour),
-		NotAfter:     now.Add(20 * 365 * 24 * time.Hour),
-		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+		// No name: anyone may complete a handshake and read this
+		// certificate (docs/CRYPTO.md §2).
+		Subject:     pkix.Name{},
+		NotBefore:   now.Add(-24 * time.Hour),
+		NotAfter:    now.Add(20 * 365 * 24 * time.Hour),
+		KeyUsage:    x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, i.EdPublic(), i.edPriv)
 	if err != nil {

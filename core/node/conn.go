@@ -44,16 +44,35 @@ func (n *Node) acceptLoop(ln net.Listener) {
 			time.Sleep(100 * time.Millisecond)
 			continue
 		}
-		go n.handleIncoming(raw)
+		release, ok := n.opts.Limiter.Allow(raw.RemoteAddr())
+		if !ok {
+			// Closed before the handshake: not a byte is sent.
+			n.refused.Add(1)
+			raw.Close()
+			continue
+		}
+		go n.handleIncoming(raw, release)
 	}
 }
 
-func (n *Node) handleIncoming(raw net.Conn) {
-	ctx, cancel := context.WithTimeout(n.ctx, transport.DefaultTimeout)
+// incomingTimeout bounds the handshake and authentication of an incoming
+// connection, which holds a slot of the limiter until then.
+const incomingTimeout = 10 * time.Second
+
+func (n *Node) handleIncoming(raw net.Conn, release func()) {
+	ctx, cancel := context.WithTimeout(n.ctx, incomingTimeout)
 	defer cancel()
-	c, err := transport.Server(ctx, raw, n.transportOptions(), n.acceptPeer)
+	opts := n.transportOptions()
+	opts.Timeout = incomingTimeout
+	c, err := transport.Server(ctx, raw, opts, n.acceptPeer)
+	release()
 	if err != nil {
 		n.connectionFailed(raw.RemoteAddr().String(), err)
+		return
+	}
+	if c.Peer.ID == n.id.ID {
+		// A hub checking its own public address (selfTest).
+		c.Close()
 		return
 	}
 	if !n.model.IsKnown(c.Peer.ID) {
@@ -61,13 +80,15 @@ func (n *Node) handleIncoming(raw net.Conn) {
 		n.servePairing(c)
 		return
 	}
-	n.startSession(c, false)
+	if n.startSession(c, false) != nil {
+		n.noteIncoming(raw.RemoteAddr())
+	}
 }
 
 // acceptPeer is called with an authenticated client, before this device
 // reveals anything about itself.
 func (n *Node) acceptPeer(p transport.Peer) error {
-	if n.model.IsKnown(p.ID) {
+	if n.model.IsKnown(p.ID) || p.ID == n.id.ID {
 		return nil
 	}
 	if n.tokens.Active() {
@@ -155,17 +176,17 @@ func (n *Node) peerAddresses(id identity.DeviceID) []string {
 	if !ok {
 		return nil
 	}
-	out := slices.Clone(d.Addresses)
 	n.mu.Lock()
-	defer n.mu.Unlock()
 	var found []string
 	for a, seen := range n.discovered[id] {
-		if n.now().Sub(seen) < discoveredTTL && !slices.Contains(out, a) {
+		if n.now().Sub(seen) < discoveredTTL {
 			found = append(found, a)
 		}
 	}
+	learned := slices.Clone(n.learned[id])
+	n.mu.Unlock()
 	slices.Sort(found)
-	return append(out, found...)
+	return orderAddresses(d.Addresses, found, learned)
 }
 
 // deviceFound is called by local discovery.
@@ -201,15 +222,8 @@ func (n *Node) dialLoop(ctx context.Context, id identity.DeviceID, d *dialer) {
 		if s := n.session(id); s != nil {
 			sessionDone = s.Done()
 		} else if addrs := n.peerAddresses(id); len(addrs) > 0 {
-			connected := false
-			for _, a := range addrs {
-				if s := n.dial(ctx, id, a); s != nil {
-					sessionDone = s.Done()
-					connected = true
-					break
-				}
-			}
-			if connected {
+			if s := n.dial(ctx, id, addrs); s != nil {
+				sessionDone = s.Done()
 				backoff = time.Second
 			} else {
 				backoff = min(2*backoff, n.opts.DialBackoffMax)
@@ -231,20 +245,34 @@ func (n *Node) dialLoop(ctx context.Context, id identity.DeviceID, d *dialer) {
 	}
 }
 
-func (n *Node) dial(ctx context.Context, id identity.DeviceID, addr string) *protocol.Session {
-	dctx, cancel := context.WithTimeout(ctx, transport.DefaultTimeout)
-	defer cancel()
-	var nd net.Dialer
-	raw, err := nd.DialContext(dctx, "tcp", addr)
-	if err != nil {
-		return nil
+// Dial timing: a new address is tried dialStagger after the previous one
+// (or at once when it fails), and each TCP connection has dialTimeout.
+const (
+	dialStagger = 300 * time.Millisecond
+	dialTimeout = 10 * time.Second
+)
+
+// dial connects to the first address that answers and authenticates the
+// device there; if that fails, the remaining addresses are tried.
+func (n *Node) dial(ctx context.Context, id identity.DeviceID, addrs []string) *protocol.Session {
+	remaining := slices.Clone(addrs)
+	for len(remaining) > 0 {
+		raw, addr, err := raceDial(ctx, remaining, dialStagger, dialTimeout)
+		if err != nil {
+			n.log.Debug("dial", "device", id.Short(), "err", err)
+			return nil
+		}
+		remaining = slices.DeleteFunc(remaining, func(a string) bool { return a == addr })
+		hctx, cancel := context.WithTimeout(ctx, transport.DefaultTimeout)
+		c, err := transport.Client(hctx, raw, n.transportOptions(), id)
+		cancel()
+		if err != nil {
+			n.connectionFailed(addr, err)
+			continue
+		}
+		return n.startSession(c, true)
 	}
-	c, err := transport.Client(dctx, raw, n.transportOptions(), id)
-	if err != nil {
-		n.connectionFailed(addr, err)
-		return nil
-	}
-	return n.startSession(c, true)
+	return nil
 }
 
 func (n *Node) session(id identity.DeviceID) *protocol.Session {

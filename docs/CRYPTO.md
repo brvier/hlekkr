@@ -59,8 +59,16 @@ Implémentation : `identity.SignDual`, `identity.VerifyDual`.
   chaque démarrage. `ClientAuth = RequireAnyClientCert`. La chaîne n'est pas validée
   (`InsecureSkipVerify`) : seule compte la vérification d'identité ci-dessous, faite avant tout
   message applicatif. Le certificat doit porter une clé Ed25519, sinon la connexion est fermée.
+- Le certificat a un sujet vide et un numéro de série aléatoire : il ne nomme ni le logiciel ni
+  l'appareil. Un client TLS quelconque qui propose le bon groupe obtient la clé publique Ed25519
+  du serveur (ce qu'impose TLS 1.3), pas son `DeviceID` (qui dépend aussi de la clé ML-DSA), ni son
+  nom, ni sa version : le nom n'est échangé qu'après la vérification d'identité (§3).
 - Aucune ALPN ni extension propre au projet : un client TLS quelconque n'apprend rien au-delà de
   la poignée de main (`SPEC.md` phase 3).
+- Avant toute poignée de main, chaque adresse source (adresse IPv4, préfixe /64 en IPv6) a un
+  crédit de connexions (10, renouvelé d'une connexion toutes les 2 s) et au plus 4 poignées de
+  main simultanées ; le serveur en mène au plus 128 à la fois. Au-delà, la connexion TCP est
+  fermée sans un octet envoyé.
 
 ## 3. Authentification de session
 
@@ -99,6 +107,11 @@ Vérification par le destinataire :
 4. l'appareil n'est pas révoqué.
 
 Tout échec ferme la connexion sans message d'erreur détaillé.
+
+Auto-test d'un pivot : un pivot se connecte à sa propre adresse publique et attend sa propre
+identité (`DeviceID` attendu = le sien). Le serveur accepte un client authentifié avec sa propre
+identité et ferme aussitôt, sans session. Seul le détenteur des clés de l'appareil peut passer
+cette vérification : elle n'ouvre rien à un tiers.
 
 ## 4. Déclarations signées (annonce, révocation)
 

@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"hlekkr/core/brand"
@@ -25,6 +26,7 @@ import (
 	"hlekkr/core/model"
 	"hlekkr/core/pairing"
 	"hlekkr/core/protocol"
+	"hlekkr/core/transport"
 )
 
 // Options configure a node.
@@ -43,6 +45,11 @@ type Options struct {
 	// ProtocolMin and ProtocolMax override the advertised protocol
 	// versions (compatibility tests).
 	ProtocolMin, ProtocolMax uint32
+	// HubCheckInterval is the period of a hub's public address check
+	// (default DefaultHubCheckInterval).
+	HubCheckInterval time.Duration
+	// Limiter bounds incoming handshakes (default transport.NewLimiter).
+	Limiter *transport.Limiter
 }
 
 // Node is a running device.
@@ -90,6 +97,13 @@ type Node struct {
 
 	keysMu     sync.Mutex
 	folderKeys map[string]*folderKey
+
+	// learned: public addresses that peers advertise for themselves.
+	learned map[identity.DeviceID][]string
+	hub     hubState
+	hubKick chan struct{}
+	// refused counts connections closed by the limiter.
+	refused atomic.Uint64
 }
 
 // New loads the configuration and identity. Nothing runs before Start.
@@ -102,6 +116,12 @@ func New(opts Options) (*Node, error) {
 	}
 	if opts.DialBackoffMax == 0 {
 		opts.DialBackoffMax = time.Minute
+	}
+	if opts.HubCheckInterval == 0 {
+		opts.HubCheckInterval = DefaultHubCheckInterval
+	}
+	if opts.Limiter == nil {
+		opts.Limiter = transport.NewLimiter()
 	}
 	cfg, err := config.Load(opts.Paths.ConfigFile)
 	if err != nil {
@@ -126,6 +146,8 @@ func New(opts Options) (*Node, error) {
 		keyRotation: map[string]rotationNeed{},
 		group:       pairing.NewGroup(pairing.KeysOf(id)),
 		folderKeys:  map[string]*folderKey{},
+		learned:     map[identity.DeviceID][]string{},
+		hubKick:     make(chan struct{}, 1),
 	}
 	n.tokens = pairing.NewTokens(n.now)
 	if created {
@@ -142,6 +164,8 @@ func New(opts Options) (*Node, error) {
 		GroupStatements: n.group.Statements,
 		FolderKeys:      n.receiveFolderKeys,
 		KeysFor:         n.keysFor,
+		Advertise:       n.advertise,
+		Advertised:      n.advertised,
 	}, n.log)
 	for _, p := range cfg.Peers {
 		n.applyPeer(p)
@@ -218,6 +242,9 @@ func (n *Node) Start(ctx context.Context) error {
 	}
 	n.wg.Add(1)
 	go n.housekeeping()
+	n.wg.Add(2)
+	go n.hubLoop()
+	go n.ddnsLoop()
 	n.startDiscovery(cfg)
 	n.publish(model.Event{Type: "started", Device: n.id.ID.String(), Message: brand.Version})
 	return nil
@@ -590,6 +617,8 @@ type persisted struct {
 	KeyRotation map[string]rotationNeed `json:"keyRotation,omitempty"`
 	// IgnoredStatements: hashes of untrusted statements already reported.
 	IgnoredStatements []string `json:"ignoredStatements,omitempty"`
+	// Advertised: public addresses peers gave for themselves.
+	Advertised map[string][]string `json:"advertised,omitempty"`
 }
 
 func (n *Node) statePath() string { return filepath.Join(n.paths.StateDir, "state.json") }
@@ -620,6 +649,11 @@ func (n *Node) loadState() {
 		n.keyRotation[f] = r
 	}
 	n.ignoredStatements = p.IgnoredStatements
+	for s, a := range p.Advertised {
+		if id, err := identity.ParseDeviceID(s); err == nil {
+			n.learned[id] = a
+		}
+	}
 }
 
 func (n *Node) saveState() {
@@ -641,6 +675,12 @@ func (n *Node) saveState() {
 		p.KeyRotation = maps.Clone(n.keyRotation)
 	}
 	p.IgnoredStatements = slices.Clone(n.ignoredStatements)
+	for id, a := range n.learned {
+		if p.Advertised == nil {
+			p.Advertised = map[string][]string{}
+		}
+		p.Advertised[id.String()] = slices.Clone(a)
+	}
 	n.mu.Unlock()
 	b, _ := json.MarshalIndent(p, "", "  ")
 	tmp := n.statePath() + ".tmp"

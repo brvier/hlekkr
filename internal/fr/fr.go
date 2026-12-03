@@ -25,6 +25,8 @@ var Problem = map[string]string{
 	"untrusted-statement":   "annonce ou révocation d'un nœud non fiable ignorée",
 	"key-rotation-needed":   "clé de dossier à renouveler",
 	"self-revoked":          "cet appareil a été révoqué",
+	"hub-unreachable":       "pivot injoignable à son adresse publique",
+	"ddns-failed":           "mise à jour du DNS dynamique en échec",
 }
 
 // Action is the command that resolves a problem; %[1]s is the folder,
@@ -51,6 +53,8 @@ var Event = map[string]string{
 	"key-rotated":           "clé de dossier renouvelée",
 	"device-rejected":       "connexion d'un appareil inconnu refusée",
 	"protocol-incompatible": "version de protocole incompatible",
+	"hub-unreachable":       "pivot injoignable à son adresse publique",
+	"ddns-failed":           "mise à jour du DNS dynamique en échec",
 }
 
 // Label returns m[k], or k itself.

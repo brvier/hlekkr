@@ -1,9 +1,13 @@
 package identity
 
 import (
+	"bytes"
+	"crypto/x509"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"hlekkr/core/brand"
 )
 
 func TestDeviceIDRoundTrip(t *testing.T) {
@@ -121,5 +125,29 @@ func TestTLSCertificateCarriesIdentityKey(t *testing.T) {
 	}
 	if len(cert.Certificate) != 1 {
 		t.Fatal("expected a single certificate")
+	}
+}
+
+// TestCertificateNamesNothing: any TLS client reads the certificate, so it
+// must not name the software or the device (docs/CRYPTO.md §2).
+func TestCertificateNamesNothing(t *testing.T) {
+	id, err := Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := id.TLSCertificate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	der := c.Certificate[0]
+	if bytes.Contains(bytes.ToLower(der), []byte(brand.Name)) {
+		t.Fatal("certificate contains the software name")
+	}
+	x, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if x.Subject.String() != "" || x.Issuer.String() != "" || len(x.DNSNames) != 0 {
+		t.Fatalf("subject %q issuer %q names %v", x.Subject, x.Issuer, x.DNSNames)
 	}
 }

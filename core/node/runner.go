@@ -96,7 +96,7 @@ func (n *Node) openFolder(fc config.Folder) (*runner, error) {
 		Ignores:         fc.Ignore,
 		SyncPermissions: syncPerm,
 		MassDeleteMax:   fc.MassDeleteMax,
-		TrashRetention:  time.Duration(n.cfg.Options.TrashRetentionDays) * 24 * time.Hour,
+		TrashRetention:  time.Duration(n.Config().Options.TrashRetentionDays) * 24 * time.Hour,
 	}.WithDefaults()
 	eng := engine.New(ecfg, fs, db, n.model.ID(), n.now, n.model.EngineEvent)
 	if err := eng.Init(); err != nil && !errors.Is(err, engine.ErrRootMissing) {
@@ -157,7 +157,7 @@ func (r *runner) stop() {
 
 func (r *runner) run() {
 	defer close(r.done)
-	interval := r.n.cfg.Options.RescanInterval.Duration
+	interval := r.n.Config().Options.RescanInterval.Duration
 	if r.cfg.RescanInterval.Duration > 0 {
 		interval = r.cfg.RescanInterval.Duration
 	}

@@ -65,6 +65,13 @@ seulement aux appareils de confiance et acceptées seulement d'eux (`docs/CRYPTO
 `ClusterConfig` porte aussi `statements` : les annonces et révocations connues, au plus 1 000
 (`docs/CRYPTO.md` §4).
 
+`addresses` et `hub` : ce que l'émetteur dit de lui-même, c'est-à-dire son adresse publique
+(`public_address`, vide sinon) et s'il est un pivot. Le destinataire garde au plus 8 adresses
+valides et non locales par appareil, dans son état (pas dans sa configuration), et les essaie en
+dernier (`SPEC.md` §6) ; il reporte `hub` dans sa configuration. Une session est authentifiée :
+un appareil ne parle ainsi que pour lui-même. Les adresses locales ne sont pas annoncées ici :
+la découverte locale les trouve.
+
 ## Appairage : `PairRequest`, `PairResponse`
 
 Une session ouverte par un appareil inconnu n'est acceptée que pendant qu'un jeton d'appairage

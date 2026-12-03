@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 	"sync"
 
 	_ "github.com/ncruces/go-sqlite3/driver"
@@ -285,6 +286,64 @@ func scanRemotes(rows *sql.Rows, err error) ([]RemoteEntry, error) {
 			return nil, err
 		}
 		out = append(out, RemoteEntry{Device: id, File: fi})
+	}
+	return out, rows.Err()
+}
+
+// NeededEntry is a needed name with its local entry (nil if none) and the
+// remote entries of the devices asked for.
+type NeededEntry struct {
+	Name    string
+	Local   *pb.FileInfo
+	Remotes []RemoteEntry
+}
+
+// NeededFrom returns, in one query, the needed names for which one of
+// devices has an entry, with these entries.
+func (d *DB) NeededFrom(devices []identity.DeviceID) ([]NeededEntry, error) {
+	if len(devices) == 0 {
+		return nil, nil
+	}
+	args := make([]any, len(devices))
+	for i, dev := range devices {
+		args[i] = dev[:]
+	}
+	q := `SELECT n.name, l.fi, r.device, r.fi FROM need n
+		JOIN remote r ON r.name = n.name
+		LEFT JOIN local l ON l.name = n.name
+		WHERE r.device IN (?` + strings.Repeat(",?", len(devices)-1) + `)
+		ORDER BY n.name, r.device`
+	rows, err := d.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []NeededEntry
+	for rows.Next() {
+		var name string
+		var lb, dev, rb []byte
+		if err := rows.Scan(&name, &lb, &dev, &rb); err != nil {
+			return nil, err
+		}
+		if len(out) == 0 || out[len(out)-1].Name != name {
+			e := NeededEntry{Name: name}
+			if lb != nil {
+				if e.Local, err = unmarshal(lb); err != nil {
+					return nil, err
+				}
+			}
+			out = append(out, e)
+		}
+		id, err := identity.DeviceIDFromBytes(dev)
+		if err != nil {
+			return nil, err
+		}
+		fi, err := unmarshal(rb)
+		if err != nil {
+			return nil, err
+		}
+		last := &out[len(out)-1]
+		last.Remotes = append(last.Remotes, RemoteEntry{Device: id, File: fi})
 	}
 	return out, rows.Err()
 }

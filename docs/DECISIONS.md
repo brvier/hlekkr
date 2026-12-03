@@ -171,3 +171,76 @@ Une entrée par décision non couverte par `SPEC.md` : contexte, choix, alternat
 - Le dépôt n'a pas de fichier de licence et ce choix revient à l'auteur. `packaging/arch/PKGBUILD`
   déclare `unknown` et le manifeste du plugin n'en indique pas. À trancher avant toute
   publication (le plan prévoit un dépôt dédié pour le plugin).
+
+## D16 — Pivot : auto-test, preuve extérieure, DNS dynamique (phase 3)
+
+- Auto-test : le pivot se connecte à son adresse publique toutes les 10 min (et après une mise à
+  jour DNS réussie) et doit s'y trouver lui-même (`docs/CRYPTO.md` §3). Cela vérifie la
+  résolution du nom, l'ouverture du port et que c'est bien lui qui répond.
+- Limite : vu de l'intérieur, l'auto-test ne passe pas toujours par le même chemin qu'un client
+  extérieur. En IPv6, la connexion à sa propre adresse reste dans la machine et ne traverse pas le
+  pare-feu de la box ; en IPv4, elle dépend du « hairpin NAT » de la box. D'où une seconde
+  preuve : une session ouverte par un appareil connu depuis une adresse non locale (« dernière
+  connexion depuis l'extérieur »). `hub-unreachable` n'apparaît qu'après deux auto-tests ratés
+  de suite **et** sans connexion extérieure depuis une heure. Seul un vrai client hors du réseau
+  local prouve l'ouverture du port : c'est ce que la recette de la phase 5 vérifiera.
+- DNS dynamique : `ddns_command` est passée à `/bin/sh -c` au démarrage puis toutes les
+  `ddns_interval` (10 min par défaut), avec 1 min au plus par exécution. Aucun fournisseur n'est
+  connu du code ; la commande doit pouvoir être relancée sans effet de bord. Deux échecs de suite
+  produisent `ddns-failed`, avec la dernière ligne de sa sortie.
+- Écarté : demander à un service extérieur « quelle est mon adresse » ou « mon port est-il
+  ouvert » (dépendance à un tiers, fuite de l'usage).
+
+## D17 — Adresses publiques annoncées, ordre et course des connexions (phase 3)
+
+- Un appareil annonce son adresse publique dans chaque `ClusterConfig` ; ses pairs la gardent
+  dans leur état, séparée des adresses de la configuration (qui restent celles de l'utilisateur
+  et de l'appairage, jamais réécrites).
+- Ordre d'essai (`SPEC.md` §6) : adresses IP locales connues (privées, de bouclage, de lien),
+  adresses trouvées par mDNS, puis noms et adresses publiques (configurées ou annoncées).
+- Les connexions partent dans cet ordre, chacune 300 ms après la précédente ou dès que la
+  précédente échoue, et la première qui répond est retenue : un téléphone hors de chez lui ne
+  perd pas un délai d'expiration sur l'adresse locale du pivot avant d'essayer l'adresse
+  publique. Délai de connexion TCP : 10 s.
+
+## D18 — Limitation des poignées de main (phase 3)
+
+- Avant toute poignée de main, par source (adresse IPv4 ou préfixe IPv6 /64, plus petit bloc
+  attribué à un abonné) : crédit de 10 connexions, renouvelé d'une toutes les 2 s, et 4
+  poignées de main simultanées au plus ; 128 au total. Au-delà, la connexion est fermée sans un
+  octet. La poignée de main et l'authentification d'une connexion entrante disposent de 10 s.
+- Les adresses de bouclage et locales sont limitées comme les autres : le trafic légitime d'un
+  appareil (une connexion par pair, reprise avec attente exponentielle) reste très en dessous.
+- Limite connue : un attaquant disposant de nombreux préfixes /64 (un /48 en contient 65 536)
+  peut occuper les 128 places et retarder les vrais clients ; il n'obtient rien d'autre. Le
+  compteur `refusedConnections` de `/status` le rend visible.
+- Le certificat TLS ne porte plus de nom (`CN` vide) : un client TLS quelconque ne lit pas le
+  nom du logiciel dans le certificat.
+
+## D19 — Réception de nombreux petits fichiers : cause du point ouvert de la phase 1 (phase 3)
+
+- Symptôme (phase 1, reproduit par `make e2e-big` en phase 2) : 10 000 petits fichiers, récepteur
+  connecté, sans erreur, encore 2 000 à 3 000 fichiers à recevoir après 10 min.
+- Cause : ce n'était pas un blocage mais une lenteur, mesurée par un profil (`core/node`
+  `TestManySmallFilesProfile`, `HLEKKR_PROFILE_DIR`) :
+  - chaque lecture d'état (notifications toutes les secondes pendant une synchronisation,
+    panneau, `hlekkrctl`) cherchait, pour la liste « en attente d'un appareil absent », deux
+    entrées d'index **par élément à recevoir** : 20 000 requêtes pour 10 000 fichiers, sur
+    l'unique connexion SQLite que la réception attendait (65 % du CPU) ;
+  - la réception écrivait l'index après chaque fichier (deux transactions, chacune avec son
+    `fsync`) et synchronisait deux répertoires par fichier. Dans `/tmp` (mémoire), `fsync` ne
+    coûte rien, d'où un test qui passait avec `make e2e` et échouait sur un vrai disque.
+- Corrections :
+  - la liste d'attente ne lit rien quand tous les appareils du dossier sont connectés, et sinon
+    une seule requête limitée aux appareils absents ;
+  - l'index est écrit par lots de 100 ; un nom n'est relu qu'après écriture du lot s'il y figure ;
+  - ordre de durabilité conservé : contenu du fichier synchronisé, renommage, répertoire
+    synchronisé, puis seulement l'index. La synchronisation du répertoire d'un **nouveau** nom
+    est regroupée avant l'écriture du lot ; celle d'un nom **remplacé** reste immédiate (sinon,
+    après une coupure, le nom manquerait et le scan suivant verrait une suppression).
+- Mesures, 10 000 fichiers sur le disque de la machine (btrfs chiffré) : plus de 10 min (échec)
+  → 1 min 43 s dans un seul processus, 3 min 12 s en recette avec d'autres tests en parallèle.
+  Il reste un `fsync` par fichier, nécessaire avant son renommage.
+- Le banc `sim/` (coupures qui perdent ce qui n'est pas synchronisé) a trouvé une erreur dans la
+  première version : un répertoire supprimé plus loin dans le même passage ne peut plus être
+  synchronisé. Graines 201540 et 202518 ajoutées aux régressions.

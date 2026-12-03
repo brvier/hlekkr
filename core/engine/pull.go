@@ -63,7 +63,8 @@ func (f *Folder) Pull(ctx context.Context, src BlockSource) (PullStats, error) {
 	f.setState(StateSyncing)
 	defer f.setState(StateIdle)
 
-	p := &puller{f: f, ctx: ctx, src: src, stamp: f.now().UTC().Format("20060102-150405"), dirs: map[string]map[string]string{}}
+	p := &puller{f: f, ctx: ctx, src: src, stamp: f.now().UTC().Format("20060102-150405"),
+		dirs: map[string]map[string]string{}, doneNames: map[string]bool{}, syncDirs: map[string]bool{}}
 	allowDeletes, err := f.deletionGuard(needs)
 	if err != nil {
 		return stats, err
@@ -174,7 +175,14 @@ type puller struct {
 	ctx   context.Context
 	src   BlockSource
 	stamp string
-	done  []*pb.FileInfo
+	// done are entries applied on disk and not yet in the database;
+	// doneNames indexes them. They are written in batches: each write is a
+	// transaction with its own fsync, which costs more than a small file.
+	done      []*pb.FileInfo
+	doneNames map[string]bool
+	// syncDirs are directories whose new entries must reach the disk before
+	// the batch is written to the database.
+	syncDirs map[string]bool
 	// dirs caches directory listings, lowercased name -> exact name, to
 	// detect names that collide on case-insensitive filesystems.
 	dirs map[string]map[string]string
@@ -184,6 +192,15 @@ func (p *puller) flush() error {
 	if len(p.done) == 0 {
 		return nil
 	}
+	// The database must not record what the disk could still lose. A
+	// directory removed since then has nothing left to sync; its removal is
+	// synced in its parent.
+	for d := range p.syncDirs {
+		if err := p.f.fs.SyncDir(d); err != nil && !fsys.IsNotExist(err) {
+			return err
+		}
+	}
+	clear(p.syncDirs)
 	err := p.f.db.Update(func(tx *index.Tx) error {
 		for _, fi := range p.done {
 			if err := tx.PutLocal(fi); err != nil {
@@ -194,6 +211,7 @@ func (p *puller) flush() error {
 	})
 	n := len(p.done)
 	p.done = p.done[:0]
+	clear(p.doneNames)
 	if err != nil {
 		return err
 	}
@@ -206,15 +224,20 @@ func (p *puller) flush() error {
 
 func (p *puller) commit(fi *pb.FileInfo) {
 	p.done = append(p.done, fi)
+	p.doneNames[fi.Name] = true
 	p.f.clearFileError(fi.Name)
 	p.f.event(EventItemSynced, fi.Name, "", 0)
 }
 
 // handle re-reads the current state of a name and applies its decision.
+// Only the name's own entries are read: the batch is written first if it
+// holds this name. Block reuse may read stale locations; every block read
+// locally is verified against its hash.
 func (p *puller) handle(name string) error {
-	// Entries committed in this pull are not in the database yet.
-	if err := p.flush(); err != nil {
-		return err
+	if p.doneNames[name] {
+		if err := p.flush(); err != nil {
+			return err
+		}
 	}
 	local, err := p.f.db.Local(name)
 	if err != nil {
@@ -381,7 +404,7 @@ func (p *puller) applyGlobal(name string, local *pb.FileInfo, g candidate, versi
 		if err := p.f.fs.Symlink(fi.SymlinkTarget, name); err != nil {
 			return fmt.Errorf("cannot create symlink: %w", err)
 		}
-		if err := p.f.fs.SyncDir(parentOf(name)); err != nil {
+		if err := p.syncDir(parentOf(name), ds.exists); err != nil {
 			return err
 		}
 	default:
@@ -405,7 +428,7 @@ func (p *puller) applyGlobal(name string, local *pb.FileInfo, g candidate, versi
 		if err := p.f.fs.Rename(tmp, name); err != nil {
 			return fmt.Errorf("cannot create file: %w", err)
 		}
-		if err := p.f.fs.SyncDir(parentOf(name)); err != nil {
+		if err := p.syncDir(parentOf(name), ds.exists); err != nil {
 			return err
 		}
 	}
@@ -588,9 +611,20 @@ func (p *puller) remove(name string, ds diskState) error {
 			}
 			return err
 		}
-		return p.f.fs.SyncDir(parentOf(name))
+		return p.syncDir(parentOf(name), false)
 	}
 	return p.trash(name)
+}
+
+// syncDir makes the entries of a directory durable: at once when an entry
+// was replaced (until then, a crash would leave the name missing and the
+// next scan would see a deletion), otherwise before the batch is written.
+func (p *puller) syncDir(dir string, replaced bool) error {
+	if replaced {
+		return p.f.fs.SyncDir(dir)
+	}
+	p.syncDirs[dir] = true
+	return nil
 }
 
 // trash moves a file or symlink to .hlekkr/trash/<timestamp>/<name>.
@@ -750,7 +784,9 @@ func (p *puller) download(name string, fi *pb.FileInfo, devices []identity.Devic
 	if err := p.setMetadata(tmp, fi); err != nil {
 		return "", err
 	}
-	return tmp, p.f.fs.SyncDir(tmpDir)
+	// The data is durable; the temporary name need not be: the rename and
+	// its directory sync follow.
+	return tmp, nil
 }
 
 // blockData returns a verified block, from a local file if possible.

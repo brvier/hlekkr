@@ -10,18 +10,22 @@ ce qui est construit et ce qui n'est pas garanti.
 - Protocole : [`docs/PROTOCOL.md`](docs/PROTOCOL.md)
 - API locale : [`docs/API.md`](docs/API.md)
 - Recette : [`docs/RECETTE.md`](docs/RECETTE.md)
+- Nœud pivot (Raspberry Pi, ouverture de port, DNS dynamique) : [`docs/PIVOT.md`](docs/PIVOT.md)
 
 ## État
 
-En cours de développement, phase par phase (`SPEC.md` §12). Phase 2 : appairage par QR code ou
-par chaîne, groupe d'appareils avec annonces et révocations signées, découverte sur le réseau
-local, panneau Omarchy, notifications de bureau. Le nœud pivot (phase 3), le nœud non fiable qui
-ne stocke que du chiffré (phase 4) et Android (phases 5 et 6) viennent ensuite.
+En cours de développement, phase par phase (`SPEC.md` §12). Phase 3 : nœud pivot joignable
+depuis l'extérieur (Raspberry Pi, `linux/arm64`), avec auto-test de son adresse publique, DNS
+dynamique par une commande à soi et limitation des connexions par adresse. Déjà là : appairage
+par QR code ou par chaîne, groupe d'appareils avec annonces et révocations signées, découverte sur
+le réseau local, panneau Omarchy, notifications de bureau. Le nœud non fiable qui ne stocke que
+du chiffré (phase 4) et Android (phases 5 et 6) viennent ensuite.
 
 ## Construire
 
 ```sh
 make build        # bin/hlekkrd, bin/hlekkrctl
+make build-arm64  # bin/linux-arm64/ : le pivot (Raspberry Pi)
 make check        # go vet + tests
 ```
 
@@ -96,7 +100,8 @@ omarchy plugin enable fr.rvier.hlekkr
 - Toute anomalie est visible dans `hlekkrctl status` et le panneau, avec la commande qui la
   résout, et fait l'objet d'une notification de bureau : fichier en erreur, conflit, appareil
   absent, fichiers en attente d'un appareil absent, version incompatible, déclaration d'un
-  appareil non fiable, clé de dossier à renouveler (`docs/API.md`).
+  appareil non fiable, clé de dossier à renouveler, pivot injoignable à son adresse publique,
+  échec du DNS dynamique (`docs/API.md`).
 - Un conflit se résout par `hlekkrctl resolve <dossier> <copie> --keep original|conflict|both` ;
   ce qui est écarté va dans la corbeille.
 

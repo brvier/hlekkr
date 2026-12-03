@@ -56,7 +56,7 @@ func baseDir(t *testing.T) string {
 	t.Helper()
 	base := os.Getenv("HLEKKR_E2E_DIR")
 	if base == "" {
-		return t.TempDir()
+		base = os.TempDir()
 	}
 	if strings.HasPrefix(base, "~/") {
 		home, _ := os.UserHomeDir()
@@ -66,11 +66,15 @@ func baseDir(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if os.Getenv("HLEKKR_E2E_KEEP") != "" {
-		t.Logf("keeping %s", dir)
-	} else {
-		t.Cleanup(func() { os.RemoveAll(dir) })
-	}
+	// Kept when the test fails: the daemons' logs and goroutine dumps are
+	// the only trace of what went wrong.
+	t.Cleanup(func() {
+		if t.Failed() || os.Getenv("HLEKKR_E2E_KEEP") != "" {
+			t.Logf("keeping %s", dir)
+			return
+		}
+		os.RemoveAll(dir)
+	})
 	return dir
 }
 
@@ -96,6 +100,8 @@ type daemon struct {
 	exited chan struct{}
 	// args are extra daemon flags.
 	args []string
+	// bin is the daemon binary (default: the native build).
+	bin string
 }
 
 // notifications returns the desktop notifications the daemon sent, one per
@@ -152,7 +158,11 @@ func (d *daemon) start() {
 		"-notify-command", notify,
 		"-notify-interval", "1s",
 	}, d.args...)
-	d.cmd = exec.Command(filepath.Join(binDir, "hlekkrd"), args...)
+	bin := d.bin
+	if bin == "" {
+		bin = filepath.Join(binDir, "hlekkrd")
+	}
+	d.cmd = exec.Command(bin, args...)
 	d.cmd.Stdout, d.cmd.Stderr = log, log
 	if err := d.cmd.Start(); err != nil {
 		d.t.Fatal(err)

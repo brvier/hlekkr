@@ -27,6 +27,7 @@ func main() {
 	notify := flag.String("notify-command", "notify-send", "command sending desktop notifications (empty: none)")
 	notifyEvery := flag.Duration("notify-interval", 5*time.Second, "how often problems are checked for notifications")
 	protoRange := flag.String("protocol-range", "", "advertised protocol versions MIN-MAX (compatibility tests only)")
+	hubCheck := flag.Duration("hub-check-interval", node.DefaultHubCheckInterval, "how often a hub checks its public address")
 	journal := flag.String("journal-socket", journalSocket, "journald socket, used when running under systemd (empty: log to stderr)")
 	flag.Parse()
 	if *version {
@@ -43,7 +44,7 @@ func main() {
 		handler = jh
 	}
 	log := slog.New(handler)
-	opts := node.Options{Paths: paths, Log: log}
+	opts := node.Options{Paths: paths, Log: log, HubCheckInterval: *hubCheck}
 	if *protoRange != "" {
 		if _, err := fmt.Sscanf(*protoRange, "%d-%d", &opts.ProtocolMin, &opts.ProtocolMax); err != nil {
 			fmt.Fprintln(os.Stderr, "protocol-range: expected MIN-MAX")

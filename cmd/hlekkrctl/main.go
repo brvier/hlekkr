@@ -253,6 +253,7 @@ func (c *cli) status(ctx context.Context) error {
 	fmt.Fprintf(c.out, "État : %s\n", label(stateLabel, st.State))
 	fmt.Fprintf(c.out, "Appareil : %s (%s)\n", st.Name, st.DeviceID)
 	fmt.Fprintf(c.out, "Dossiers : %d, appareils connectés : %d/%d\n", st.Folders, st.Connected, st.Devices)
+	c.printHub(st)
 	for _, o := range st.Offered {
 		fmt.Fprintf(c.out, "Dossier proposé par %s : %s (%s) — %s folder add %s CHEMIN\n",
 			shortID(o.Device), o.ID, o.Label, brand.CLIName, o.ID)
@@ -275,6 +276,45 @@ func (c *cli) status(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// printHub shows the public reachability of a hub and the dynamic DNS.
+func (c *cli) printHub(st node.Status) {
+	at := func(t time.Time) string {
+		if t.IsZero() {
+			return "jamais"
+		}
+		return t.Local().Format(time.DateTime)
+	}
+	if h := st.Hub; h != nil {
+		if h.Hub {
+			pub := h.PublicAddress
+			if pub == "" {
+				pub = "aucune (public_address non configurée)"
+			}
+			fmt.Fprintf(c.out, "Pivot : adresse publique %s\n", pub)
+			switch {
+			case h.PublicAddress == "":
+			case h.SelfTest.IsZero():
+				fmt.Fprintln(c.out, "  auto-test : pas encore fait")
+			case h.SelfTestError == "":
+				fmt.Fprintf(c.out, "  auto-test : réussi (%s)\n", at(h.SelfTest))
+			default:
+				fmt.Fprintf(c.out, "  auto-test : échec (%s) : %s ; dernier succès : %s\n", at(h.SelfTest), h.SelfTestError, at(h.SelfTestOK))
+			}
+			fmt.Fprintf(c.out, "  dernière connexion depuis l'extérieur : %s\n", at(h.LastExternal))
+		}
+		switch {
+		case h.DDNS.IsZero():
+		case h.DDNSError == "":
+			fmt.Fprintf(c.out, "DNS dynamique : mis à jour (%s)\n", at(h.DDNS))
+		default:
+			fmt.Fprintf(c.out, "DNS dynamique : échec (%s) : %s ; dernier succès : %s\n", at(h.DDNS), h.DDNSError, at(h.DDNSOK))
+		}
+	}
+	if st.RefusedConnections > 0 {
+		fmt.Fprintf(c.out, "Connexions refusées avant la poignée de main (limite par adresse) : %d\n", st.RefusedConnections)
+	}
 }
 
 func shortID(id string) string {

@@ -1,0 +1,500 @@
+// Package node runs a device: configuration, folders, connections, events.
+// The Linux daemon and the Android binding both drive a Node.
+package node
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"time"
+
+	"hlekkr/core/brand"
+	"hlekkr/core/config"
+	"hlekkr/core/identity"
+	"hlekkr/core/model"
+	"hlekkr/core/protocol"
+)
+
+// Options configure a node.
+type Options struct {
+	Paths config.Paths
+	Log   *slog.Logger
+	// Secrets stores the identity; defaults to a file store in the state
+	// directory (Android passes a Keystore-backed store).
+	Secrets identity.SecretStore
+	// Session tunes peer sessions (tests use short intervals).
+	Session protocol.SessionOptions
+	// DialBackoffMax caps the reconnection delay.
+	DialBackoffMax time.Duration
+}
+
+// Node is a running device.
+type Node struct {
+	paths config.Paths
+	log   *slog.Logger
+	opts  Options
+	id    *identity.Identity
+	model *model.Model
+	bus   *EventBus
+
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+
+	cfgMu      sync.Mutex // serializes configuration changes
+	mu         sync.Mutex
+	cfg        *config.Config
+	runners    map[string]*runner
+	openErrs   map[string]string // folders that failed to open
+	listeners  []net.Listener
+	dialers    map[identity.DeviceID]*dialer
+	sessions   map[identity.DeviceID]*sessionEntry
+	incompat   map[identity.DeviceID]string
+	rejected   map[identity.DeviceID]time.Time
+	firstKnown map[identity.DeviceID]time.Time
+	started    time.Time
+
+	connMu sync.Mutex // serializes session registration (deduplication)
+}
+
+// New loads the configuration and identity. Nothing runs before Start.
+func New(opts Options) (*Node, error) {
+	if opts.Log == nil {
+		opts.Log = slog.Default()
+	}
+	if opts.Secrets == nil {
+		opts.Secrets = identity.FileStore{Dir: opts.Paths.StateDir}
+	}
+	if opts.DialBackoffMax == 0 {
+		opts.DialBackoffMax = time.Minute
+	}
+	cfg, err := config.Load(opts.Paths.ConfigFile)
+	if err != nil {
+		return nil, err
+	}
+	id, created, err := identity.LoadOrCreate(opts.Secrets)
+	if err != nil {
+		return nil, fmt.Errorf("identity: %w", err)
+	}
+	n := &Node{
+		paths: opts.Paths, log: opts.Log, opts: opts, id: id, cfg: cfg,
+		bus:        newEventBus(),
+		runners:    map[string]*runner{},
+		openErrs:   map[string]string{},
+		dialers:    map[identity.DeviceID]*dialer{},
+		sessions:   map[identity.DeviceID]*sessionEntry{},
+		incompat:   map[identity.DeviceID]string{},
+		rejected:   map[identity.DeviceID]time.Time{},
+		firstKnown: map[identity.DeviceID]time.Time{},
+	}
+	if created {
+		n.log.Info("new device identity created", "id", id.ID.String())
+	}
+	n.model = model.New(id.ID, cfg.Device.Name, n.now, model.Hooks{
+		FolderNeedsPull: n.folderNeedsPull,
+		Event:           n.bus.Publish,
+	}, n.log)
+	for _, p := range cfg.Peers {
+		n.applyPeer(p)
+	}
+	n.loadState()
+	return n, nil
+}
+
+func (n *Node) now() time.Time { return time.Now() }
+
+func (n *Node) publish(e model.Event) {
+	if e.Time.IsZero() {
+		e.Time = n.now()
+	}
+	n.bus.Publish(e)
+}
+
+// ID returns this device's identity.
+func (n *Node) ID() identity.DeviceID { return n.id.ID }
+
+// Name returns this device's name.
+func (n *Node) Name() string { return n.model.Name() }
+
+// Events returns the event bus.
+func (n *Node) Events() *EventBus { return n.bus }
+
+// Model exposes the model (tests, mobile binding).
+func (n *Node) Model() *model.Model { return n.model }
+
+// Config returns a copy of the current configuration.
+func (n *Node) Config() *config.Config {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.cfg.Clone()
+}
+
+func (n *Node) applyPeer(p config.Peer) {
+	id, err := identity.ParseDeviceID(p.ID)
+	if err != nil {
+		return
+	}
+	trust, _ := model.ParseTrust(p.Trust)
+	n.model.SetDevice(model.Device{ID: id, Name: p.Name, Addresses: p.Addresses, Trust: trust, Hub: p.Hub})
+	if _, ok := n.firstKnown[id]; !ok {
+		n.firstKnown[id] = n.now()
+	}
+}
+
+// Start opens the folders and starts listening and dialing.
+func (n *Node) Start(ctx context.Context) error {
+	n.ctx, n.cancel = context.WithCancel(ctx)
+	n.started = n.now()
+	cfg := n.Config()
+	for _, fc := range cfg.Folders {
+		n.startFolder(fc)
+	}
+	for _, addr := range cfg.Device.Listen {
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			n.Stop()
+			return fmt.Errorf("listen %s: %w", addr, err)
+		}
+		n.log.Info("listening", "addr", ln.Addr().String())
+		n.mu.Lock()
+		n.listeners = append(n.listeners, ln)
+		n.mu.Unlock()
+		n.wg.Add(1)
+		go n.acceptLoop(ln)
+	}
+	for _, p := range cfg.Peers {
+		if id, err := identity.ParseDeviceID(p.ID); err == nil {
+			n.startDialer(id)
+		}
+	}
+	n.wg.Add(1)
+	go n.housekeeping()
+	n.publish(model.Event{Type: "started", Device: n.id.ID.String(), Message: brand.Version})
+	return nil
+}
+
+func (n *Node) startFolder(fc config.Folder) {
+	r, err := n.openFolder(fc)
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if err != nil {
+		n.openErrs[fc.ID] = err.Error()
+		n.log.Error("cannot open folder", "folder", fc.ID, "err", err)
+		go n.publish(model.Event{Type: "folder-error", Folder: fc.ID, Message: err.Error()})
+		return
+	}
+	delete(n.openErrs, fc.ID)
+	n.runners[fc.ID] = r
+	n.wg.Add(1)
+	go func() {
+		defer n.wg.Done()
+		r.run()
+	}()
+}
+
+// Stop ends every activity and saves the state.
+func (n *Node) Stop() {
+	if n.cancel == nil {
+		return
+	}
+	n.cancel()
+	n.mu.Lock()
+	for _, ln := range n.listeners {
+		ln.Close()
+	}
+	var sessions []*protocol.Session
+	for _, e := range n.sessions {
+		sessions = append(sessions, e.s)
+	}
+	runners := make([]*runner, 0, len(n.runners))
+	for _, r := range n.runners {
+		runners = append(runners, r)
+	}
+	n.mu.Unlock()
+	for _, s := range sessions {
+		s.Close("shutting down")
+	}
+	for _, r := range runners {
+		r.stop()
+	}
+	n.wg.Wait()
+	n.saveState()
+}
+
+// ListenAddrs returns the actual listening addresses.
+func (n *Node) ListenAddrs() []string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	var out []string
+	for _, ln := range n.listeners {
+		out = append(out, ln.Addr().String())
+	}
+	return out
+}
+
+func (n *Node) folderNeedsPull(folder string) {
+	n.mu.Lock()
+	r := n.runners[folder]
+	n.mu.Unlock()
+	if r != nil {
+		r.requestPull()
+	}
+}
+
+func (n *Node) runner(id string) (*runner, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	r, ok := n.runners[id]
+	if !ok {
+		if msg, failed := n.openErrs[id]; failed {
+			return nil, fmt.Errorf("folder %s could not be opened: %s", id, msg)
+		}
+		return nil, fmt.Errorf("%w: %s", ErrNotFound, id)
+	}
+	return r, nil
+}
+
+// ErrNotFound is returned for an unknown folder or device.
+var ErrNotFound = errors.New("not found")
+
+// ---------------------------------------------------------------- actions
+
+// Rescan asks a folder for an immediate scan.
+func (n *Node) Rescan(folder string) error {
+	r, err := n.runner(folder)
+	if err != nil {
+		return err
+	}
+	r.requestScan()
+	return nil
+}
+
+// ConfirmDeletions lets a folder apply a pending mass deletion.
+func (n *Node) ConfirmDeletions(folder string) error {
+	r, err := n.runner(folder)
+	if err != nil {
+		return err
+	}
+	r.eng.ConfirmDeletions()
+	r.requestPull()
+	n.publish(model.Event{Type: "mass-deletion-confirmed", Folder: folder})
+	return nil
+}
+
+// updateConfig applies fn to a copy of the configuration, validates and
+// saves it, then makes it current.
+func (n *Node) updateConfig(fn func(c *config.Config) error) (*config.Config, error) {
+	n.mu.Lock()
+	c := n.cfg.Clone()
+	n.mu.Unlock()
+	if err := fn(c); err != nil {
+		return nil, err
+	}
+	c.Defaults()
+	if err := c.Validate(); err != nil {
+		return nil, err
+	}
+	if err := c.Save(n.paths.ConfigFile); err != nil {
+		return nil, err
+	}
+	n.mu.Lock()
+	n.cfg = c
+	n.mu.Unlock()
+	return c, nil
+}
+
+// AddPeer adds or updates a known device.
+func (n *Node) AddPeer(p config.Peer) error {
+	n.cfgMu.Lock()
+	defer n.cfgMu.Unlock()
+	id, err := identity.ParseDeviceID(p.ID)
+	if err != nil {
+		return err
+	}
+	if id == n.id.ID {
+		return errors.New("this is this device's own ID")
+	}
+	p.ID = id.String()
+	_, err = n.updateConfig(func(c *config.Config) error {
+		if old, ok := c.Peer(id); ok {
+			*old = p
+		} else {
+			c.Peers = append(c.Peers, p)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	n.applyPeer(p)
+	n.startDialer(id)
+	n.kickDialer(id)
+	n.publish(model.Event{Type: "device-added", Device: id.String(), Message: p.Name})
+	return nil
+}
+
+// RemovePeer forgets a device and removes it from every folder.
+func (n *Node) RemovePeer(id identity.DeviceID) error {
+	n.cfgMu.Lock()
+	defer n.cfgMu.Unlock()
+	var changed []config.Folder
+	_, err := n.updateConfig(func(c *config.Config) error {
+		if _, ok := c.Peer(id); !ok {
+			return fmt.Errorf("%w: device %s", ErrNotFound, id.Short())
+		}
+		c.Peers = slices.DeleteFunc(c.Peers, func(p config.Peer) bool { return p.ID == id.String() })
+		for i := range c.Folders {
+			before := len(c.Folders[i].Devices)
+			c.Folders[i].Devices = slices.DeleteFunc(c.Folders[i].Devices, func(d string) bool { return d == id.String() })
+			if len(c.Folders[i].Devices) != before {
+				changed = append(changed, c.Folders[i])
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	n.stopDialer(id)
+	n.model.RemoveDevice(id)
+	// Folders shared with the device are reopened with the new device list.
+	for _, fc := range changed {
+		n.restartFolder(fc)
+	}
+	n.publish(model.Event{Type: "device-removed", Device: id.String()})
+	return nil
+}
+
+// AddFolder adds a folder and starts it.
+func (n *Node) AddFolder(f config.Folder) error {
+	n.cfgMu.Lock()
+	defer n.cfgMu.Unlock()
+	if _, err := n.runner(f.ID); err == nil {
+		return fmt.Errorf("folder %s already exists", f.ID)
+	}
+	c, err := n.updateConfig(func(c *config.Config) error {
+		if _, ok := c.Folder(f.ID); ok {
+			return fmt.Errorf("folder %s already exists", f.ID)
+		}
+		c.Folders = append(c.Folders, f)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	fc, _ := c.Folder(f.ID)
+	n.startFolder(*fc)
+	n.publish(model.Event{Type: "folder-added", Folder: f.ID, Message: fc.Path})
+	return nil
+}
+
+// RemoveFolder stops synchronizing a folder. Its files are left untouched;
+// its index is deleted.
+func (n *Node) RemoveFolder(id string) error {
+	n.cfgMu.Lock()
+	defer n.cfgMu.Unlock()
+	_, err := n.updateConfig(func(c *config.Config) error {
+		if _, ok := c.Folder(id); !ok {
+			return fmt.Errorf("%w: folder %s", ErrNotFound, id)
+		}
+		c.Folders = slices.DeleteFunc(c.Folders, func(f config.Folder) bool { return f.ID == id })
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	n.stopFolder(id)
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		os.Remove(n.dbPath(id) + suffix)
+	}
+	n.publish(model.Event{Type: "folder-removed", Folder: id})
+	return nil
+}
+
+func (n *Node) stopFolder(id string) {
+	n.model.RemoveFolder(id)
+	n.mu.Lock()
+	r := n.runners[id]
+	delete(n.runners, id)
+	delete(n.openErrs, id)
+	n.mu.Unlock()
+	if r != nil {
+		r.stop()
+	}
+}
+
+func (n *Node) restartFolder(fc config.Folder) {
+	n.stopFolder(fc.ID)
+	n.startFolder(fc)
+}
+
+// ---------------------------------------------------------------- state
+
+type persisted struct {
+	LastSeen   map[string]time.Time `json:"lastSeen"`
+	FirstKnown map[string]time.Time `json:"firstKnown"`
+}
+
+func (n *Node) statePath() string { return filepath.Join(n.paths.StateDir, "state.json") }
+
+func (n *Node) loadState() {
+	b, err := os.ReadFile(n.statePath())
+	if err != nil {
+		return
+	}
+	var p persisted
+	if json.Unmarshal(b, &p) != nil {
+		return
+	}
+	for s, t := range p.LastSeen {
+		if id, err := identity.ParseDeviceID(s); err == nil {
+			n.model.SetLastSeen(id, t)
+		}
+	}
+	for s, t := range p.FirstKnown {
+		if id, err := identity.ParseDeviceID(s); err == nil {
+			n.firstKnown[id] = t
+		}
+	}
+}
+
+func (n *Node) saveState() {
+	p := persisted{LastSeen: map[string]time.Time{}, FirstKnown: map[string]time.Time{}}
+	for _, ps := range n.model.PeerStatuses() {
+		if !ps.LastSeen.IsZero() {
+			p.LastSeen[ps.Device.ID.String()] = ps.LastSeen
+		}
+	}
+	n.mu.Lock()
+	for id, t := range n.firstKnown {
+		p.FirstKnown[id.String()] = t
+	}
+	n.mu.Unlock()
+	b, _ := json.MarshalIndent(p, "", "  ")
+	tmp := n.statePath() + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return
+	}
+	os.Rename(tmp, n.statePath())
+}
+
+func (n *Node) housekeeping() {
+	defer n.wg.Done()
+	t := time.NewTicker(5 * time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-n.ctx.Done():
+			return
+		case <-t.C:
+			n.saveState()
+		}
+	}
+}

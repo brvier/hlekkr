@@ -36,6 +36,20 @@ contiennent toutes le préfixe `hlekkr-` et un numéro de version.
   de stockage de secrets implémentée en Kotlin, qui chiffre le fichier en AES-256-GCM avec une clé
   non exportable du Keystore Android.
 
+### Double signature
+
+Primitive unique utilisée partout où l'identité signe (§3, §4) : pour un contexte `ctx` (au plus
+255 octets, limite de ML-DSA) et un message `m` :
+
+```
+DoubleSign(ctx, m) = ( Ed25519.Sign(clé, ctx ‖ 0x00 ‖ m),
+                       ML-DSA-65.Sign(clé, m, contexte = ctx) )
+```
+
+La vérification exige les deux signatures. Le contexte sépare les usages pour les deux
+algorithmes : Ed25519 n'a pas de paramètre de contexte, il est donc préfixé au message.
+Implémentation : `identity.SignDual`, `identity.VerifyDual`.
+
 ## 2. Transport
 
 - TLS 1.3 uniquement (`MinVersion = MaxVersion = TLS 1.3`), `CurvePreferences = [X25519MLKEM768]`.
@@ -61,14 +75,20 @@ Message `Auth` (premier message de chaque côté) :
 
 - versions de protocole acceptées (minimum, maximum) ;
 - clé publique ML-DSA-65 ;
-- `Ed25519.Sign(identité, msg(role))` ;
-- `ML-DSA-65.Sign(identité, msg(role), contexte = "hlekkr-auth-v1-" ‖ role)`.
+- `DoubleSign("hlekkr-auth-v1-" ‖ role, msg(role))` (§1).
 
-Le rôle et le contexte différents empêchent de renvoyer à un pair sa propre signature.
+Le rôle, présent dans le message et dans le contexte, empêche de renvoyer à un pair sa propre
+signature.
 
 Ordre : le client envoie `Auth` le premier. Le serveur vérifie, puis répond par son propre
 `Auth`. Un client inconnu (hors session d'appairage) est donc rejeté sans avoir appris la clé
 ML-DSA du serveur.
+
+Versions de protocole : les intervalles `[minimum, maximum]` des deux côtés doivent se
+recouvrir ; la version utilisée est le plus petit des deux maximums. Le serveur répond par son
+`Auth` même si les intervalles sont disjoints (le client est alors déjà authentifié), pour que
+chaque côté puisse signaler « version de protocole incompatible » avec l'identité du pair, puis
+ferme.
 
 Vérification par le destinataire :
 
@@ -87,8 +107,7 @@ signatures, et jamais re-sérialisé avant vérification :
 
 ```
 SignedStatement { body, sig_ed25519, sig_mldsa }
-sig_ed25519 = Ed25519.Sign(émetteur, "hlekkr-statement-v1" ‖ 0x00 ‖ body)
-sig_mldsa   = ML-DSA-65.Sign(émetteur, body, contexte = "hlekkr-statement-v1")
+(sig_ed25519, sig_mldsa) = DoubleSign("hlekkr-statement-v1", body)       (§1)
 ```
 
 `body` contient : type (annonce, révocation), `DeviceID` de l'émetteur, appareil visé (clés

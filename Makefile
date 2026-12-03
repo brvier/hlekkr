@@ -9,7 +9,7 @@ JAVA_HOME_GRADLE ?= /opt/android-studio/jbr
 VERSION   ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS   := -s -w -X hlekkr/core/brand.Version=$(VERSION)
 
-.PHONY: check vet test race build build-arm64 proto sim fuzz android-aar android-apk clean
+.PHONY: check vet test race build build-arm64 proto sim e2e e2e-big fuzz android-aar android-apk clean
 
 check: vet test
 
@@ -33,6 +33,14 @@ proto:
 
 sim:
 	$(GO) test ./sim/ -run TestSimulation -count=1 -timeout 60m -args -seeds=$(SEEDS)
+
+# End-to-end acceptance tests with two real daemons (SPEC.md §12).
+e2e:
+	HLEKKR_E2E=1 $(GO) test ./test/e2e -count=1 -v -timeout 30m
+
+# Same with a 2 GiB file; data goes to ~/.cache (not the tmpfs /tmp).
+e2e-big:
+	HLEKKR_E2E=1 HLEKKR_E2E_BIG=1 HLEKKR_E2E_DIR=$(HOME)/.cache $(GO) test ./test/e2e -count=1 -v -timeout 90m
 
 fuzz:
 	@$(GO) list -f '{{.ImportPath}}' ./... | while read pkg; do \

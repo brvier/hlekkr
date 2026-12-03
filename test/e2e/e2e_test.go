@@ -1,0 +1,652 @@
+// Package e2e runs the phase 1 acceptance scenarios (SPEC.md §12) against
+// the real binaries: two daemons on loopback, configured with hlekkrctl.
+//
+//	HLEKKR_E2E=1 go test ./test/e2e -v                 # quick sizes
+//	HLEKKR_E2E=1 HLEKKR_E2E_BIG=1 HLEKKR_E2E_DIR=~/.cache go test ./test/e2e -v -timeout 60m
+package e2e
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"math/rand/v2"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+)
+
+var binDir string
+
+func TestMain(m *testing.M) {
+	if os.Getenv("HLEKKR_E2E") == "" {
+		fmt.Println("skipping end-to-end tests (set HLEKKR_E2E=1)")
+		os.Exit(0)
+	}
+	dir, err := os.MkdirTemp("", "hlekkr-e2e-bin-")
+	if err != nil {
+		panic(err)
+	}
+	binDir = dir
+	cmd := exec.Command("go", "build", "-race", "-o", dir+"/", "hlekkr/cmd/hlekkrd", "hlekkr/cmd/hlekkrctl")
+	if os.Getenv("HLEKKR_E2E_BIG") != "" {
+		// The race detector slows hashing of gigabytes too much.
+		cmd = exec.Command("go", "build", "-o", dir+"/", "hlekkr/cmd/hlekkrd", "hlekkr/cmd/hlekkrctl")
+	}
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		panic(err)
+	}
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+func baseDir(t *testing.T) string {
+	t.Helper()
+	base := os.Getenv("HLEKKR_E2E_DIR")
+	if base == "" {
+		return t.TempDir()
+	}
+	if strings.HasPrefix(base, "~/") {
+		home, _ := os.UserHomeDir()
+		base = filepath.Join(home, base[2:])
+	}
+	dir, err := os.MkdirTemp(base, "hlekkr-e2e-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.Getenv("HLEKKR_E2E_KEEP") != "" {
+		t.Logf("keeping %s", dir)
+	} else {
+		t.Cleanup(func() { os.RemoveAll(dir) })
+	}
+	return dir
+}
+
+func freePort(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	return ln.Addr().String()
+}
+
+type daemon struct {
+	t      *testing.T
+	name   string
+	dir    string
+	folder string
+	addr   string
+	cmd    *exec.Cmd
+	log    *os.File
+	id     string
+	exited chan struct{}
+}
+
+func newDaemon(t *testing.T, base, name string) *daemon {
+	t.Helper()
+	d := &daemon{t: t, name: name, dir: filepath.Join(base, name), addr: freePort(t)}
+	d.folder = filepath.Join(d.dir, "sync")
+	os.MkdirAll(d.dir, 0o700)
+	cfg := fmt.Sprintf("[device]\nname = %q\nlisten = [%q]\n\n[options]\nrescan_interval = \"10m\"\n", name, d.addr)
+	if err := os.WriteFile(filepath.Join(d.dir, "config.toml"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.start()
+	t.Cleanup(d.stop)
+	var out struct{ ID string }
+	d.ctlJSON(&out, "id")
+	d.id = out.ID
+	return d
+}
+
+func (d *daemon) start() {
+	d.t.Helper()
+	log, err := os.OpenFile(filepath.Join(d.dir, "daemon.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	d.log = log
+	d.cmd = exec.Command(filepath.Join(binDir, "hlekkrd"),
+		"-config", filepath.Join(d.dir, "config.toml"),
+		"-state", filepath.Join(d.dir, "state"),
+		"-socket", filepath.Join(d.dir, "api.sock"))
+	d.cmd.Stdout, d.cmd.Stderr = log, log
+	if err := d.cmd.Start(); err != nil {
+		d.t.Fatal(err)
+	}
+	d.exited = make(chan struct{})
+	go func(c *exec.Cmd, ch chan struct{}) { c.Wait(); close(ch) }(d.cmd, d.exited)
+	waitFor(d.t, d.name+" API", 20*time.Second, func() bool {
+		_, err := d.ctl("status")
+		return err == nil
+	})
+}
+
+func (d *daemon) stop() {
+	if d.cmd == nil {
+		return
+	}
+	d.cmd.Process.Signal(syscall.SIGTERM)
+	select {
+	case <-d.exited:
+	case <-time.After(15 * time.Second):
+		d.cmd.Process.Kill()
+		<-d.exited
+	}
+	d.cmd = nil
+	d.log.Close()
+}
+
+func (d *daemon) kill9() {
+	d.cmd.Process.Signal(syscall.SIGKILL)
+	<-d.exited
+	d.cmd = nil
+	d.log.Close()
+}
+
+func (d *daemon) ctl(args ...string) (string, error) {
+	all := append([]string{"--socket", filepath.Join(d.dir, "api.sock")}, args...)
+	out, err := exec.Command(filepath.Join(binDir, "hlekkrctl"), all...).CombinedOutput()
+	return string(out), err
+}
+
+func (d *daemon) mustCtl(args ...string) string {
+	d.t.Helper()
+	out, err := d.ctl(args...)
+	if err != nil {
+		d.t.Fatalf("%s: hlekkrctl %v: %v\n%s", d.name, args, err, out)
+	}
+	return out
+}
+
+func (d *daemon) ctlJSON(v any, args ...string) {
+	d.t.Helper()
+	out := d.mustCtl(append([]string{"--json"}, args...)...)
+	if err := json.Unmarshal([]byte(out), v); err != nil {
+		d.t.Fatalf("%s: %v: %s", d.name, err, out)
+	}
+}
+
+// pairUp makes a and b share folder "f"; addrOfB overrides the address a
+// uses to reach b (proxy). b never dials a when dialBack is false.
+func pairUp(t *testing.T, a, b *daemon, addrOfB string, dialBack bool) {
+	t.Helper()
+	a.mustCtl("device", "add", b.id, "--name", b.name, "--addr", addrOfB)
+	if dialBack {
+		b.mustCtl("device", "add", a.id, "--name", a.name, "--addr", a.addr)
+	} else {
+		b.mustCtl("device", "add", a.id, "--name", a.name)
+	}
+	a.mustCtl("folder", "add", "f", a.folder, "--device", b.id)
+	b.mustCtl("folder", "add", "f", b.folder, "--device", a.id)
+	waitConnected(t, a, b)
+}
+
+func waitConnected(t *testing.T, a, b *daemon) {
+	t.Helper()
+	waitFor(t, "connection", 30*time.Second, func() bool {
+		var ds []struct {
+			ID        string
+			Connected bool
+		}
+		a.ctlJSON(&ds, "devices")
+		for _, d := range ds {
+			if d.ID == b.id && d.Connected {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+func waitFor(t *testing.T, what string, timeout time.Duration, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Fatalf("timeout (%v) waiting for %s", timeout, what)
+}
+
+// ---------------------------------------------------------------- trees
+
+type entry struct {
+	kind string
+	hash string
+	mode fs.FileMode
+}
+
+func hashFile(p string) string {
+	f, err := os.Open(p)
+	if err != nil {
+		return "<" + err.Error() + ">"
+	}
+	defer f.Close()
+	h := sha256.New()
+	io.Copy(h, f)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func tree(root string) map[string]entry {
+	out := map[string]entry{}
+	filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || p == root {
+			return nil
+		}
+		rel, _ := filepath.Rel(root, p)
+		if rel == ".hlekkr" {
+			return filepath.SkipDir
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		switch {
+		case d.IsDir():
+			out[rel] = entry{kind: "dir"}
+		case info.Mode()&fs.ModeSymlink != 0:
+			target, _ := os.Readlink(p)
+			out[rel] = entry{kind: "link", hash: target}
+		default:
+			out[rel] = entry{kind: "file", hash: hashFile(p), mode: info.Mode().Perm()}
+		}
+		return nil
+	})
+	return out
+}
+
+func diff(a, b map[string]entry) []string {
+	var out []string
+	for k, v := range a {
+		if w, ok := b[k]; !ok {
+			out = append(out, "only on first: "+k)
+		} else if v != w {
+			out = append(out, fmt.Sprintf("differs: %s %v vs %v", k, v, w))
+		}
+	}
+	for k := range b {
+		if _, ok := a[k]; !ok {
+			out = append(out, "only on second: "+k)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func waitSame(t *testing.T, a, b *daemon, timeout time.Duration) {
+	t.Helper()
+	var last []string
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		last = diff(tree(a.folder), tree(b.folder))
+		if len(last) == 0 {
+			return
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	if len(last) > 10 {
+		last = append(last[:10], fmt.Sprintf("... %d more", len(last)-10))
+	}
+	for _, d := range []*daemon{a, b} {
+		t.Logf("%s status:\n%s", d.name, d.mustCtl("status"))
+		t.Logf("%s folder:\n%s", d.name, d.mustCtl("folder", "f"))
+		t.Logf("%s events:\n%s", d.name, lastLines(d.mustCtl("events"), 40, "item-synced"))
+	}
+	// Goroutine dumps (SIGQUIT) end up in the daemons' logs.
+	for _, d := range []*daemon{a, b} {
+		d.cmd.Process.Signal(syscall.SIGQUIT)
+		<-d.exited
+		d.cmd = nil
+		d.log.Close()
+		t.Logf("%s goroutines in %s", d.name, filepath.Join(d.dir, "daemon.log"))
+	}
+	t.Fatalf("trees differ after %v:\n%s", timeout, strings.Join(last, "\n"))
+}
+
+// writeRandom writes size pseudo-random bytes (incompressible, fast) next
+// to p, then moves the complete file to p in one rename, so that the folder
+// never contains a partially written version.
+func writeRandom(t *testing.T, p string, size int64, seed uint64) string {
+	t.Helper()
+	staging := filepath.Join(filepath.Dir(filepath.Dir(p)), "staging-"+filepath.Base(p))
+	f, err := os.Create(staging)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rng := rand.NewChaCha8([32]byte{byte(seed), byte(seed >> 8)})
+	h := sha256.New()
+	buf := make([]byte, 4<<20)
+	for left := size; left > 0; {
+		n := int64(len(buf))
+		if left < n {
+			n = left
+		}
+		rng.Read(buf[:n])
+		if _, err := f.Write(buf[:n]); err != nil {
+			t.Fatal(err)
+		}
+		h.Write(buf[:n])
+		left -= n
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(staging, p); err != nil {
+		t.Fatal(err)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func bigSize() int64 {
+	if os.Getenv("HLEKKR_E2E_BIG") != "" {
+		return 2 << 30
+	}
+	return 64 << 20
+}
+
+// tmpBytes is the size of the partial downloads in a folder.
+func tmpBytes(folder string) int64 {
+	var total int64
+	filepath.WalkDir(filepath.Join(folder, ".hlekkr", "tmp"), func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			if info, err := d.Info(); err == nil {
+				total += info.Size()
+			}
+		}
+		return nil
+	})
+	return total
+}
+
+// waitPartial waits until a quarter of the file is downloaded but not
+// complete yet.
+func waitPartial(t *testing.T, folder, name string, size int64) {
+	t.Helper()
+	waitFor(t, "partial download of "+name, 10*time.Minute, func() bool {
+		if st, err := os.Stat(filepath.Join(folder, name)); err == nil && st.Size() == size {
+			t.Fatalf("%s was transferred before it could be interrupted", name)
+		}
+		return tmpBytes(folder) > size/4
+	})
+}
+
+// ---------------------------------------------------------------- tests
+
+func TestBasicOperations(t *testing.T) {
+	base := baseDir(t)
+	a, b := newDaemon(t, base, "alpha"), newDaemon(t, base, "beta")
+	pairUp(t, a, b, b.addr, true)
+
+	os.MkdirAll(filepath.Join(a.folder, "docs/notes"), 0o755)
+	os.WriteFile(filepath.Join(a.folder, "docs/notes/a.txt"), []byte("one"), 0o644)
+	os.WriteFile(filepath.Join(a.folder, "script.sh"), []byte("#!/bin/sh\n"), 0o755)
+	os.Symlink("docs/notes/a.txt", filepath.Join(a.folder, "link"))
+	waitSame(t, a, b, 30*time.Second)
+
+	os.WriteFile(filepath.Join(b.folder, "docs/notes/a.txt"), []byte("one, edited on beta"), 0o644)
+	waitSame(t, a, b, 30*time.Second)
+	os.Rename(filepath.Join(a.folder, "docs/notes"), filepath.Join(a.folder, "docs/renamed"))
+	waitSame(t, a, b, 30*time.Second)
+	os.Remove(filepath.Join(b.folder, "script.sh"))
+	waitSame(t, a, b, 30*time.Second)
+	if _, err := os.Stat(filepath.Join(a.folder, "script.sh")); !os.IsNotExist(err) {
+		t.Fatal("deletion not propagated")
+	}
+	var st struct{ State string }
+	a.ctlJSON(&st, "status")
+	if st.State != "ok" {
+		t.Fatalf("alpha state %s:\n%s", st.State, a.mustCtl("status"))
+	}
+}
+
+func smallFilesTimeout() time.Duration {
+	if v, err := time.ParseDuration(os.Getenv("HLEKKR_E2E_SMALL_TIMEOUT")); err == nil {
+		return v
+	}
+	return 10 * time.Minute
+}
+
+func TestManySmallFiles(t *testing.T) {
+	base := baseDir(t)
+	a, b := newDaemon(t, base, "alpha"), newDaemon(t, base, "beta")
+	pairUp(t, a, b, b.addr, true)
+	const n = 10000
+	start := time.Now()
+	for i := range n {
+		dir := filepath.Join(a.folder, fmt.Sprintf("d%02d", i%50))
+		os.MkdirAll(dir, 0o755)
+		os.WriteFile(filepath.Join(dir, fmt.Sprintf("f%05d.txt", i)), []byte(fmt.Sprintf("file %d\n", i)), 0o644)
+	}
+	waitSame(t, a, b, smallFilesTimeout())
+	t.Logf("%d small files synchronized in %v", n, time.Since(start).Round(time.Second))
+}
+
+func TestConcurrentModification(t *testing.T) {
+	base := baseDir(t)
+	a, b := newDaemon(t, base, "alpha"), newDaemon(t, base, "beta")
+	pairUp(t, a, b, b.addr, true)
+	os.WriteFile(filepath.Join(a.folder, "doc.txt"), []byte("base"), 0o644)
+	waitSame(t, a, b, 30*time.Second)
+
+	b.stop()
+	os.WriteFile(filepath.Join(a.folder, "doc.txt"), []byte("alpha version"), 0o644)
+	a.mustCtl("rescan", "f")
+	time.Sleep(1500 * time.Millisecond)
+	os.WriteFile(filepath.Join(b.folder, "doc.txt"), []byte("beta version"), 0o644)
+	b.start()
+	waitSame(t, a, b, 60*time.Second)
+	got := map[string]string{}
+	for rel, e := range tree(a.folder) {
+		if strings.HasPrefix(rel, "doc") {
+			got[rel] = e.hash
+		}
+	}
+	if len(got) != 2 {
+		t.Fatalf("expected the file and one conflict copy, got %v", got)
+	}
+	want := map[string]bool{hashOf("alpha version"): true, hashOf("beta version"): true}
+	for _, h := range got {
+		if !want[h] {
+			t.Fatalf("unexpected content %v", got)
+		}
+	}
+	for _, d := range []*daemon{a, b} {
+		waitFor(t, d.name+" reporting the conflict", 30*time.Second, func() bool {
+			return strings.Contains(d.mustCtl("status"), "conflit")
+		})
+	}
+}
+
+func lastLines(s string, n int, skip string) string {
+	var keep []string
+	for _, l := range strings.Split(s, "\n") {
+		if skip == "" || !strings.Contains(l, skip) {
+			keep = append(keep, l)
+		}
+	}
+	if len(keep) > n {
+		keep = keep[len(keep)-n:]
+	}
+	return strings.Join(keep, "\n")
+}
+
+func hashOf(s string) string {
+	h := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(h[:])
+}
+
+func TestKill9DuringTransferResumes(t *testing.T) {
+	base := baseDir(t)
+	a, b := newDaemon(t, base, "alpha"), newDaemon(t, base, "beta")
+	px := newProxy(t, b.addr)
+	pairUp(t, a, b, px.ln.Addr().String(), false)
+	size := bigSize()
+	want := writeRandom(t, filepath.Join(a.folder, "big.bin"), size, 1)
+	a.mustCtl("rescan", "f")
+	waitPartial(t, b.folder, "big.bin", size)
+	partial := tmpBytes(b.folder)
+	b.kill9()
+	t.Logf("beta killed with %d MiB of %d MiB downloaded", partial>>20, size>>20)
+	b.start()
+	start := time.Now()
+	waitFor(t, "big file on beta", 20*time.Minute, func() bool {
+		st, err := os.Stat(filepath.Join(b.folder, "big.bin"))
+		return err == nil && st.Size() == size
+	})
+	if got := hashFile(filepath.Join(b.folder, "big.bin")); got != want {
+		t.Fatalf("corrupted after resume: %s != %s", got, want)
+	}
+	t.Logf("completed %v after restart", time.Since(start).Round(time.Second))
+	waitSame(t, a, b, time.Minute)
+	if tmp := tmpBytes(b.folder); tmp != 0 {
+		t.Fatalf("%d bytes of temporary files left", tmp)
+	}
+}
+
+// proxy forwards TCP connections, limits their throughput (so that a
+// transfer can be interrupted in the middle) and can cut them all.
+type proxy struct {
+	ln     net.Listener
+	target string
+	rate   int64 // bytes per second and direction, per connection
+	mu     sync.Mutex
+	conns  []net.Conn
+	up     bool
+}
+
+func throttle() int64 {
+	if os.Getenv("HLEKKR_E2E_BIG") != "" {
+		return 400 << 20
+	}
+	return 16 << 20
+}
+
+// copyLimited copies at most rate bytes per second. No credit is kept for
+// idle periods: an idle connection gets no burst afterwards.
+func copyLimited(dst io.Writer, src io.Reader, rate int64) {
+	buf := make([]byte, 64<<10)
+	for {
+		n, err := src.Read(buf)
+		if n > 0 {
+			if _, werr := dst.Write(buf[:n]); werr != nil {
+				return
+			}
+			time.Sleep(time.Duration(float64(n) / float64(rate) * float64(time.Second)))
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+func newProxy(t *testing.T, target string) *proxy {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &proxy{ln: ln, target: target, up: true, rate: throttle()}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			p.mu.Lock()
+			up := p.up
+			p.mu.Unlock()
+			if !up {
+				c.Close()
+				continue
+			}
+			s, err := net.Dial("tcp", target)
+			if err != nil {
+				c.Close()
+				continue
+			}
+			p.mu.Lock()
+			p.conns = append(p.conns, c, s)
+			p.mu.Unlock()
+			go func() { copyLimited(s, c, p.rate); s.Close() }()
+			go func() { copyLimited(c, s, p.rate); c.Close() }()
+		}
+	}()
+	t.Cleanup(func() { ln.Close(); p.cut() })
+	return p
+}
+
+func (p *proxy) cut() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.up = false
+	for _, c := range p.conns {
+		c.Close()
+	}
+	p.conns = nil
+}
+
+func (p *proxy) restore() {
+	p.mu.Lock()
+	p.up = true
+	p.mu.Unlock()
+}
+
+func TestNetworkCutDuringTransferResumes(t *testing.T) {
+	base := baseDir(t)
+	a, b := newDaemon(t, base, "alpha"), newDaemon(t, base, "beta")
+	px := newProxy(t, b.addr)
+	pairUp(t, a, b, px.ln.Addr().String(), false)
+	size := bigSize() / 2
+	want := writeRandom(t, filepath.Join(a.folder, "cut.bin"), size, 2)
+	a.mustCtl("rescan", "f")
+	waitPartial(t, b.folder, "cut.bin", size)
+	px.cut()
+	t.Logf("network cut at %d MiB of %d MiB", tmpBytes(b.folder)>>20, size>>20)
+	time.Sleep(3 * time.Second)
+	px.restore()
+	waitFor(t, "file after reconnection", 20*time.Minute, func() bool {
+		st, err := os.Stat(filepath.Join(b.folder, "cut.bin"))
+		return err == nil && st.Size() == size
+	})
+	if got := hashFile(filepath.Join(b.folder, "cut.bin")); got != want {
+		t.Fatal("corrupted after network cut")
+	}
+}
+
+func TestRefusals(t *testing.T) {
+	base := baseDir(t)
+	a, b := newDaemon(t, base, "alpha"), newDaemon(t, base, "beta")
+	// b knows a, a does not know b: a must refuse and say so.
+	b.mustCtl("device", "add", a.id, "--addr", a.addr)
+	waitFor(t, "rejection event", 30*time.Second, func() bool {
+		out, _ := a.ctl("--json", "events")
+		return strings.Contains(out, `"device-rejected"`) && strings.Contains(out, b.id)
+	})
+	var ds []struct{ Connected bool }
+	b.ctlJSON(&ds, "devices")
+	if len(ds) != 1 || ds[0].Connected {
+		t.Fatal("beta must not be connected")
+	}
+	// A classical-only TLS client is refused (transport tests cover the
+	// details; this checks the daemon's listener uses the same config).
+	out, err := exec.Command("openssl", "s_client", "-connect", a.addr, "-groups", "X25519", "-tls1_3", "-brief").CombinedOutput()
+	if err == nil && !bytes.Contains(out, []byte("alert")) && bytes.Contains(out, []byte("CONNECTION ESTABLISHED")) {
+		t.Fatalf("classical handshake accepted:\n%s", out)
+	}
+}

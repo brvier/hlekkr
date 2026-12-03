@@ -1,0 +1,258 @@
+package node
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"hlekkr/core/brand"
+	"hlekkr/core/engine"
+	"hlekkr/core/identity"
+)
+
+// Global states (SPEC.md §11).
+const (
+	StateOK      = "ok"
+	StateSyncing = "syncing"
+	StateWarning = "warning"
+	StateError   = "error"
+)
+
+// StallAfter is how long a folder may have items to receive from a
+// connected device without any progress before it is reported.
+var StallAfter = 10 * time.Minute
+
+// Problem is one condition the user must know about, with the action that
+// resolves it when there is one.
+type Problem struct {
+	Level   string    `json:"level"` // warning or error
+	Kind    string    `json:"kind"`
+	Folder  string    `json:"folder,omitempty"`
+	Device  string    `json:"device,omitempty"`
+	Name    string    `json:"name,omitempty"`
+	Message string    `json:"message"`
+	Action  string    `json:"action,omitempty"`
+	Since   time.Time `json:"since,omitzero"`
+}
+
+// Status is the global state for the API and the panel.
+type Status struct {
+	State     string    `json:"state"`
+	DeviceID  string    `json:"deviceId"`
+	Name      string    `json:"name"`
+	Version   string    `json:"version"`
+	Folders   int       `json:"folders"`
+	Devices   int       `json:"devices"`
+	Connected int       `json:"connected"`
+	Problems  []Problem `json:"problems"`
+	Listen    []string  `json:"listen"`
+	Started   time.Time `json:"started"`
+}
+
+// FolderStatus is a folder's state with its configuration.
+type FolderStatus struct {
+	engine.Status
+	Devices []string `json:"devices"`
+	Paused  bool     `json:"paused"`
+	// LastProgress is the last time a pull applied something (or found
+	// nothing to do); LastPull* describe the latest pull.
+	LastProgress     time.Time `json:"lastProgress,omitzero"`
+	LastPull         time.Time `json:"lastPull,omitzero"`
+	LastPullApplied  int       `json:"lastPullApplied"`
+	LastPullDeferred int       `json:"lastPullDeferred"`
+	LastPullFailed   int       `json:"lastPullFailed"`
+	// Waiting lists devices whose changes are needed but which are not
+	// connected, with the number of entries waiting for each.
+	Waiting map[string]int `json:"waiting,omitempty"`
+}
+
+// DeviceStatus describes a known device.
+type DeviceStatus struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Trust     string    `json:"trust"`
+	Hub       bool      `json:"hub"`
+	Addresses []string  `json:"addresses"`
+	Connected bool      `json:"connected"`
+	Address   string    `json:"address,omitempty"`
+	Since     time.Time `json:"since,omitzero"`
+	LastSeen  time.Time `json:"lastSeen,omitzero"`
+	Problem   string    `json:"problem,omitempty"`
+}
+
+// Devices lists the known devices.
+func (n *Node) Devices() []DeviceStatus {
+	var out []DeviceStatus
+	n.mu.Lock()
+	incompat := map[identity.DeviceID]string{}
+	for id, m := range n.incompat {
+		incompat[id] = m
+	}
+	n.mu.Unlock()
+	for _, ps := range n.model.PeerStatuses() {
+		out = append(out, DeviceStatus{
+			ID: ps.Device.ID.String(), Name: ps.Device.Name, Trust: ps.Device.Trust.String(), Hub: ps.Device.Hub,
+			Addresses: ps.Device.Addresses, Connected: ps.Connected, Address: ps.Address,
+			Since: ps.Since, LastSeen: ps.LastSeen, Problem: incompat[ps.Device.ID],
+		})
+	}
+	return out
+}
+
+func (n *Node) folderIDs() []string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	var ids []string
+	for _, f := range n.cfg.Folders {
+		ids = append(ids, f.ID)
+	}
+	return ids
+}
+
+// Folder returns one folder's state.
+func (n *Node) Folder(id string) (FolderStatus, error) {
+	r, err := n.runner(id)
+	if err != nil {
+		return FolderStatus{}, err
+	}
+	st, err := r.eng.Status()
+	if err != nil {
+		return FolderStatus{}, err
+	}
+	fs := FolderStatus{Status: st, Devices: r.cfg.Devices, Paused: r.cfg.Paused}
+	var ps engine.PullStats
+	fs.LastProgress, fs.LastPull, ps = r.progress()
+	fs.LastPullApplied, fs.LastPullDeferred, fs.LastPullFailed = ps.Applied, ps.Deferred, ps.Failed
+	if waiting, err := n.model.NeedSources(id); err == nil && len(waiting) > 0 {
+		fs.Waiting = map[string]int{}
+		for d, c := range waiting {
+			fs.Waiting[d.String()] = c
+		}
+	}
+	return fs, nil
+}
+
+// Folders lists the folders' states.
+func (n *Node) Folders() []FolderStatus {
+	var out []FolderStatus
+	for _, id := range n.folderIDs() {
+		fs, err := n.Folder(id)
+		if err != nil {
+			fs = FolderStatus{Status: engine.Status{ID: id, State: engine.StateError, Error: err.Error()}}
+		}
+		out = append(out, fs)
+	}
+	return out
+}
+
+// Status computes the global state and the list of problems.
+func (n *Node) Status() Status {
+	cfg := n.Config()
+	st := Status{
+		DeviceID: n.id.ID.String(), Name: cfg.Device.Name, Version: brand.Version,
+		Folders: len(cfg.Folders), Devices: len(cfg.Peers), Listen: n.ListenAddrs(), Started: n.started,
+		Problems: []Problem{},
+	}
+	now := n.now()
+	devices := n.Devices()
+	lastSeen := map[string]time.Time{}
+	connected := map[string]bool{}
+	names := map[string]string{}
+	for _, d := range devices {
+		lastSeen[d.ID], connected[d.ID], names[d.ID] = d.LastSeen, d.Connected, d.Name
+		if d.Connected {
+			st.Connected++
+		}
+	}
+	add := func(p Problem) { st.Problems = append(st.Problems, p) }
+	syncing := false
+
+	for _, f := range n.Folders() {
+		switch {
+		case f.State == engine.StateError && strings.Contains(f.Error, "root"):
+			add(Problem{Level: StateError, Kind: "root-missing", Folder: f.ID, Message: f.Error, Action: "rescan"})
+		case f.State == engine.StateError:
+			add(Problem{Level: StateError, Kind: "folder-error", Folder: f.ID, Message: f.Error})
+		case f.State == engine.StateScanning || f.State == engine.StateSyncing:
+			syncing = true
+		}
+		if f.PendingDeletions > 0 {
+			add(Problem{Level: StateWarning, Kind: "mass-deletion", Folder: f.ID,
+				Message: fmt.Sprintf("%d deletions wait for a confirmation", f.PendingDeletions), Action: "confirm-deletions"})
+		}
+		for _, e := range f.Errors {
+			add(Problem{Level: StateWarning, Kind: "file-error", Folder: f.ID, Name: e.Name, Message: e.Message, Since: e.Time})
+		}
+		for _, c := range f.Conflicts {
+			add(Problem{Level: StateWarning, Kind: "conflict", Folder: f.ID, Name: c, Message: "conflict copy " + c, Action: "resolve-conflict"})
+		}
+		limit := time.Duration(cfg.Options.WaitingPeerHours) * time.Hour
+		waitingFor := slices.Sorted(func(yield func(string) bool) {
+			for d := range f.Waiting {
+				if !yield(d) {
+					return
+				}
+			}
+		})
+		for _, d := range waitingFor {
+			if !connected[d] && now.Sub(lastSeen[d]) > limit {
+				add(Problem{Level: StateWarning, Kind: "waiting-peer", Folder: f.ID, Device: d,
+					Message: fmt.Sprintf("%d changes wait for %s, absent since %s", f.Waiting[d], names[d], formatSince(lastSeen[d])),
+					Since:   lastSeen[d]})
+			}
+		}
+		if f.NeedFiles+f.NeedDeletions > 0 && len(f.Waiting) < len(f.Devices) {
+			syncing = true
+			if now.Sub(f.LastProgress) > StallAfter && f.PendingDeletions == 0 {
+				add(Problem{Level: StateWarning, Kind: "stalled", Folder: f.ID, Since: f.LastProgress,
+					Message: fmt.Sprintf("%d items to receive, no progress since %s (last pull: %d applied, %d deferred, %d failed)",
+						f.NeedFiles+f.NeedDeletions, formatSince(f.LastProgress), f.LastPullApplied, f.LastPullDeferred, f.LastPullFailed)})
+			}
+		}
+	}
+
+	stale := time.Duration(cfg.Options.StaleDeviceDays) * 24 * time.Hour
+	n.mu.Lock()
+	first := map[string]time.Time{}
+	for id, t := range n.firstKnown {
+		first[id.String()] = t
+	}
+	n.mu.Unlock()
+	for _, d := range devices {
+		if d.Problem != "" {
+			add(Problem{Level: StateError, Kind: "protocol-incompatible", Device: d.ID, Message: d.Problem})
+		}
+		if d.Connected {
+			continue
+		}
+		ref := d.LastSeen
+		if ref.IsZero() {
+			ref = first[d.ID]
+		}
+		if !ref.IsZero() && now.Sub(ref) > stale {
+			add(Problem{Level: StateWarning, Kind: "stale-device", Device: d.ID,
+				Message: fmt.Sprintf("%s not seen since %s", d.Name, formatSince(d.LastSeen)), Since: d.LastSeen})
+		}
+	}
+
+	st.State = StateOK
+	if syncing {
+		st.State = StateSyncing
+	}
+	for _, p := range st.Problems {
+		if p.Level == StateError {
+			st.State = StateError
+			break
+		}
+		st.State = StateWarning
+	}
+	return st
+}
+
+func formatSince(t time.Time) string {
+	if t.IsZero() {
+		return "never"
+	}
+	return t.Local().Format("2006-01-02 15:04")
+}

@@ -1,0 +1,105 @@
+package index
+
+import (
+	"path/filepath"
+	"testing"
+
+	"hlekkr/core/identity"
+	"hlekkr/core/protocol/pb"
+)
+
+func openTest(t *testing.T) (*DB, string) {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "f.db")
+	d, err := Open(p, Options{Synchronous: "OFF"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	return d, p
+}
+
+func TestLocalSequenceAndReopen(t *testing.T) {
+	d, p := openTest(t)
+	id := d.IndexID()
+	err := d.Update(func(tx *Tx) error {
+		for _, n := range []string{"a", "b", "c"} {
+			fi := &pb.FileInfo{Name: n, Size: 1, Blocks: []*pb.BlockInfo{{Hash: []byte("h-" + n), Size: 1}}}
+			if err := tx.PutLocal(fi); err != nil {
+				return err
+			}
+		}
+		return tx.PutLocal(&pb.FileInfo{Name: "a", Size: 2})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Sequence() != 4 {
+		t.Fatalf("sequence = %d, want 4", d.Sequence())
+	}
+	since, err := d.LocalSince(2, 10)
+	if err != nil || len(since) != 2 || since[0].Name != "c" || since[1].Name != "a" {
+		t.Fatalf("LocalSince(2) = %v, %v", since, err)
+	}
+	locs, _ := d.BlockLocations([]byte("h-b"))
+	if len(locs) != 1 || locs[0].Name != "b" {
+		t.Fatalf("block locations = %v", locs)
+	}
+	if locs, _ := d.BlockLocations([]byte("h-a")); len(locs) != 0 {
+		t.Fatalf("stale block location kept: %v", locs)
+	}
+	// A failed transaction must not advance the sequence.
+	d.Update(func(tx *Tx) error {
+		tx.PutLocal(&pb.FileInfo{Name: "z"})
+		return errTest
+	})
+	if d.Sequence() != 4 {
+		t.Fatalf("rolled back transaction advanced the sequence to %d", d.Sequence())
+	}
+	d.Close()
+	d2, err := Open(p, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d2.Close()
+	if d2.Sequence() != 4 || string(d2.IndexID()) != string(id) {
+		t.Fatal("state lost across reopen")
+	}
+	if fi, _ := d2.Local("z"); fi != nil {
+		t.Fatal("rolled back entry persisted")
+	}
+}
+
+type testErr string
+
+func (e testErr) Error() string { return string(e) }
+
+const errTest = testErr("abort")
+
+func TestRemoteIndexReset(t *testing.T) {
+	d, _ := openTest(t)
+	var dev identity.DeviceID
+	dev[0] = 1
+	put := func(indexID string, files ...*pb.FileInfo) {
+		t.Helper()
+		if err := d.Update(func(tx *Tx) error { return tx.PutRemote(dev, []byte(indexID), files) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("one", &pb.FileInfo{Name: "x", Sequence: 5}, &pb.FileInfo{Name: "y", Sequence: 7})
+	if id, seq, _ := d.RemoteState(dev); string(id) != "one" || seq != 7 {
+		t.Fatalf("remote state = %s %d", id, seq)
+	}
+	put("one", &pb.FileInfo{Name: "x", Sequence: 9})
+	if _, seq, _ := d.RemoteState(dev); seq != 9 {
+		t.Fatalf("max sequence = %d, want 9", seq)
+	}
+	put("two", &pb.FileInfo{Name: "z", Sequence: 1})
+	if n, _ := d.RemoteCount(dev); n != 1 {
+		t.Fatalf("index reset kept %d entries, want 1", n)
+	}
+	dirty, _ := d.DirtyNames(10)
+	if len(dirty) != 3 {
+		t.Fatalf("dirty = %v, want x, y, z", dirty)
+	}
+}

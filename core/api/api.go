@@ -1,0 +1,351 @@
+// Package api is the local HTTP + JSON API (SPEC.md §11), served on a Unix
+// socket by the daemon and called in-process by the mobile binding.
+package api
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"time"
+
+	"hlekkr/core/config"
+	"hlekkr/core/identity"
+	"hlekkr/core/node"
+)
+
+// Error is the body of every failed request.
+type Error struct {
+	Error string `json:"error"`
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, err error) {
+	status := http.StatusBadRequest
+	switch {
+	case errors.Is(err, node.ErrNotFound):
+		status = http.StatusNotFound
+	case errors.Is(err, errInternal):
+		status = http.StatusInternalServerError
+	}
+	writeJSON(w, status, Error{Error: err.Error()})
+}
+
+var errInternal = errors.New("internal error")
+
+func decode(r *http.Request, v any) error {
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return fmt.Errorf("invalid request body: %w", err)
+	}
+	return nil
+}
+
+func ok(w http.ResponseWriter) { writeJSON(w, http.StatusOK, map[string]bool{"ok": true}) }
+
+// FolderRequest is the body of POST /folders.
+type FolderRequest struct {
+	ID      string   `json:"id"`
+	Label   string   `json:"label,omitempty"`
+	Path    string   `json:"path"`
+	Type    string   `json:"type,omitempty"`
+	Devices []string `json:"devices,omitempty"`
+	Ignore  []string `json:"ignore,omitempty"`
+}
+
+// DeviceRequest is the body of POST /devices.
+type DeviceRequest struct {
+	ID        string   `json:"id"`
+	Name      string   `json:"name,omitempty"`
+	Addresses []string `json:"addresses,omitempty"`
+	Trust     string   `json:"trust,omitempty"`
+}
+
+// Handler serves the API for a node.
+func Handler(n *node.Node) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, n.Status())
+	})
+	mux.HandleFunc("GET /folders", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, nonNil(n.Folders()))
+	})
+	mux.HandleFunc("GET /folders/{id}", func(w http.ResponseWriter, r *http.Request) {
+		f, err := n.Folder(r.PathValue("id"))
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, f)
+	})
+	mux.HandleFunc("POST /folders", func(w http.ResponseWriter, r *http.Request) {
+		var req FolderRequest
+		if err := decode(r, &req); err != nil {
+			writeErr(w, err)
+			return
+		}
+		if err := n.AddFolder(config.Folder{ID: req.ID, Label: req.Label, Path: req.Path, Type: req.Type,
+			Devices: req.Devices, Ignore: req.Ignore}); err != nil {
+			writeErr(w, err)
+			return
+		}
+		ok(w)
+	})
+	mux.HandleFunc("DELETE /folders/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if err := n.RemoveFolder(r.PathValue("id")); err != nil {
+			writeErr(w, err)
+			return
+		}
+		ok(w)
+	})
+	mux.HandleFunc("POST /folders/{id}/rescan", func(w http.ResponseWriter, r *http.Request) {
+		if err := n.Rescan(r.PathValue("id")); err != nil {
+			writeErr(w, err)
+			return
+		}
+		ok(w)
+	})
+	mux.HandleFunc("POST /folders/{id}/confirm-deletions", func(w http.ResponseWriter, r *http.Request) {
+		if err := n.ConfirmDeletions(r.PathValue("id")); err != nil {
+			writeErr(w, err)
+			return
+		}
+		ok(w)
+	})
+	mux.HandleFunc("GET /devices", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, nonNil(n.Devices()))
+	})
+	mux.HandleFunc("POST /devices", func(w http.ResponseWriter, r *http.Request) {
+		var req DeviceRequest
+		if err := decode(r, &req); err != nil {
+			writeErr(w, err)
+			return
+		}
+		if err := n.AddPeer(config.Peer{ID: req.ID, Name: req.Name, Addresses: req.Addresses, Trust: req.Trust}); err != nil {
+			writeErr(w, err)
+			return
+		}
+		ok(w)
+	})
+	mux.HandleFunc("DELETE /devices/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id, err := identity.ParseDeviceID(r.PathValue("id"))
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		if err := n.RemovePeer(id); err != nil {
+			writeErr(w, err)
+			return
+		}
+		ok(w)
+	})
+	mux.HandleFunc("GET /events", func(w http.ResponseWriter, r *http.Request) {
+		since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
+		follow := r.URL.Query().Get("follow") != ""
+		replay, ch, cancel := n.Events().Subscribe(since)
+		defer cancel()
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		enc := json.NewEncoder(w)
+		for _, e := range replay {
+			enc.Encode(e)
+		}
+		if !follow {
+			return
+		}
+		flusher, _ := w.(http.Flusher)
+		if flusher != nil {
+			flusher.Flush()
+		}
+		keepalive := time.NewTicker(30 * time.Second)
+		defer keepalive.Stop()
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case e, open := <-ch:
+				if !open {
+					return
+				}
+				if err := enc.Encode(e); err != nil {
+					return
+				}
+			case <-keepalive.C:
+				// An empty line keeps idle connections and readers alive.
+				if _, err := w.Write([]byte("\n")); err != nil {
+					return
+				}
+			}
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+	})
+	return mux
+}
+
+func nonNil[T any](s []T) []T {
+	if s == nil {
+		return []T{}
+	}
+	return s
+}
+
+// ---------------------------------------------------------------- server
+
+// Serve listens on a Unix socket (mode 0600) until ctx ends.
+func Serve(ctx context.Context, n *node.Node, socket string) error {
+	if err := os.MkdirAll(filepath.Dir(socket), 0o700); err != nil {
+		return err
+	}
+	if err := removeStaleSocket(socket); err != nil {
+		return err
+	}
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		return err
+	}
+	if err := os.Chmod(socket, 0o600); err != nil {
+		ln.Close()
+		return err
+	}
+	srv := &http.Server{Handler: Handler(n), ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		<-ctx.Done()
+		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		srv.Shutdown(sctx)
+	}()
+	err = srv.Serve(ln)
+	os.Remove(socket)
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}
+
+// removeStaleSocket removes a leftover socket file nobody listens on, and
+// refuses to start a second daemon.
+func removeStaleSocket(path string) error {
+	st, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if st.Mode()&os.ModeSocket == 0 {
+		return fmt.Errorf("%s exists and is not a socket", path)
+	}
+	if c, err := net.DialTimeout("unix", path, time.Second); err == nil {
+		c.Close()
+		return fmt.Errorf("another daemon is already listening on %s", path)
+	}
+	return os.Remove(path)
+}
+
+// ---------------------------------------------------------------- client
+
+// Client calls the API over its Unix socket.
+type Client struct {
+	Socket string
+	http   *http.Client
+}
+
+// NewClient returns a client for the socket.
+func NewClient(socket string) *Client {
+	tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "unix", socket)
+	}}
+	return &Client{Socket: socket, http: &http.Client{Transport: tr}}
+}
+
+// Do performs a request. body and out may be nil.
+func (c *Client) Do(ctx context.Context, method, path string, body, out any) error {
+	resp, err := c.request(ctx, method, path, body)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if out != nil {
+		return json.NewDecoder(resp.Body).Decode(out)
+	}
+	return nil
+}
+
+func (c *Client) request(ctx context.Context, method, path string, body any) (*http.Response, error) {
+	var rd io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		rd = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "http://local"+path, rd)
+	if err != nil {
+		return nil, err
+	}
+	if rd != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("daemon not reachable on %s: %w", c.Socket, err)
+	}
+	if resp.StatusCode >= 300 {
+		defer resp.Body.Close()
+		var e Error
+		if json.NewDecoder(resp.Body).Decode(&e) == nil && e.Error != "" {
+			return nil, errors.New(e.Error)
+		}
+		return nil, fmt.Errorf("HTTP %s", resp.Status)
+	}
+	return resp, nil
+}
+
+// Events streams events to fn until ctx ends or fn returns false.
+func (c *Client) Events(ctx context.Context, since int64, follow bool, fn func(raw []byte, e node.Event) bool) error {
+	path := "/events?since=" + strconv.FormatInt(since, 10)
+	if follow {
+		path += "&follow=1"
+	}
+	resp, err := c.request(ctx, "GET", path, nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 64<<10), 1<<20)
+	for sc.Scan() {
+		line := sc.Bytes()
+		if len(line) == 0 {
+			continue
+		}
+		var e node.Event
+		if err := json.Unmarshal(line, &e); err != nil {
+			continue
+		}
+		if !fn(line, e) {
+			return nil
+		}
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	return sc.Err()
+}

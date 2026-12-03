@@ -1,0 +1,125 @@
+package identity
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestDeviceIDRoundTrip(t *testing.T) {
+	id, err := Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := id.ID.String()
+	if len(s) != 52+12 {
+		t.Fatalf("unexpected length %d: %s", len(s), s)
+	}
+	got, err := ParseDeviceID(s)
+	if err != nil || got != id.ID {
+		t.Fatalf("parse(%q) = %v, %v", s, got, err)
+	}
+	lower, err := ParseDeviceID(" " + toLower(s) + " ")
+	if err != nil || lower != id.ID {
+		t.Fatalf("case-insensitive parse failed: %v", err)
+	}
+	if ShortString(id.ID.ShortID()) != id.ID.Short() {
+		t.Fatalf("ShortString(ShortID) = %s, Short = %s", ShortString(id.ID.ShortID()), id.ID.Short())
+	}
+	if _, err := ParseDeviceID("ABCD"); err == nil {
+		t.Fatal("short ID accepted")
+	}
+}
+
+func toLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + 32
+		}
+	}
+	return string(b)
+}
+
+func TestMarshalRoundTrip(t *testing.T) {
+	id, _ := Generate()
+	back, err := Unmarshal(id.Marshal())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if back.ID != id.ID {
+		t.Fatal("identity changed through Marshal/Unmarshal")
+	}
+	if ComputeID(back.EdPublic(), back.MLPublic()) != id.ID {
+		t.Fatal("ComputeID mismatch")
+	}
+	if _, err := Unmarshal([]byte("garbage")); err == nil {
+		t.Fatal("garbage accepted")
+	}
+}
+
+func TestDualSignature(t *testing.T) {
+	a, _ := Generate()
+	b, _ := Generate()
+	msg := []byte("hello")
+	sig, err := a.SignDual("ctx-1", msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyDual(a.EdPublic(), a.MLPublic(), "ctx-1", msg, sig); err != nil {
+		t.Fatalf("valid signature rejected: %v", err)
+	}
+	cases := map[string]func() error{
+		"other context": func() error { return VerifyDual(a.EdPublic(), a.MLPublic(), "ctx-2", msg, sig) },
+		"other message": func() error { return VerifyDual(a.EdPublic(), a.MLPublic(), "ctx-1", []byte("x"), sig) },
+		"other ed key":  func() error { return VerifyDual(b.EdPublic(), a.MLPublic(), "ctx-1", msg, sig) },
+		"other ml key":  func() error { return VerifyDual(a.EdPublic(), b.MLPublic(), "ctx-1", msg, sig) },
+		"ed only": func() error {
+			s2, _ := b.SignDual("ctx-1", msg)
+			return VerifyDual(a.EdPublic(), a.MLPublic(), "ctx-1", msg, DualSignature{Ed25519: sig.Ed25519, MLDSA: s2.MLDSA})
+		},
+		"ml only": func() error {
+			s2, _ := b.SignDual("ctx-1", msg)
+			return VerifyDual(a.EdPublic(), a.MLPublic(), "ctx-1", msg, DualSignature{Ed25519: s2.Ed25519, MLDSA: sig.MLDSA})
+		},
+	}
+	for name, f := range cases {
+		if f() == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestFileStore(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	store := FileStore{Dir: dir}
+	id, created, err := LoadOrCreate(store)
+	if err != nil || !created {
+		t.Fatalf("first LoadOrCreate: created=%v err=%v", created, err)
+	}
+	again, created, err := LoadOrCreate(store)
+	if err != nil || created || again.ID != id.ID {
+		t.Fatalf("second LoadOrCreate: created=%v err=%v", created, err)
+	}
+	st, err := os.Stat(filepath.Join(dir, IdentityFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != 0o600 {
+		t.Fatalf("key file mode %v, want 0600", st.Mode().Perm())
+	}
+	if _, err := store.Load("../escape"); err == nil {
+		t.Fatal("path traversal accepted")
+	}
+}
+
+func TestTLSCertificateCarriesIdentityKey(t *testing.T) {
+	id, _ := Generate()
+	cert, err := id.TLSCertificate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cert.Certificate) != 1 {
+		t.Fatal("expected a single certificate")
+	}
+}

@@ -1,0 +1,266 @@
+// Wire protocol of Hlekkr. See docs/PROTOCOL.md for the session flow and
+// docs/CRYPTO.md for the cryptographic fields. Field numbers are frozen once
+// released: add fields, never renumber or reuse them.
+
+syntax = "proto3";
+
+package hlekkr.v1;
+
+option go_package = "hlekkr/core/protocol/pb";
+
+// Message is the only top-level frame on the wire: a 4-byte big-endian length
+// followed by a serialized Message.
+message Message {
+  oneof body {
+    Auth auth = 1;
+    PairRequest pair_request = 2;
+    PairResponse pair_response = 3;
+    ClusterConfig cluster_config = 4;
+    IndexUpdate index_update = 5;
+    SealedIndexUpdate sealed_index_update = 6;
+    BlockRequest block_request = 7;
+    BlockResponse block_response = 8;
+    DeviceAnnounce device_announce = 9;
+    DeviceRevoke device_revoke = 10;
+    Ping ping = 11;
+    Close close = 12;
+    VaultPurge vault_purge = 13;
+  }
+}
+
+// ---------------------------------------------------------------- session
+
+// Auth is the first message of each side (client first). Signatures cover the
+// TLS exported keying material, see docs/CRYPTO.md §3.
+message Auth {
+  uint32 protocol_min = 1;
+  uint32 protocol_max = 2;
+  bytes mldsa_public_key = 3;
+  bytes sig_ed25519 = 4;
+  bytes sig_mldsa = 5;
+  string device_name = 6;
+  string software_version = 7;
+  // Proof of knowledge of a recovery access secret, sent by a device being
+  // restored to an untrusted node (docs/CRYPTO.md §6.7). Empty otherwise.
+  bytes recovery_proof = 8;
+}
+
+message Ping {}
+
+message Close {
+  string reason = 1;
+}
+
+// ---------------------------------------------------------------- pairing
+
+enum TrustLevel {
+  TRUST_UNSPECIFIED = 0;
+  TRUSTED = 1;
+  UNTRUSTED = 2;
+}
+
+// PairRequest is sent by the device that redeems a pairing token, only after
+// it verified the identity of its peer against the pairing payload.
+message PairRequest {
+  bytes token = 1;
+  string device_name = 2;
+  repeated string addresses = 3;
+  bool hub = 4;
+}
+
+message PairResponse {
+  bool accepted = 1;
+  // Trust granted to the redeeming device, decided by the token's creator.
+  TrustLevel trust = 2;
+  // Signed statements describing the group: every known member, including an
+  // announcement of the redeeming device by the token's creator.
+  repeated SignedStatement statements = 3;
+  string device_name = 4;
+  repeated string addresses = 5;
+  bool hub = 6;
+}
+
+// --------------------------------------------------------- signed statements
+
+message SignedStatement {
+  bytes body = 1; // serialized StatementBody, signed as is
+  bytes sig_ed25519 = 2;
+  bytes sig_mldsa = 3;
+}
+
+message StatementBody {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    ANNOUNCE = 1;
+    REVOKE = 2;
+  }
+  Kind kind = 1;
+  bytes issuer = 2; // DeviceID of the signer
+  bytes subject = 3; // DeviceID of the announced or revoked device
+  bytes subject_ed25519 = 4;
+  bytes subject_mldsa = 5;
+  string subject_name = 6;
+  TrustLevel trust = 7;
+  bool hub = 8;
+  repeated string addresses = 9;
+  int64 issued_at = 10; // Unix seconds
+  bytes nonce = 11;
+}
+
+message DeviceAnnounce {
+  SignedStatement statement = 1;
+}
+
+message DeviceRevoke {
+  SignedStatement statement = 1;
+}
+
+// --------------------------------------------------------- cluster config
+
+enum FolderType {
+  FOLDER_TYPE_UNSPECIFIED = 0;
+  SEND_RECEIVE = 1;
+  SEND_ONLY = 2;
+  RECEIVE_ONLY = 3;
+  VAULT = 4; // ciphertext-only copy kept by an untrusted node
+}
+
+message FolderKey {
+  uint32 generation = 1;
+  bytes key = 2;
+}
+
+message ClusterFolder {
+  string id = 1;
+  string label = 2; // empty when sent to an untrusted device
+  FolderType type = 3;
+  repeated bytes devices = 4; // devices sharing the folder, sender's view
+  // Index the sender keeps for this folder.
+  bytes index_id = 5;
+  // What the sender already received from the recipient for this folder:
+  // the recipient's index ID and highest sequence number.
+  bytes peer_index_id = 6;
+  uint64 peer_max_sequence = 7;
+  // Folder keys, only ever sent to trusted devices (docs/CRYPTO.md §6.1).
+  repeated FolderKey keys = 8;
+  uint32 key_generation = 9;
+}
+
+message ClusterConfig {
+  string device_name = 1;
+  repeated ClusterFolder folders = 2;
+  repeated string addresses = 3;
+  bool hub = 4;
+  // Statements the sender knows, so that announcements and revocations reach
+  // every member, through any path.
+  repeated SignedStatement statements = 5;
+}
+
+// ---------------------------------------------------------------- index
+
+enum FileType {
+  FILE = 0;
+  DIRECTORY = 1;
+  SYMLINK = 2;
+}
+
+message Counter {
+  uint64 id = 1; // short device ID (first 8 bytes of the DeviceID)
+  uint64 value = 2;
+}
+
+message Vector {
+  repeated Counter counters = 1; // sorted by id, no zero values
+}
+
+message BlockInfo {
+  bytes hash = 1; // SHA-256 of the plaintext block
+  uint32 size = 2;
+  bytes encrypted_hash = 3; // only inside sealed entries
+}
+
+message FileInfo {
+  string name = 1; // relative path, NFC, '/' separated
+  FileType type = 2;
+  int64 size = 3;
+  int64 modified_ns = 4;
+  uint32 permissions = 5;
+  bool deleted = 6;
+  Vector version = 7;
+  uint64 sequence = 8;
+  repeated BlockInfo blocks = 9;
+  string symlink_target = 10;
+  uint64 modified_by = 11; // short device ID of the version's author
+  // Local change that must not be pulled by others (receive-only folders).
+  bool invalid = 12;
+}
+
+message IndexUpdate {
+  string folder = 1;
+  bytes index_id = 2;
+  repeated FileInfo files = 3;
+}
+
+// ---------------------------------------------------------- sealed index
+
+message EncryptedBlock {
+  bytes id = 1; // SHA-256 of the ciphertext
+  uint32 size = 2; // ciphertext size
+}
+
+// Envelope is readable by untrusted nodes and authenticated as additional
+// data of the sealed entry (docs/CRYPTO.md §6.4).
+message Envelope {
+  string folder = 1;
+  bytes file_id = 2;
+  uint32 generation = 3;
+  Vector version = 4;
+  bool deleted = 5;
+  repeated EncryptedBlock blocks = 6;
+}
+
+message SealedFile {
+  bytes envelope = 1; // serialized Envelope, kept byte for byte
+  bytes sealed = 2; // AES-256-GCM(FileInfo), envelope as additional data
+  uint64 sequence = 3; // sender's sequence number, outside the envelope
+}
+
+message SealedIndexUpdate {
+  string folder = 1;
+  bytes index_id = 2;
+  repeated SealedFile files = 3;
+}
+
+// Asks an untrusted node to forget every entry and block of generations below
+// the given one (after a key rotation).
+message VaultPurge {
+  string folder = 1;
+  uint32 below_generation = 2;
+}
+
+// ---------------------------------------------------------------- blocks
+
+message BlockRequest {
+  uint64 id = 1;
+  string folder = 2;
+  string name = 3; // empty for encrypted blocks
+  int64 offset = 4;
+  uint32 size = 5;
+  bytes hash = 6; // plaintext hash, or ciphertext ID when encrypted
+  bool encrypted = 7;
+}
+
+enum BlockError {
+  BLOCK_OK = 0;
+  BLOCK_NOT_FOUND = 1;
+  BLOCK_NOT_SHARED = 2;
+  BLOCK_INTERNAL = 3;
+  // The peer serves too many requests already: retry later or elsewhere.
+  BLOCK_BUSY = 4;
+}
+
+message BlockResponse {
+  uint64 id = 1;
+  bytes data = 2;
+  BlockError error = 3;
+}

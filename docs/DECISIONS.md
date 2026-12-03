@@ -75,3 +75,23 @@ Une entrée par décision non couverte par `SPEC.md` : contexte, choix, alternat
 - Choix : le plugin lance `hlekkrctl --json …` et `hlekkrctl events --json` (une ligne JSON par
   événement). Le QML ne contient aucune logique métier.
 - Écarté : client HTTP sur socket Unix en QML, non disponible sans module natif.
+
+## D8 — Versions égales, contenus différents : traités comme concurrents (phase 1)
+
+- Contexte : la résolution d'un conflit enregistre la fusion des vecteurs de versions, sans
+  nouvel événement. Le banc de simulation (graine 100886, 4 appareils) a montré que deux
+  appareils qui résolvent des conflits à partir de vues partielles différentes peuvent obtenir
+  le **même vecteur** pour deux états différents (supprimé sur l'un, présent sur l'autre). Comparés
+  au seul vecteur, ils se croyaient à jour et divergeaient pour toujours, sans erreur visible.
+- Choix : deux entrées de même vecteur sont considérées comme identiques seulement si tout ce
+  qu'elles disent du fichier est identique (encodage canonique sans numéro de séquence). Sinon
+  elles sont concurrentes et départagées par la règle habituelle (modification avant
+  suppression, date la plus récente, auteur, puis encodage), et le perdant garde sa copie de
+  conflit. Exception : une modification locale d'un dossier en réception seule, marquée invalide,
+  reste regroupée par vecteur seul.
+- Écarté : incrémenter le compteur de l'appareil qui résout un conflit. Chaque appareil
+  résolvant le même conflit produirait un vecteur différent, de nouveau concurrent : les
+  résolutions se relanceraient sans fin.
+- Vérification : test `TestEqualVersionsDifferentContentConverge` (échoue sans la correction),
+  graine ajoutée aux non-régressions de `sim/`, 1 000 scénarios standard et 3 000 scénarios
+  longs (4 appareils, 400 étapes) sans échec.

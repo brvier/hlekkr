@@ -2,6 +2,7 @@ package node
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"hlekkr/core/brand"
 	"hlekkr/core/engine"
 	"hlekkr/core/identity"
+	"hlekkr/core/model"
 )
 
 // Global states (SPEC.md §11).
@@ -48,6 +50,8 @@ type Status struct {
 	Problems  []Problem `json:"problems"`
 	Listen    []string  `json:"listen"`
 	Started   time.Time `json:"started"`
+	// Offered lists folders proposed by peers and not configured here.
+	Offered []model.OfferedFolder `json:"offered"`
 }
 
 // FolderStatus is a folder's state with its configuration.
@@ -55,6 +59,8 @@ type FolderStatus struct {
 	engine.Status
 	Devices []string `json:"devices"`
 	Paused  bool     `json:"paused"`
+	// KeyGeneration is the current folder key generation (0: none yet).
+	KeyGeneration uint32 `json:"keyGeneration"`
 	// LastProgress is the last time a pull applied something (or found
 	// nothing to do); LastPull* describe the latest pull.
 	LastProgress     time.Time `json:"lastProgress,omitzero"`
@@ -79,6 +85,8 @@ type DeviceStatus struct {
 	Since     time.Time `json:"since,omitzero"`
 	LastSeen  time.Time `json:"lastSeen,omitzero"`
 	Problem   string    `json:"problem,omitempty"`
+	// IntroducedBy is the device that announced this one, if any.
+	IntroducedBy string `json:"introducedBy,omitempty"`
 }
 
 // Devices lists the known devices.
@@ -90,9 +98,14 @@ func (n *Node) Devices() []DeviceStatus {
 		incompat[id] = m
 	}
 	n.mu.Unlock()
+	introduced := map[string]string{}
+	for _, p := range n.Config().Peers {
+		introduced[p.ID] = p.IntroducedBy
+	}
 	for _, ps := range n.model.PeerStatuses() {
 		out = append(out, DeviceStatus{
-			ID: ps.Device.ID.String(), Name: ps.Device.Name, Trust: ps.Device.Trust.String(), Hub: ps.Device.Hub,
+			IntroducedBy: introduced[ps.Device.ID.String()],
+			ID:           ps.Device.ID.String(), Name: ps.Device.Name, Trust: ps.Device.Trust.String(), Hub: ps.Device.Hub,
 			Addresses: ps.Device.Addresses, Connected: ps.Connected, Address: ps.Address,
 			Since: ps.Since, LastSeen: ps.LastSeen, Problem: incompat[ps.Device.ID],
 		})
@@ -120,7 +133,7 @@ func (n *Node) Folder(id string) (FolderStatus, error) {
 	if err != nil {
 		return FolderStatus{}, err
 	}
-	fs := FolderStatus{Status: st, Devices: r.cfg.Devices, Paused: r.cfg.Paused}
+	fs := FolderStatus{Status: st, Devices: r.cfg.Devices, Paused: r.cfg.Paused, KeyGeneration: n.FolderKeyGeneration(id)}
 	var ps engine.PullStats
 	fs.LastProgress, fs.LastPull, ps = r.progress()
 	fs.LastPullApplied, fs.LastPullDeferred, fs.LastPullFailed = ps.Applied, ps.Deferred, ps.Failed
@@ -153,6 +166,10 @@ func (n *Node) Status() Status {
 		DeviceID: n.id.ID.String(), Name: cfg.Device.Name, Version: brand.Version,
 		Folders: len(cfg.Folders), Devices: len(cfg.Peers), Listen: n.ListenAddrs(), Started: n.started,
 		Problems: []Problem{},
+		Offered:  n.model.Offered(),
+	}
+	if st.Offered == nil {
+		st.Offered = []model.OfferedFolder{}
 	}
 	now := n.now()
 	devices := n.Devices()
@@ -235,6 +252,16 @@ func (n *Node) Status() Status {
 				Message: fmt.Sprintf("%s not seen since %s", d.Name, formatSince(d.LastSeen)), Since: d.LastSeen})
 		}
 	}
+
+	n.mu.Lock()
+	for f, r := range n.keyRotation {
+		add(Problem{Level: StateWarning, Kind: "key-rotation-needed", Folder: f, Device: r.Device, Since: r.Since,
+			Message: fmt.Sprintf("%s was revoked and knew the key of this folder: renew it", r.Name), Action: "rotate-key"})
+	}
+	notices := slices.Collect(maps.Values(n.notices))
+	n.mu.Unlock()
+	slices.SortFunc(notices, func(a, b Problem) int { return a.Since.Compare(b.Since) })
+	st.Problems = append(st.Problems, notices...)
 
 	st.State = StateOK
 	if syncing {

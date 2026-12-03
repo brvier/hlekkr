@@ -31,7 +31,8 @@ func newTestNode(t *testing.T, name string) *tnode {
 	t.Helper()
 	dir := t.TempDir()
 	paths := config.Paths{ConfigFile: filepath.Join(dir, "config.toml"), StateDir: filepath.Join(dir, "state")}
-	cfg := &config.Config{Device: config.Device{Name: name, Listen: []string{"127.0.0.1:0"}}}
+	off := false
+	cfg := &config.Config{Device: config.Device{Name: name, Listen: []string{"127.0.0.1:0"}, LocalDiscovery: &off}}
 	if err := cfg.Save(paths.ConfigFile); err != nil {
 		t.Fatal(err)
 	}

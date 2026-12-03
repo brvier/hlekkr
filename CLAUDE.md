@@ -6,7 +6,12 @@ Construction cryptographique : `docs/CRYPTO.md`, à modifier **avant** le code q
 
 ## Commandes
 
-- `make check` : `go vet` + `go test ./...` (doit passer avant chaque commit).
+- `make check` : `go vet` + `go test ./...` + tests du modèle du panneau (`node --test
+  shell/tests/`) ; doit passer avant chaque commit.
+- `make e2e` : recette avec de vrais démons (`test/e2e`), `make e2e-big` avec un fichier de 2 Gio.
+- `make dist` puis `makepkg` dans `packaging/arch/` : paquet Arch.
+- Panneau : `omarchy plugin validate shell/` ; `/usr/lib/qt6/bin/qmllint` (celui de `/usr/bin`
+  est la version Qt 5, muette).
 - `make sim SEEDS=1000` : banc de simulation multi-nœuds.
 - `make fuzz FUZZTIME=30s` : fuzzing court de chaque cible.
 - `make build`, `make build-arm64` : binaires Linux (amd64, arm64 sans cgo).

@@ -95,3 +95,79 @@ Une entrée par décision non couverte par `SPEC.md` : contexte, choix, alternat
 - Vérification : test `TestEqualVersionsDifferentContentConverge` (échoue sans la correction),
   graine ajoutée aux non-régressions de `sim/`, 1 000 scénarios standard et 3 000 scénarios
   longs (4 appareils, 400 étapes) sans échec.
+
+## D9 — Aucun dossier pour un appareil non fiable avant la phase 4 (phase 2)
+
+- Contexte : un appareil non fiable ne doit voir que du chiffré (`SPEC.md` §14) ; le chiffrement
+  des index et des blocs n'arrive qu'en phase 4.
+- Choix : la validation de la configuration refuse tout dossier partagé avec un appareil non
+  fiable (`config.ErrUntrustedShare`), de même qu'un jeton d'appairage non fiable qui partage des
+  dossiers. Le modèle ne lui envoie aucun dossier, même si la configuration était modifiée à la
+  main. L'appareil peut déjà être appairé, annoncé et révoqué.
+- Écarté : partager en clair en attendant (contraire à la spécification).
+
+## D10 — Déclarations du groupe : règles d'acceptation (phase 2)
+
+- Détail : `docs/CRYPTO.md` §4. Résumé : une annonce ou une révocation n'est acceptée que si son
+  émetteur est connu, de confiance, et que les deux signatures sont valides. Une annonce ne change
+  jamais la confiance d'un appareil déjà connu. Une révocation est définitive face aux annonces
+  plus anciennes ; seule une annonce postérieure réintroduit l'appareil.
+- Une déclaration d'un appareil non fiable est ignorée et signalée une seule fois : son empreinte
+  est mémorisée (256 dernières), sinon chaque reconnexion, qui renvoie toutes les déclarations
+  connues, ferait réapparaître l'avertissement effacé.
+- `device remove` révoque (déclaration signée transmise au groupe) au lieu d'un simple retrait
+  local : un retrait silencieux serait annulé par la prochaine annonce reçue d'un autre membre.
+- Le code des déclarations vit dans `core/pairing`, sans dépendance au nœud, pour être testé et
+  fuzzé seul.
+
+## D11 — Deux clés pour une même génération : la plus petite gagne (phase 2)
+
+- Contexte : deux appareils qui créent le même dossier avant de s'être parlé créent chacun une
+  génération 1.
+- Choix : à la réception, la clé la plus petite (ordre des octets) remplace l'autre, partout ; un
+  événement `folder-key-conflict` le signale. Sans données chiffrées (avant la phase 4), cela ne
+  coûte rien.
+- À reprendre en phase 4 : une clé déjà utilisée pour sceller des données sur un nœud non fiable
+  ne doit plus être remplacée ; le scellement attendra qu'une seule clé existe dans le groupe.
+
+## D12 — Découverte locale et écoute par défaut (phase 2)
+
+- Choix : mDNS (`_hlekkr._tcp`) écrit avec `golang.org/x/net/dns/dnsmessage`, sockets multicast
+  partagés avec avahi. L'instance porte l'identifiant de l'appareil ; l'adresse retenue est la
+  source du paquet et le port du SRV : rien dans le paquet ne peut désigner une autre machine.
+  L'annonce ne fait que suggérer où joindre un appareil **déjà connu** ; la poignée de main
+  vérifie toujours son identité.
+- Un appareil n'annonce que s'il écoute sur toutes les interfaces (sinon l'adresse annoncée
+  serait injoignable), mais cherche toujours les autres. Sans `listen` dans la configuration, le
+  démon écoute sur `:22100` ; `listen = []` coupe l'écoute.
+- Une requête est envoyée dès qu'un nouvel appareil est connu (appairage, annonce), sans attendre
+  la requête périodique (1 min).
+- Écarté : `hashicorp/mdns`, `grandcat/zeroconf` (dépendances plus larges pour quelques
+  dizaines de lignes) ; avahi par D-Bus (absent d'Android et du Pi minimal).
+
+## D13 — Chemins de l'API pour les conflits (phase 2)
+
+- `SPEC.md` §11 cite `POST /conflicts/{id}/resolve`. Un conflit n'a pas d'identifiant propre : il
+  est désigné par son dossier et le nom de sa copie, qui contient des `/`. La route est donc
+  `POST /conflicts/resolve` avec `{"folder", "name", "keep"}` dans le corps.
+
+## D14 — Panneau Omarchy : traductions, commande `overview`, notifications (phase 2)
+
+- Le plugin (`shell/`, identifiant `fr.rvier.hlekkr`) porte ses propres traductions
+  (`shell/i18n/en.json`, `fr.json`) par `Commons.Translations`, comme le prévoit le shell : il
+  suit la langue choisie dans Omarchy.
+- `hlekkrctl --json overview` renvoie état, dossiers et appareils en un appel : un seul processus
+  par rafraîchissement. `hlekkrctl --json events --follow` déclenche les rafraîchissements.
+- Le nom du projet apparaît, hors de `core/brand`, dans ce qui ne peut pas importer du Go : le
+  manifeste et la constante `CLI` du plugin, les fichiers de `packaging/`.
+- Notifications de bureau : `notify-send` (option `-notify-command`), pour chaque problème
+  présent deux contrôles de suite (1 contrôle toutes les 5 s), afin de taire les états
+  transitoires ; et pour les appairages et révocations.
+- Journaux : quand `JOURNAL_STREAM` est défini (service systemd), le démon écrit dans journald
+  par son protocole natif, un champ par attribut (`FOLDER=`, `DEVICE=`…), sans dépendance.
+
+## D15 — Licence non choisie (phase 2)
+
+- Le dépôt n'a pas de fichier de licence et ce choix revient à l'auteur. `packaging/arch/PKGBUILD`
+  déclare `unknown` et le manifeste du plugin n'en indique pas. À trancher avant toute
+  publication (le plan prévoit un dépôt dédié pour le plugin).

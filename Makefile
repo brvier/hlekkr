@@ -8,10 +8,11 @@ ANDROID_NDK_HOME ?= $(ANDROID_HOME)/ndk/28.2.13676358
 JAVA_HOME_GRADLE ?= /opt/android-studio/jbr
 VERSION   ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS   := -s -w -X hlekkr/core/brand.Version=$(VERSION)
+PKGVER    ?= $(shell sed -n 's/^pkgver=//p' packaging/arch/PKGBUILD)
 
-.PHONY: check vet test race build build-arm64 proto sim e2e e2e-big fuzz android-aar android-apk clean
+.PHONY: check vet test race build build-arm64 proto sim e2e e2e-big fuzz shell-test dist android-aar android-apk clean
 
-check: vet test
+check: vet test shell-test
 
 vet:
 	$(GO) vet ./...
@@ -30,6 +31,17 @@ build-arm64:
 
 proto:
 	PATH="$$(dirname $$($(GO) tool -n protoc-gen-go)):$$PATH" protoc --go_out=. --go_opt=paths=source_relative core/protocol/pb/*.proto
+
+# Desktop panel model (node's built-in test runner).
+shell-test:
+	@if command -v node >/dev/null; then node --test shell/tests/; else echo "node absent: panel tests skipped"; fi
+
+# Source archive for packaging/arch/PKGBUILD: the tracked and new files of
+# the working tree (not ignored ones).
+dist:
+	mkdir -p dist
+	git ls-files -co --exclude-standard | grep -v '^dist/' | \
+		tar czf dist/hlekkr-$(PKGVER).tar.gz --transform 's,^,hlekkr-$(PKGVER)/,' -T -
 
 sim:
 	$(GO) test ./sim/ -run TestSimulation -count=1 -timeout 60m -args -seeds=$(SEEDS)

@@ -103,3 +103,32 @@ func TestRemoteIndexReset(t *testing.T) {
 		t.Fatalf("dirty = %v, want x, y, z", dirty)
 	}
 }
+
+func TestNeedTotals(t *testing.T) {
+	d, _ := openTest(t)
+	if f, del, b, err := d.NeedTotals(); err != nil || f != 0 || del != 0 || b != 0 {
+		t.Fatalf("empty: %d %d %d %v", f, del, b, err)
+	}
+	err := d.Update(func(tx *Tx) error {
+		for _, n := range []struct {
+			name string
+			need Need
+		}{{"a", Need{Bytes: 10}}, {"b", Need{Bytes: 32}}, {"c", Need{Deletion: true}}, {"d", Need{Deletion: true}}, {"e", Need{Deletion: true}}} {
+			if err := tx.SetNeed(n.name, &n.need); err != nil {
+				return err
+			}
+		}
+		return tx.SetNeed("b", nil)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, del, b, err := d.NeedTotals()
+	if err != nil || f != 1 || del != 3 || b != 10 {
+		t.Fatalf("totals: %d %d %d %v", f, del, b, err)
+	}
+	needs, _ := d.Needs()
+	if len(needs) != f+del {
+		t.Fatalf("Needs lists %d items, totals %d", len(needs), f+del)
+	}
+}

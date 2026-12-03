@@ -367,6 +367,29 @@ func (d *DB) Needs() ([]Need, error) {
 	return out, rows.Err()
 }
 
+// NeedTotals counts the needed items without listing them.
+func (d *DB) NeedTotals() (files, deletions int, bytes int64, err error) {
+	rows, err := d.db.Query(`SELECT deletion, COUNT(*), COALESCE(SUM(bytes), 0) FROM need GROUP BY deletion`)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var del bool
+		var n int
+		var b int64
+		if err := rows.Scan(&del, &n, &b); err != nil {
+			return 0, 0, 0, err
+		}
+		if del {
+			deletions = n
+		} else {
+			files, bytes = n, b
+		}
+	}
+	return files, deletions, bytes, rows.Err()
+}
+
 // DirtyNames returns names whose need status must be recomputed.
 func (d *DB) DirtyNames(limit int) ([]string, error) {
 	rows, err := d.db.Query(`SELECT name FROM dirty LIMIT ?`, limit)

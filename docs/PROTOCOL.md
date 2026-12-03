@@ -60,7 +60,26 @@ Un dossier proposé par un pair mais absent localement produit l'événement `fo
 dossier est ajouté plus tard pendant la même session, la dernière `ClusterConfig` du pair est
 rejouée pour démarrer l'échange d'index.
 
-Les champs `keys`, `key_generation` et `statements` sont réservés aux phases 2 et 4.
+Chaque dossier porte `keys` et `key_generation` : toutes les générations de sa clé, envoyées
+seulement aux appareils de confiance et acceptées seulement d'eux (`docs/CRYPTO.md` §6.1). La
+`ClusterConfig` porte aussi `statements` : les annonces et révocations connues, au plus 1 000
+(`docs/CRYPTO.md` §4).
+
+## Appairage : `PairRequest`, `PairResponse`
+
+Une session ouverte par un appareil inconnu n'est acceptée que pendant qu'un jeton d'appairage
+est valide, et ne peut porter qu'une `PairRequest`, dans les 20 s. Sens `pair` : la requête porte
+le jeton ; la réponse, la confiance accordée au nouvel appareil et les déclarations du groupe.
+Sens `join` : le membre qui adopte envoie le jeton du nouvel appareil, la confiance qu'il lui
+accorde et les déclarations du groupe ; la réponse confirme. Un jeton faux, expiré ou déjà
+utilisé ferme la connexion sans réponse (événement `pairing-refused` chez le créateur du jeton).
+Un appareil déjà connu qui envoie une `PairRequest` reçoit la `ClusterConfig` habituelle, qu'il
+lit comme « déjà appairé ». Détails : `docs/CRYPTO.md` §5.
+
+## Groupe : `DeviceAnnounce`, `DeviceRevoke`
+
+Une déclaration acceptée (nouvelle) est relayée à tous les pairs connectés sauf celui qui l'a
+envoyée. Une déclaration déjà connue n'est pas relayée, ce qui arrête la propagation.
 
 ## Index : `IndexUpdate`
 
@@ -108,6 +127,6 @@ traités dans l'ordre de réception.
 
 ## Messages réservés
 
-`PairRequest`, `PairResponse`, `DeviceAnnounce`, `DeviceRevoke` (phase 2), `SealedIndexUpdate`,
-`VaultPurge` et `BlockRequest.encrypted` (phase 4) existent dans le schéma dès la version 1. Reçus
-hors de leur contexte, ils ferment la session.
+`SealedIndexUpdate`, `VaultPurge` et `BlockRequest.encrypted` (phase 4) existent dans le schéma
+dès la version 1. Reçus hors de leur contexte, ils ferment la session. `PairRequest` hors d'une
+session d'appairage est ignorée.

@@ -8,11 +8,15 @@ ce qui est construit et ce qui n'est pas garanti.
 - Décisions d'architecture : [`docs/DECISIONS.md`](docs/DECISIONS.md)
 - Construction cryptographique : [`docs/CRYPTO.md`](docs/CRYPTO.md)
 - Protocole : [`docs/PROTOCOL.md`](docs/PROTOCOL.md)
+- API locale : [`docs/API.md`](docs/API.md)
+- Recette : [`docs/RECETTE.md`](docs/RECETTE.md)
 
 ## État
 
-En cours de développement, phase par phase (`SPEC.md` §12). Phase 1 : synchronisation entre
-machines Linux, appareils déclarés à la main (l'appairage par QR code arrive en phase 2).
+En cours de développement, phase par phase (`SPEC.md` §12). Phase 2 : appairage par QR code ou
+par chaîne, groupe d'appareils avec annonces et révocations signées, découverte sur le réseau
+local, panneau Omarchy, notifications de bureau. Le nœud pivot (phase 3), le nœud non fiable qui
+ne stocke que du chiffré (phase 4) et Android (phases 5 et 6) viennent ensuite.
 
 ## Construire
 
@@ -23,28 +27,62 @@ make check        # go vet + tests
 
 Go 1.27 ou plus récent ; aucune dépendance système (pas de cgo).
 
-## Démarrer
+## Installer (Arch, Omarchy)
 
 ```sh
-bin/hlekkrd &                 # démon ; configuration dans ~/.config/hlekkr/config.toml
-bin/hlekkrctl id              # identifiant de cet appareil, à donner à l'autre machine
+make dist && cp dist/hlekkr-*.tar.gz packaging/arch/ && (cd packaging/arch && makepkg -si)
+systemctl --user enable --now hlekkrd
+journalctl --user -u hlekkrd -f       # journaux structurés
 ```
 
-Sur chaque machine, déclarer l'autre puis le dossier à partager :
+Sans paquet : `make build`, puis `bin/hlekkrd &`. La configuration est créée dans
+`~/.config/hlekkr/config.toml` ; par défaut le démon écoute sur le port 22100 de toutes les
+interfaces et s'annonce sur le réseau local (mDNS). `listen = []` coupe l'écoute.
+
+## Appairer deux appareils
+
+Sur un appareil déjà installé, afficher un code (valable 5 minutes, usage unique) en indiquant
+les dossiers à partager avec le nouveau venu :
 
 ```sh
-hlekkrctl device add <ID-DE-L-AUTRE> --name bureau --addr 192.168.1.10:22100
-hlekkrctl folder add docs ~/Documents --device <ID-DE-L-AUTRE>
-hlekkrctl status
+hlekkrctl folder add docs ~/Documents
+hlekkrctl pair --folder docs          # QR code dans le terminal, et la chaîne hlekkr://pair?…
 ```
 
-Pour écouter sur le réseau, la configuration doit contenir une adresse d'écoute :
+Sur le nouvel appareil, scanner le code (Android) ou coller la chaîne :
 
-```toml
-[device]
-name = "portable"
-listen = ["0.0.0.0:22100"]
+```sh
+hlekkrctl pair 'hlekkr://pair?…'
+hlekkrctl status                      # le dossier docs est proposé
+hlekkrctl folder add docs ~/Documents
 ```
+
+Un appareil sans écran ni caméra (le Raspberry Pi) affiche sa propre chaîne, qu'un membre
+adopte :
+
+```sh
+pi$ hlekkrctl join
+portable$ hlekkrctl adopt 'hlekkr://join?…' [--trust untrusted]
+```
+
+Les autres appareils du groupe apprennent le nouveau venu par une annonce signée ; inutile de
+répéter l'appairage. `hlekkrctl device remove <nom>` révoque un appareil chez tous les membres.
+Un appareil non fiable ne peut ni ajouter ni révoquer personne, et ne recevra des dossiers qu'en
+phase 4 (chiffrés).
+
+Déclarer un appareil à la main reste possible (`hlekkrctl device add ID --addr hôte:port`).
+
+## Panneau Omarchy
+
+Le dossier `shell/` est un plugin de barre (icône d'état, nombre de problèmes, panneau avec les
+actions, appairage par QR code) :
+
+```sh
+ln -s "$PWD/shell" ~/.config/omarchy/plugins/fr.rvier.hlekkr    # ou /usr/share/hlekkr/shell
+omarchy plugin enable fr.rvier.hlekkr
+```
+
+![Panneau](docs/img/panneau.png)
 
 ## Ce qui est garanti
 
@@ -55,8 +93,12 @@ listen = ["0.0.0.0:22100"]
 - Un dossier dont le disque n'est pas monté ne propage aucune suppression.
 - Plus de 500 suppressions d'un coup (ou plus de la moitié du dossier) attendent
   `hlekkrctl confirm-deletions <dossier>`.
-- Toute anomalie est visible dans `hlekkrctl status` : fichier en erreur, conflit, appareil absent,
-  fichiers en attente d'un appareil absent, version incompatible.
+- Toute anomalie est visible dans `hlekkrctl status` et le panneau, avec la commande qui la
+  résout, et fait l'objet d'une notification de bureau : fichier en erreur, conflit, appareil
+  absent, fichiers en attente d'un appareil absent, version incompatible, déclaration d'un
+  appareil non fiable, clé de dossier à renouveler (`docs/API.md`).
+- Un conflit se résout par `hlekkrctl resolve <dossier> <copie> --keep original|conflict|both` ;
+  ce qui est écarté va dans la corbeille.
 
 ## Fichiers
 
@@ -64,5 +106,7 @@ listen = ["0.0.0.0:22100"]
 |---|---|
 | `~/.config/hlekkr/config.toml` | configuration (réécrite par le démon lors des changements par l'API) |
 | `~/.local/state/hlekkr/identity.key` | clés de l'appareil (droits `0600`) |
+| `~/.local/state/hlekkr/folder-keys` | clés des dossiers (droits `0600`) |
+| `~/.local/state/hlekkr/group.json` | clés publiques, annonces et révocations du groupe |
 | `~/.local/state/hlekkr/index/<dossier>.db` | index SQLite de chaque dossier |
 | `$XDG_RUNTIME_DIR/hlekkr.sock` | API locale (droits `0600`) |

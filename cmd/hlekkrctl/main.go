@@ -20,25 +20,48 @@ import (
 	"hlekkr/core/api"
 	"hlekkr/core/brand"
 	"hlekkr/core/config"
+	"hlekkr/core/identity"
 	"hlekkr/core/node"
+	"hlekkr/core/pairing"
+	"hlekkr/internal/fr"
 )
 
 const usage = `Usage : %[1]s [--socket CHEMIN] [--json] COMMANDE
 
 Commandes :
   status                          état global et problèmes
+  overview                        état, dossiers et appareils en un seul JSON (panneau)
   id                              identifiant de cet appareil
   folders                         liste des dossiers
   folder ID                       détail d'un dossier
   folder add ID CHEMIN [--type T] [--label L] [--device ID]... [--ignore MOTIF]...
   folder remove ID                arrête la synchronisation (les fichiers restent)
+  folder pause|resume ID          suspend ou reprend un dossier
+  folder share|unshare ID APPAREIL
   rescan ID                       rescanne un dossier maintenant
   confirm-deletions ID            confirme une suppression massive en attente
+  resolve ID NOM --keep original|conflict|both
+                                  résout un conflit (NOM : la copie en conflit)
+  rotate-key ID                   renouvelle la clé d'un dossier
   devices                         liste des appareils
   device add ID [--name N] [--addr HÔTE:PORT]... [--trust trusted|untrusted]
-  device remove ID
+  device remove APPAREIL          révoque un appareil (transmis à tout le groupe)
+
+Appairage :
+  pair [--trust trusted|untrusted] [--folder ID]...
+                                  affiche un QR code à scanner par le nouvel appareil
+  pair CHAÎNE                     rejoint le groupe de l'appareil qui a affiché CHAÎNE
+  join                            appareil sans écran : affiche une chaîne à adopter
+  adopt CHAÎNE [--trust trusted|untrusted] [--folder ID]...
+                                  adopte l'appareil qui a affiché CHAÎNE (join)
+  pair cancel                     annule les jetons en cours
+
+  dismiss TYPE [--folder ID] [--device ID]
+                                  efface un avertissement déjà lu
   events [--follow] [--since N]   événements (une ligne JSON par événement avec --json)
   version
+
+APPAREIL : identifiant complet, début d'identifiant ou nom.
 `
 
 type multi []string
@@ -79,6 +102,8 @@ func run(args []string, out io.Writer) error {
 	switch cmd {
 	case "status":
 		return c.status(ctx)
+	case "overview":
+		return c.overview(ctx)
 	case "id":
 		var st node.Status
 		if err := c.c.Do(ctx, "GET", "/status", nil, &st); err != nil {
@@ -103,6 +128,24 @@ func run(args []string, out io.Writer) error {
 				return errors.New("folder remove ID")
 			}
 			return c.simple(ctx, "DELETE", "/folders/"+rest[1], "Dossier retiré ; ses fichiers sont conservés.")
+		case "pause", "resume":
+			if len(rest) != 2 {
+				return errors.New("folder pause|resume ID")
+			}
+			msg := map[string]string{"pause": "Dossier suspendu.", "resume": "Dossier repris."}[rest[0]]
+			return c.simple(ctx, "POST", "/folders/"+rest[1]+"/"+rest[0], msg)
+		case "share", "unshare":
+			if len(rest) != 3 {
+				return errors.New("folder share|unshare ID APPAREIL")
+			}
+			dev, err := c.resolveDevice(ctx, rest[2])
+			if err != nil {
+				return err
+			}
+			if rest[0] == "share" {
+				return c.call(ctx, "POST", "/folders/"+rest[1]+"/devices", api.ShareRequest{Device: dev}, "Dossier partagé.")
+			}
+			return c.simple(ctx, "DELETE", "/folders/"+rest[1]+"/devices/"+dev, "Partage retiré.")
 		}
 		return c.folder(ctx, rest[0])
 	case "rescan":
@@ -115,6 +158,32 @@ func run(args []string, out io.Writer) error {
 			return errors.New("confirm-deletions ID")
 		}
 		return c.simple(ctx, "POST", "/folders/"+rest[0]+"/confirm-deletions", "Suppressions confirmées.")
+	case "resolve":
+		return c.resolve(ctx, rest)
+	case "rotate-key":
+		if len(rest) != 1 {
+			return errors.New("rotate-key ID")
+		}
+		var res map[string]uint32
+		if err := c.c.Do(ctx, "POST", "/folders/"+rest[0]+"/rotate-key", nil, &res); err != nil {
+			return err
+		}
+		if c.json {
+			return c.print(res)
+		}
+		fmt.Fprintf(c.out, "Nouvelle clé du dossier %s : génération %d.\n", rest[0], res["generation"])
+		return nil
+	case "pair":
+		if len(rest) == 1 && rest[0] == "cancel" {
+			return c.simple(ctx, "DELETE", "/pairing", "Jetons d'appairage annulés.")
+		}
+		return c.pair(ctx, rest, false)
+	case "adopt":
+		return c.pair(ctx, rest, true)
+	case "join":
+		return c.showPairing(ctx, api.PairingRequest{Kind: "join"})
+	case "dismiss":
+		return c.dismiss(ctx, rest)
 	case "devices":
 		return c.devices(ctx)
 	case "device":
@@ -126,9 +195,13 @@ func run(args []string, out io.Writer) error {
 			return c.deviceAdd(ctx, rest[1:])
 		case "remove":
 			if len(rest) != 2 {
-				return errors.New("device remove ID")
+				return errors.New("device remove APPAREIL")
 			}
-			return c.simple(ctx, "DELETE", "/devices/"+rest[1], "Appareil retiré.")
+			dev, err := c.resolveDevice(ctx, rest[1])
+			if err != nil {
+				return err
+			}
+			return c.simple(ctx, "DELETE", "/devices/"+dev, "Appareil révoqué ; la révocation est transmise aux autres appareils.")
 		}
 		return fmt.Errorf("device %s : commande inconnue", rest[0])
 	case "events":
@@ -148,8 +221,12 @@ func (c *cli) print(v any) error {
 }
 
 func (c *cli) simple(ctx context.Context, method, path, msg string) error {
+	return c.call(ctx, method, path, nil, msg)
+}
+
+func (c *cli) call(ctx context.Context, method, path string, body any, msg string) error {
 	var res map[string]any
-	if err := c.c.Do(ctx, method, path, nil, &res); err != nil {
+	if err := c.c.Do(ctx, method, path, body, &res); err != nil {
 		return err
 	}
 	if c.json {
@@ -159,36 +236,11 @@ func (c *cli) simple(ctx context.Context, method, path, msg string) error {
 	return nil
 }
 
-// French labels for the API's machine-readable values.
 var (
-	stateLabel = map[string]string{
-		node.StateOK: "à jour", node.StateSyncing: "synchronisation en cours",
-		node.StateWarning: "attention", node.StateError: "erreur",
-		"idle": "à jour", "scanning": "analyse",
-	}
-	problemLabel = map[string]string{
-		"root-missing":          "racine absente (disque non monté ?)",
-		"folder-error":          "dossier en erreur",
-		"mass-deletion":         "suppression massive en attente de confirmation",
-		"file-error":            "fichier en erreur",
-		"conflict":              "conflit",
-		"waiting-peer":          "en attente d'un appareil absent",
-		"stale-device":          "appareil non vu depuis longtemps",
-		"protocol-incompatible": "version de protocole incompatible",
-		"stalled":               "synchronisation bloquée",
-	}
-	actionLabel = map[string]string{
-		"confirm-deletions": brand.CLIName + " confirm-deletions %s",
-		"rescan":            brand.CLIName + " rescan %s",
-	}
+	stateLabel   = fr.State
+	problemLabel = fr.Problem
+	label        = fr.Label
 )
-
-func label(m map[string]string, k string) string {
-	if v, ok := m[k]; ok {
-		return v
-	}
-	return k
-}
 
 func (c *cli) status(ctx context.Context) error {
 	var st node.Status
@@ -201,6 +253,10 @@ func (c *cli) status(ctx context.Context) error {
 	fmt.Fprintf(c.out, "État : %s\n", label(stateLabel, st.State))
 	fmt.Fprintf(c.out, "Appareil : %s (%s)\n", st.Name, st.DeviceID)
 	fmt.Fprintf(c.out, "Dossiers : %d, appareils connectés : %d/%d\n", st.Folders, st.Connected, st.Devices)
+	for _, o := range st.Offered {
+		fmt.Fprintf(c.out, "Dossier proposé par %s : %s (%s) — %s folder add %s CHEMIN\n",
+			shortID(o.Device), o.ID, o.Label, brand.CLIName, o.ID)
+	}
 	if len(st.Problems) == 0 {
 		return nil
 	}
@@ -214,8 +270,8 @@ func (c *cli) status(ctx context.Context) error {
 			where = shortID(p.Device)
 		}
 		fmt.Fprintf(c.out, "  [%s] %s : %s — %s\n", label(stateLabel, p.Level), label(problemLabel, p.Kind), where, p.Message)
-		if a, ok := actionLabel[p.Action]; ok {
-			fmt.Fprintf(c.out, "      action : "+a+"\n", p.Folder)
+		if a, ok := fr.Action[p.Action]; ok {
+			fmt.Fprintf(c.out, "      action : "+a+"\n", p.Folder, p.Name, shortID(p.Device), p.Kind)
 		}
 	}
 	return nil
@@ -269,8 +325,22 @@ func (c *cli) folder(ctx context.Context, id string) error {
 	if c.json {
 		return c.print(f)
 	}
-	fmt.Fprintf(c.out, "Dossier %s (%s), type %s\n", f.ID, f.Label, f.Type)
+	fmt.Fprintf(c.out, "Dossier %s (%s), type %s", f.ID, f.Label, f.Type)
+	if f.Paused {
+		fmt.Fprint(c.out, ", suspendu")
+	}
+	fmt.Fprintln(c.out)
 	fmt.Fprintf(c.out, "Chemin : %s\n", f.Path)
+	devs := make([]string, len(f.Devices))
+	for i, d := range f.Devices {
+		devs[i] = shortID(d)
+	}
+	fmt.Fprintf(c.out, "Partagé avec : %s\n", strings.Join(devs, ", "))
+	if f.KeyGeneration > 0 {
+		fmt.Fprintf(c.out, "Clé de dossier : génération %d\n", f.KeyGeneration)
+	} else {
+		fmt.Fprintln(c.out, "Clé de dossier : en attente d'un appareil de confiance")
+	}
 	fmt.Fprintf(c.out, "État : %s", label(stateLabel, string(f.State)))
 	if f.Error != "" {
 		fmt.Fprintf(c.out, " — %s", f.Error)
@@ -342,7 +412,7 @@ func (c *cli) devices(ctx context.Context) error {
 		return c.print(ds)
 	}
 	tw := tabwriter.NewWriter(c.out, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tNOM\tCONFIANCE\tÉTAT\tDERNIER CONTACT")
+	fmt.Fprintln(tw, "ID\tNOM\tCONFIANCE\tÉTAT\tDERNIER CONTACT\tINTRODUIT PAR")
 	for _, d := range ds {
 		state := "déconnecté"
 		if d.Connected {
@@ -355,7 +425,12 @@ func (c *cli) devices(ctx context.Context) error {
 		if !d.LastSeen.IsZero() {
 			seen = d.LastSeen.Local().Format(time.DateTime)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", shortID(d.ID), d.Name, d.Trust, state, seen)
+		by := "-"
+		if d.IntroducedBy != "" {
+			by = shortID(d.IntroducedBy)
+		}
+		trust := map[string]string{"trusted": "de confiance", "untrusted": "non fiable"}[d.Trust]
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", shortID(d.ID), d.Name, trust, state, seen, by)
 	}
 	return tw.Flush()
 }
@@ -435,4 +510,170 @@ func absPath(p string) string {
 		return p
 	}
 	return wd + "/" + p
+}
+
+// resolveDevice accepts a full ID, the beginning of an ID or a device name.
+func (c *cli) resolveDevice(ctx context.Context, s string) (string, error) {
+	if _, err := identity.ParseDeviceID(s); err == nil {
+		return s, nil
+	}
+	var ds []node.DeviceStatus
+	if err := c.c.Do(ctx, "GET", "/devices", nil, &ds); err != nil {
+		return "", err
+	}
+	var match []string
+	up := strings.ToUpper(strings.ReplaceAll(s, "-", ""))
+	for _, d := range ds {
+		if strings.EqualFold(d.Name, s) || (len(up) >= 4 && strings.HasPrefix(strings.ReplaceAll(d.ID, "-", ""), up)) {
+			match = append(match, d.ID)
+		}
+	}
+	switch len(match) {
+	case 0:
+		return "", fmt.Errorf("aucun appareil ne correspond à %q", s)
+	case 1:
+		return match[0], nil
+	}
+	return "", fmt.Errorf("%q désigne plusieurs appareils", s)
+}
+
+func (c *cli) resolve(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("resolve", flag.ContinueOnError)
+	keep := fs.String("keep", "", "original, conflict ou both")
+	pos, err := parseInterleaved(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 2 || *keep == "" {
+		return errors.New("resolve ID NOM --keep original|conflict|both")
+	}
+	var res map[string]string
+	if err := c.c.Do(ctx, "POST", "/conflicts/resolve", api.ResolveRequest{Folder: pos[0], Name: pos[1], Keep: *keep}, &res); err != nil {
+		return err
+	}
+	if c.json {
+		return c.print(res)
+	}
+	fmt.Fprintf(c.out, "Conflit résolu : %s conservé ; ce qui est écarté est dans la corbeille.\n", res["kept"])
+	return nil
+}
+
+func (c *cli) dismiss(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("dismiss", flag.ContinueOnError)
+	folder := fs.String("folder", "", "dossier")
+	device := fs.String("device", "", "appareil")
+	pos, err := parseInterleaved(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		return errors.New("dismiss TYPE")
+	}
+	dev := *device
+	if dev != "" {
+		if dev, err = c.resolveDevice(ctx, dev); err != nil {
+			return err
+		}
+	}
+	var res map[string]int
+	if err := c.c.Do(ctx, "POST", "/problems/dismiss", api.DismissRequest{Kind: pos[0], Folder: *folder, Device: dev}, &res); err != nil {
+		return err
+	}
+	if c.json {
+		return c.print(res)
+	}
+	fmt.Fprintf(c.out, "%d avertissement(s) effacé(s).\n", res["removed"])
+	return nil
+}
+
+// pair creates a token (no argument) or redeems a payload.
+func (c *cli) pair(ctx context.Context, args []string, adopt bool) error {
+	name := "pair"
+	if adopt {
+		name = "adopt"
+	}
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	trust := fs.String("trust", "trusted", "confiance accordée au nouvel appareil : trusted ou untrusted")
+	var folders multi
+	fs.Var(&folders, "folder", "dossier à partager avec le nouvel appareil (répétable)")
+	pos, err := parseInterleaved(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) == 0 {
+		if adopt {
+			return errors.New("adopt CHAÎNE")
+		}
+		return c.showPairing(ctx, api.PairingRequest{Kind: "pair", Trust: *trust, Folders: folders})
+	}
+	if len(pos) != 1 {
+		return fmt.Errorf("%s CHAÎNE", name)
+	}
+	path := "/pairing/use"
+	if adopt {
+		path = "/pairing/adopt"
+	}
+	var res node.PairResult
+	if err := c.c.Do(ctx, "POST", path, api.PairingUseRequest{Payload: pos[0], Trust: *trust, Folders: folders}, &res); err != nil {
+		return err
+	}
+	if c.json {
+		return c.print(res)
+	}
+	trustFR := map[string]string{"trusted": "de confiance", "untrusted": "non fiable"}
+	switch {
+	case res.Already:
+		fmt.Fprintf(c.out, "%s (%s) est déjà appairé.\n", res.Name, shortID(res.Device))
+	case res.SelfTrust != "":
+		fmt.Fprintf(c.out, "Appairé avec %s (%s). Cet appareil est %s pour le groupe.\n", res.Name, shortID(res.Device), trustFR[res.SelfTrust])
+	default:
+		fmt.Fprintf(c.out, "%s (%s) adopté, %s.\n", res.Name, shortID(res.Device), trustFR[res.Trust])
+	}
+	return nil
+}
+
+func (c *cli) showPairing(ctx context.Context, req api.PairingRequest) error {
+	var offer node.PairingOffer
+	if err := c.c.Do(ctx, "POST", "/pairing", req, &offer); err != nil {
+		return err
+	}
+	if c.json {
+		return c.print(offer)
+	}
+	fmt.Fprint(c.out, offer.QR.Terminal())
+	fmt.Fprintf(c.out, "\n%s\n\n", offer.Payload)
+	until := offer.Expires.Local().Format(time.TimeOnly)
+	if offer.Kind == pairing.KindJoin {
+		fmt.Fprintf(c.out, "Sur un appareil déjà dans le groupe : %s adopt '<chaîne ci-dessus>' (valable jusqu'à %s).\n", brand.CLIName, until)
+	} else {
+		fmt.Fprintf(c.out, "Sur le nouvel appareil : scanner le code, ou %s pair '<chaîne ci-dessus>' (valable jusqu'à %s, usage unique).\n", brand.CLIName, until)
+	}
+	return nil
+}
+
+// Overview is what the desktop panel reads in one call.
+type Overview struct {
+	Status  node.Status         `json:"status"`
+	Folders []node.FolderStatus `json:"folders"`
+	Devices []node.DeviceStatus `json:"devices"`
+}
+
+func (c *cli) overview(ctx context.Context) error {
+	var o Overview
+	if err := c.c.Do(ctx, "GET", "/status", nil, &o.Status); err != nil {
+		return err
+	}
+	if err := c.c.Do(ctx, "GET", "/folders", nil, &o.Folders); err != nil {
+		return err
+	}
+	if err := c.c.Do(ctx, "GET", "/devices", nil, &o.Devices); err != nil {
+		return err
+	}
+	if o.Folders == nil {
+		o.Folders = []node.FolderStatus{}
+	}
+	if o.Devices == nil {
+		o.Devices = []node.DeviceStatus{}
+	}
+	return c.print(o)
 }

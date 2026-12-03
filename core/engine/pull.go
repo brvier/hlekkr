@@ -594,21 +594,23 @@ func (p *puller) remove(name string, ds diskState) error {
 }
 
 // trash moves a file or symlink to .hlekkr/trash/<timestamp>/<name>.
-func (p *puller) trash(name string) error {
-	dst := trashDir + "/" + p.stamp + "/" + name
+func (p *puller) trash(name string) error { return p.f.moveToTrash(name, p.stamp) }
+
+func (f *Folder) moveToTrash(name, stamp string) error {
+	dst := trashDir + "/" + stamp + "/" + name
 	for i := 1; ; i++ {
-		if _, err := p.f.fs.Lstat(dst); fsys.IsNotExist(err) {
+		if _, err := f.fs.Lstat(dst); fsys.IsNotExist(err) {
 			break
 		}
-		dst = fmt.Sprintf("%s/%s/%s~%d", trashDir, p.stamp, name, i)
+		dst = fmt.Sprintf("%s/%s/%s~%d", trashDir, stamp, name, i)
 	}
-	if err := p.f.fs.MkdirAll(parentOf(dst), 0o755); err != nil {
+	if err := f.fs.MkdirAll(parentOf(dst), 0o755); err != nil {
 		return err
 	}
-	if err := p.f.fs.Rename(name, dst); err != nil {
+	if err := f.fs.Rename(name, dst); err != nil {
 		return err
 	}
-	return p.f.fs.SyncDir(parentOf(name))
+	return f.fs.SyncDir(parentOf(name))
 }
 
 // ---------------------------------------------------------------- download

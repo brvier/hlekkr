@@ -17,9 +17,11 @@ import (
 	"strconv"
 	"time"
 
+	"hlekkr/core/brand"
 	"hlekkr/core/config"
 	"hlekkr/core/identity"
 	"hlekkr/core/node"
+	"hlekkr/core/pairing"
 )
 
 // Error is the body of every failed request.
@@ -75,6 +77,43 @@ type DeviceRequest struct {
 	Trust     string   `json:"trust,omitempty"`
 }
 
+// PairingRequest is the body of POST /pairing.
+type PairingRequest struct {
+	// Kind is "pair" (default: this device is a member and shows a code)
+	// or "join" (this device is new and waits to be adopted).
+	Kind    string   `json:"kind,omitempty"`
+	Trust   string   `json:"trust,omitempty"`
+	Folders []string `json:"folders,omitempty"`
+}
+
+// PairingUseRequest is the body of POST /pairing/use and /pairing/adopt.
+type PairingUseRequest struct {
+	Payload string `json:"payload"`
+	// Trust and Folders apply when adopting a new device ("join" payload).
+	Trust   string   `json:"trust,omitempty"`
+	Folders []string `json:"folders,omitempty"`
+}
+
+// ResolveRequest is the body of POST /conflicts/resolve.
+type ResolveRequest struct {
+	Folder string `json:"folder"`
+	Name   string `json:"name"`
+	// Keep is "original", "conflict" or "both".
+	Keep string `json:"keep"`
+}
+
+// DismissRequest is the body of POST /problems/dismiss.
+type DismissRequest struct {
+	Kind   string `json:"kind"`
+	Folder string `json:"folder,omitempty"`
+	Device string `json:"device,omitempty"`
+}
+
+// ShareRequest is the body of POST /folders/{id}/devices.
+type ShareRequest struct {
+	Device string `json:"device"`
+}
+
 // Handler serves the API for a node.
 func Handler(n *node.Node) http.Handler {
 	mux := http.NewServeMux()
@@ -126,6 +165,124 @@ func Handler(n *node.Node) http.Handler {
 		}
 		ok(w)
 	})
+	mux.HandleFunc("POST /folders/{id}/pause", func(w http.ResponseWriter, r *http.Request) {
+		if err := n.SetPaused(r.PathValue("id"), true); err != nil {
+			writeErr(w, err)
+			return
+		}
+		ok(w)
+	})
+	mux.HandleFunc("POST /folders/{id}/resume", func(w http.ResponseWriter, r *http.Request) {
+		if err := n.SetPaused(r.PathValue("id"), false); err != nil {
+			writeErr(w, err)
+			return
+		}
+		ok(w)
+	})
+	mux.HandleFunc("POST /folders/{id}/rotate-key", func(w http.ResponseWriter, r *http.Request) {
+		gen, err := n.RotateKey(r.PathValue("id"))
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]uint32{"generation": gen})
+	})
+	mux.HandleFunc("POST /folders/{id}/devices", func(w http.ResponseWriter, r *http.Request) {
+		var req ShareRequest
+		if err := decode(r, &req); err != nil {
+			writeErr(w, err)
+			return
+		}
+		id, err := identity.ParseDeviceID(req.Device)
+		if err == nil {
+			err = n.ShareFolder(r.PathValue("id"), id)
+		}
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		ok(w)
+	})
+	mux.HandleFunc("DELETE /folders/{id}/devices/{device}", func(w http.ResponseWriter, r *http.Request) {
+		id, err := identity.ParseDeviceID(r.PathValue("device"))
+		if err == nil {
+			err = n.UnshareFolder(r.PathValue("id"), id)
+		}
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		ok(w)
+	})
+	mux.HandleFunc("POST /conflicts/resolve", func(w http.ResponseWriter, r *http.Request) {
+		var req ResolveRequest
+		if err := decode(r, &req); err != nil {
+			writeErr(w, err)
+			return
+		}
+		kept, err := n.ResolveConflict(req.Folder, req.Name, req.Keep)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"kept": kept})
+	})
+	mux.HandleFunc("POST /problems/dismiss", func(w http.ResponseWriter, r *http.Request) {
+		var req DismissRequest
+		if err := decode(r, &req); err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]int{"removed": n.Dismiss(req.Kind, req.Folder, req.Device)})
+	})
+	mux.HandleFunc("POST /pairing", func(w http.ResponseWriter, r *http.Request) {
+		var req PairingRequest
+		if r.ContentLength != 0 {
+			if err := decode(r, &req); err != nil {
+				writeErr(w, err)
+				return
+			}
+		}
+		kind := pairing.KindPair
+		if req.Kind != "" {
+			kind = pairing.Kind(req.Kind)
+		}
+		offer, err := n.CreatePairing(kind, pairing.Grant{Trust: req.Trust, Folders: req.Folders})
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, offer)
+	})
+	mux.HandleFunc("DELETE /pairing", func(w http.ResponseWriter, r *http.Request) {
+		n.CancelPairing()
+		ok(w)
+	})
+	use := func(onlyJoin bool) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			var req PairingUseRequest
+			if err := decode(r, &req); err != nil {
+				writeErr(w, err)
+				return
+			}
+			if onlyJoin {
+				if p, err := pairing.Parse(req.Payload); err == nil && p.Kind != pairing.KindJoin {
+					writeErr(w, fmt.Errorf("adopt expects a %s://%s payload", brand.URLScheme, pairing.KindJoin))
+					return
+				}
+			}
+			ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
+			defer cancel()
+			res, err := n.UsePairing(ctx, req.Payload, pairing.Grant{Trust: req.Trust, Folders: req.Folders})
+			if err != nil {
+				writeErr(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, res)
+		}
+	}
+	mux.HandleFunc("POST /pairing/use", use(false))
+	mux.HandleFunc("POST /pairing/adopt", use(true))
 	mux.HandleFunc("GET /devices", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, nonNil(n.Devices()))
 	})

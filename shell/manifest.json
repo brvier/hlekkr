@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "id": "fr.rvier.hlekkr",
+  "name": "Hlekkr",
+  "version": "0.2.0",
+  "author": "Benoît HERVIER",
+  "description": "État de la synchronisation Hlekkr : problèmes et actions, dossiers, appareils, appairage par QR code.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "Hlekkr",
+    "description": "Synchronisation pair-à-pair : état, problèmes, appairage.",
+    "category": "Files",
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "refreshIntervalSec": 30,
+      "socket": ""
+    },
+    "schema": [
+      {
+        "key": "refreshIntervalSec",
+        "type": "integer",
+        "label": "Intervalle de rafraîchissement (secondes)",
+        "min": 5,
+        "max": 3600,
+        "step": 5,
+        "defaultValue": 30
+      },
+      {
+        "key": "socket",
+        "type": "string",
+        "label": "Socket de l'API locale (vide : celui par défaut)",
+        "defaultValue": ""
+      }
+    ]
+  }
+}

@@ -1,0 +1,174 @@
+package pairing
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	"hlekkr/core/brand"
+	"hlekkr/core/identity"
+	"hlekkr/core/protocol/pb"
+)
+
+const (
+	// MaxStatementBody bounds a serialized StatementBody (docs/CRYPTO.md §4).
+	MaxStatementBody = 8 << 10
+	// MaxStatements bounds the statements carried by one message.
+	MaxStatements = 1000
+
+	nonceSize   = 16
+	maxNameSize = 256
+)
+
+// Keys are a device's public keys.
+type Keys struct {
+	Ed25519 []byte `json:"ed25519"`
+	MLDSA   []byte `json:"mldsa"`
+}
+
+// ID returns the DeviceID the keys hash to.
+func (k Keys) ID() identity.DeviceID { return identity.ComputeID(k.Ed25519, k.MLDSA) }
+
+// KeysOf returns an identity's public keys.
+func KeysOf(id *identity.Identity) Keys {
+	return Keys{Ed25519: id.EdPublic(), MLDSA: id.MLPublic()}
+}
+
+// Statement is a decoded, structurally valid signed statement. Its
+// signatures are checked by Group.Evaluate, which knows the issuer's keys.
+type Statement struct {
+	Signed  *pb.SignedStatement
+	Body    *pb.StatementBody
+	Issuer  identity.DeviceID
+	Subject identity.DeviceID
+	// Hash identifies the statement: SHA-256 of its body.
+	Hash [32]byte
+}
+
+// IssuedAt returns the issuer's timestamp.
+func (s *Statement) IssuedAt() time.Time { return time.Unix(s.Body.IssuedAt, 0) }
+
+// IsAnnounce reports whether the statement announces a device.
+func (s *Statement) IsAnnounce() bool { return s.Body.Kind == pb.StatementBody_ANNOUNCE }
+
+// SubjectKeys returns the announced device's keys (announcements only).
+func (s *Statement) SubjectKeys() Keys {
+	return Keys{Ed25519: s.Body.SubjectEd25519, MLDSA: s.Body.SubjectMldsa}
+}
+
+// ErrStatement is returned for a malformed statement.
+var ErrStatement = errors.New("invalid statement")
+
+// Decode parses a signed statement and checks its structure (not its
+// signatures).
+func Decode(ss *pb.SignedStatement) (*Statement, error) {
+	if ss == nil || len(ss.Body) == 0 || len(ss.Body) > MaxStatementBody {
+		return nil, fmt.Errorf("%w: missing or oversized body", ErrStatement)
+	}
+	var b pb.StatementBody
+	if err := proto.Unmarshal(ss.Body, &b); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrStatement, err)
+	}
+	st := &Statement{Signed: ss, Body: &b, Hash: sha256.Sum256(ss.Body)}
+	var err error
+	if st.Issuer, err = identity.DeviceIDFromBytes(b.Issuer); err != nil {
+		return nil, fmt.Errorf("%w: issuer: %v", ErrStatement, err)
+	}
+	if st.Subject, err = identity.DeviceIDFromBytes(b.Subject); err != nil {
+		return nil, fmt.Errorf("%w: subject: %v", ErrStatement, err)
+	}
+	if len(b.Nonce) != nonceSize || len(b.SubjectName) > maxNameSize || len(b.Addresses) > maxAddresses {
+		return nil, fmt.Errorf("%w: bad field sizes", ErrStatement)
+	}
+	for _, a := range b.Addresses {
+		if err := ValidAddress(a); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrStatement, err)
+		}
+	}
+	switch b.Kind {
+	case pb.StatementBody_ANNOUNCE:
+		if len(b.SubjectEd25519) != ed25519.PublicKeySize || len(b.SubjectMldsa) == 0 {
+			return nil, fmt.Errorf("%w: announcement without subject keys", ErrStatement)
+		}
+		if st.SubjectKeys().ID() != st.Subject {
+			return nil, fmt.Errorf("%w: subject keys do not match the subject", ErrStatement)
+		}
+		if b.Trust != pb.TrustLevel_TRUSTED && b.Trust != pb.TrustLevel_UNTRUSTED {
+			return nil, fmt.Errorf("%w: announcement without trust level", ErrStatement)
+		}
+	case pb.StatementBody_REVOKE:
+	default:
+		return nil, fmt.Errorf("%w: unknown kind %d", ErrStatement, b.Kind)
+	}
+	return st, nil
+}
+
+// Verify checks both signatures with the issuer's keys.
+func (s *Statement) Verify(issuer Keys) error {
+	sig := identity.DualSignature{Ed25519: s.Signed.SigEd25519, MLDSA: s.Signed.SigMldsa}
+	return identity.VerifyDual(issuer.Ed25519, issuer.MLDSA, brand.StatementContext, s.Signed.Body, sig)
+}
+
+func sign(id *identity.Identity, b *pb.StatementBody) (*Statement, error) {
+	b.Issuer = id.ID[:]
+	b.Nonce = make([]byte, nonceSize)
+	if _, err := rand.Read(b.Nonce); err != nil {
+		return nil, err
+	}
+	body, err := proto.MarshalOptions{Deterministic: true}.Marshal(b)
+	if err != nil {
+		return nil, err
+	}
+	sig, err := id.SignDual(brand.StatementContext, body)
+	if err != nil {
+		return nil, err
+	}
+	return Decode(&pb.SignedStatement{Body: body, SigEd25519: sig.Ed25519, SigMldsa: sig.MLDSA})
+}
+
+// AnnounceInfo describes the announced device.
+type AnnounceInfo struct {
+	Keys      Keys
+	Name      string
+	Trust     pb.TrustLevel
+	Hub       bool
+	Addresses []string
+}
+
+// Announce signs an announcement of a device.
+func Announce(id *identity.Identity, a AnnounceInfo, now time.Time) (*Statement, error) {
+	subject := a.Keys.ID()
+	name := a.Name
+	if len(name) > maxNameSize {
+		name = name[:maxNameSize]
+	}
+	addrs := a.Addresses
+	if len(addrs) > maxAddresses {
+		addrs = addrs[:maxAddresses]
+	}
+	return sign(id, &pb.StatementBody{
+		Kind:           pb.StatementBody_ANNOUNCE,
+		Subject:        subject[:],
+		SubjectEd25519: a.Keys.Ed25519,
+		SubjectMldsa:   a.Keys.MLDSA,
+		SubjectName:    name,
+		Trust:          a.Trust,
+		Hub:            a.Hub,
+		Addresses:      addrs,
+		IssuedAt:       now.Unix(),
+	})
+}
+
+// Revoke signs the revocation of a device.
+func Revoke(id *identity.Identity, subject identity.DeviceID, now time.Time) (*Statement, error) {
+	return sign(id, &pb.StatementBody{
+		Kind:     pb.StatementBody_REVOKE,
+		Subject:  subject[:],
+		IssuedAt: now.Unix(),
+	})
+}

@@ -110,23 +110,112 @@ SignedStatement { body, sig_ed25519, sig_mldsa }
 (sig_ed25519, sig_mldsa) = DoubleSign("hlekkr-statement-v1", body)       (§1)
 ```
 
-`body` contient : type (annonce, révocation), `DeviceID` de l'émetteur, appareil visé (clés
-publiques complètes pour une annonce, pour que le destinataire recalcule son `DeviceID`), nom,
-niveau de confiance, option `hub`, adresses, date d'émission, aléa de 16 octets.
+`body` (`StatementBody`) contient : type (annonce, révocation), `DeviceID` de l'émetteur, appareil
+visé (`DeviceID` et, pour une annonce, ses deux clés publiques complètes), nom, niveau de confiance,
+option `hub`, adresses, date d'émission (secondes Unix, horloge de l'émetteur), aléa de 16 octets.
+Taille maximale d'un `body` : 8 Kio.
 
-Acceptation : les deux signatures sont valides, l'émetteur est un appareil de confiance connu et
-non révoqué au moment de la réception. Une révocation est définitive. Les déclarations sont
-conservées et relayées par tous les nœuds, y compris non fiables.
+### Registre des clés publiques
+
+Chaque appareil conserve les clés publiques (Ed25519, ML-DSA-65) des appareils qu'il connaît. Une
+clé n'entre dans le registre que par l'un de ces deux chemins :
+
+- une session authentifiée (§3) : les clés ont été vérifiées contre le `DeviceID` du pair ;
+- une annonce acceptée : `SHA-256(clé Ed25519 ‖ clé ML-DSA)` de l'annonce = `DeviceID` visé.
+
+Le registre permet de vérifier une déclaration émise par un appareil jamais rencontré directement.
+
+### Acceptation
+
+Une déclaration reçue (directement, dans une `ClusterConfig` ou dans une réponse d'appairage) est
+acceptée si et seulement si :
+
+1. `body` se décode et ne dépasse pas la taille maximale ;
+2. les clés de l'émetteur figurent dans le registre (l'émetteur peut être l'appareil local) ;
+3. les deux signatures sont valides ;
+4. l'émetteur est, pour le destinataire, un appareil de confiance non révoqué, ou le destinataire
+   lui-même ;
+5. pour une annonce : les clés de l'appareil visé redonnent son `DeviceID`, et l'appareil visé
+   n'est pas le destinataire.
+
+Un émetteur connu mais non fiable : la déclaration est ignorée et produit un événement et un état
+`warning` visibles (`SPEC.md` §5). Un émetteur inconnu : la déclaration est ignorée sans bruit ;
+elle sera reproposée par la prochaine `ClusterConfig`, une fois l'émetteur connu. Un lot de
+déclarations est donc traité jusqu'à un point fixe, quel que soit son ordre.
+
+Effets :
+
+- **annonce** d'un appareil inconnu : il est ajouté avec le nom, le niveau de confiance, l'option
+  `hub` et les adresses de l'annonce, et « introduit par » l'émetteur ; événement visible. Une
+  annonce ne modifie jamais le niveau de confiance d'un appareil déjà connu : seul un appairage
+  explicite sur l'appareil local le fixe (`SPEC.md` §14) ;
+- **révocation** : l'appareil visé est retiré de la configuration et de tous les dossiers, et ses
+  sessions sont fermées. Une révocation qui vise l'appareil local est conservée et signalée, sans
+  autre effet local.
+
+Une révocation est définitive contre toute annonce antérieure ou égale (date d'émission) du même
+appareil : rejouer une ancienne annonce ne le réintroduit pas. Seule une annonce **postérieure** à
+la révocation, donc issue d'un nouvel appairage explicite sur un appareil de confiance, le
+réintroduit. Les dates viennent de l'horloge de l'émetteur : un décalage d'horloge entre deux
+appareils de confiance peut faire ignorer une réintroduction légitime (il suffit alors de refaire
+l'appairage).
+
+Les déclarations acceptées sont conservées (pour chaque appareil visé : la dernière annonce et la
+dernière révocation) et relayées par tous les nœuds, y compris non fiables : envoi immédiat aux
+pairs connectés (`DeviceAnnounce`, `DeviceRevoke`) et liste complète dans chaque `ClusterConfig`
+(au plus 1 000 déclarations).
 
 ## 5. Appairage
 
+### Jetons et charges utiles
+
 - Jeton : 32 octets aléatoires, usage unique, validité 5 minutes, encodé en base32 dans la charge
-  utile du QR code. Le membre conserve seulement `SHA-256(jeton)` et le compare en temps constant.
-- Le nouvel appareil ne transmet le jeton qu'**après** avoir vérifié l'identité du membre contre
-  le `DeviceID` de la charge utile (étapes 2 et 3 de la §3 ci-dessus). Un intermédiaire réseau ne
-  peut donc ni obtenir le jeton ni se faire passer pour le membre.
-- Le niveau de confiance accordé est fixé par le membre à la création du jeton, jamais par le
-  nouvel appareil.
+  utile. Le créateur du jeton conserve seulement `SHA-256(jeton)`, le niveau de confiance et les
+  dossiers à partager, et compare en temps constant. Une tentative avec un jeton faux ne consomme
+  pas le jeton (256 bits ne se devinent pas) mais produit un événement.
+- Deux sens (`SPEC.md` §5) :
+  - `hlekkr://pair?id=…&token=…&addr=…&hub=…` : créé par un membre A, utilisé par le nouvel
+    appareil B ;
+  - `hlekkr://join?id=…&token=…&addr=…` : créé par le nouvel appareil N, utilisé par un membre A
+    (« adopter »).
+- `id` est le `DeviceID` du créateur ; `addr` ses adresses ; `hub` des adresses publiques de pivots
+  connus du créateur, essayées après `addr`.
+
+### Fenêtre d'appairage
+
+Tant qu'un jeton est valide, le créateur accepte en serveur un client authentifié (§3) mais
+inconnu. Une telle session ne peut porter qu'un seul message, `PairRequest`, dans le délai de 20 s ;
+tout autre message ou tout échec ferme la connexion sans détail. Fuite assumée : pendant la
+fenêtre, un client quelconque apprend la clé ML-DSA et le nom du créateur (son `Auth`). Hors
+fenêtre, un client inconnu est rejeté avant que le serveur n'envoie quoi que ce soit (§3).
+
+### Déroulement
+
+Dans les deux sens, celui qui utilise la charge utile appelle le créateur avec `DeviceID` attendu =
+`id` de la charge utile (§3, étapes 1 à 3), et **n'envoie le jeton qu'après** cette vérification.
+Un intermédiaire réseau ne peut donc ni obtenir le jeton ni se faire passer pour le créateur.
+
+Sens `pair` (A crée, B utilise) :
+
+1. B → A : `PairRequest { jeton, nom, adresses, hub }`.
+2. A vérifie le jeton, enregistre B avec le niveau de confiance du jeton, émet l'annonce signée de
+   B (§4) et répond `PairResponse { accepté, confiance, déclarations, nom, adresses, hub }`. Les
+   déclarations décrivent le groupe : pour chaque appareil connu de A, une annonce valide ; A en
+   signe une pour chaque appareil dont il connaît les clés et qui n'en a pas encore.
+3. B enregistre A comme appareil de confiance, puis traite les déclarations (§4).
+
+Sens `join` (N crée, A utilise) :
+
+1. A connaît les clés de N par la poignée de main ; il signe l'annonce de N avec le niveau de
+   confiance choisi sur A.
+2. A → N : `PairRequest { jeton, nom, adresses, hub, confiance accordée à N, déclarations }`.
+3. N vérifie le jeton, enregistre A comme appareil de confiance, traite les déclarations (§4) et
+   répond `PairResponse { accepté, nom, adresses, hub }`.
+4. A enregistre N avec le niveau choisi et diffuse l'annonce.
+
+Le niveau de confiance accordé au nouvel appareil est toujours fixé par le membre (à la création du
+jeton en sens `pair`, à l'adoption en sens `join`), jamais par le nouvel appareil. Après
+l'appairage, la connexion est fermée ; les sessions ordinaires (§3) prennent le relais.
 
 ## 6. Nœuds non fiables
 
@@ -143,6 +232,16 @@ K_donnees = HKDF-SHA-256(K, sel = "hlekkr-folder-v1", info("data"))
 
 - `K` n'est transmise qu'aux appareils de confiance, dans `ClusterConfig`, sur une session
   authentifiée (§3). Elle n'est jamais transmise à un nœud non fiable ni relayée par lui.
+- Création : à l'ajout d'un dossier qui n'est proposé par aucun pair. Un dossier accepté depuis une
+  proposition attend la clé d'un pair de confiance.
+- Réception : seulement d'un pair de confiance (sinon : ignorée, événement visible). Génération
+  inconnue : conservée. Même génération, clé différente (deux appareils ont créé le même dossier
+  avant d'échanger leurs clés) : chaque appareil garde la plus petite des deux (ordre des octets),
+  ce qui fait converger le groupe, et un événement est produit. En phase 2 aucune donnée n'est
+  scellée, ce choix est donc sans perte ; la phase 4 devra traiter le cas d'entrées déjà scellées
+  avec la clé écartée avant d'activer le scellement.
+- Stockage : secret `folder-keys` (§1 : fichier `0600` sous Linux, Keystore sous Android), toutes
+  générations conservées.
 
 ### 6.2 Identifiant opaque de fichier
 

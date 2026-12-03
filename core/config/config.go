@@ -100,6 +100,11 @@ type Folder struct {
 
 // Defaults fills unset options.
 func (c *Config) Defaults() {
+	if c.Device.Listen == nil {
+		// Listening on every interface is needed to be paired and found on
+		// the LAN; "listen = []" turns it off (phones).
+		c.Device.Listen = []string{fmt.Sprintf(":%d", brand.DefaultPort)}
+	}
 	if c.Device.Name == "" {
 		h, _ := os.Hostname()
 		if h == "" {
@@ -144,6 +149,7 @@ func ValidFolderID(id string) bool { return folderIDPattern.MatchString(id) }
 func (c *Config) Validate() error {
 	var errs []error
 	peers := map[identity.DeviceID]bool{}
+	untrusted := map[identity.DeviceID]bool{}
 	for _, p := range c.Peers {
 		id, err := identity.ParseDeviceID(p.ID)
 		if err != nil {
@@ -154,8 +160,10 @@ func (c *Config) Validate() error {
 			errs = append(errs, fmt.Errorf("peer %s listed twice", id.Short()))
 		}
 		peers[id] = true
-		if _, err := model.ParseTrust(p.Trust); err != nil {
+		if t, err := model.ParseTrust(p.Trust); err != nil {
 			errs = append(errs, fmt.Errorf("peer %s: %w", id.Short(), err))
+		} else if t == model.Untrusted {
+			untrusted[id] = true
 		}
 	}
 	ids := map[string]bool{}
@@ -188,11 +196,18 @@ func (c *Config) Validate() error {
 				errs = append(errs, fmt.Errorf("folder %s: device %q: %w", f.ID, d, err))
 			} else if !peers[id] {
 				errs = append(errs, fmt.Errorf("folder %s: device %s is not a known peer", f.ID, id.Short()))
+			} else if untrusted[id] {
+				errs = append(errs, fmt.Errorf("folder %s: device %s is untrusted: %w", f.ID, id.Short(), ErrUntrustedShare))
 			}
 		}
 	}
 	return errors.Join(errs...)
 }
+
+// ErrUntrustedShare: an untrusted device may only keep encrypted copies, in
+// vault mode, which does not exist yet (SPEC.md phase 4). Until then no
+// folder is shared with it.
+var ErrUntrustedShare = errors.New("folders can only be shared with an untrusted device in vault mode, not available yet")
 
 // ExpandPath resolves "~/" and requires an absolute path.
 func ExpandPath(p string) (string, error) {

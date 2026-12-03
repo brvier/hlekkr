@@ -60,12 +60,18 @@ enum TrustLevel {
 }
 
 // PairRequest is sent by the device that redeems a pairing token, only after
-// it verified the identity of its peer against the pairing payload.
+// it verified the identity of its peer against the pairing payload
+// (docs/CRYPTO.md §5).
 message PairRequest {
   bytes token = 1;
   string device_name = 2;
   repeated string addresses = 3;
   bool hub = 4;
+  // "join" direction only: the redeemer is the group member. Trust granted
+  // to the token's creator, and statements describing the group, including
+  // the member's announcement of the creator.
+  TrustLevel trust = 5;
+  repeated SignedStatement statements = 6;
 }
 
 message PairResponse {

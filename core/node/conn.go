@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math/rand/v2"
 	"net"
+	"slices"
 	"time"
 
 	"hlekkr/core/identity"
@@ -27,7 +28,7 @@ type dialer struct {
 }
 
 func (n *Node) transportOptions() transport.Options {
-	return transport.Options{Identity: n.id, Name: n.model.Name()}
+	return transport.Options{Identity: n.id, Name: n.model.Name(), ProtocolMin: n.opts.ProtocolMin, ProtocolMax: n.opts.ProtocolMax}
 }
 
 // ---------------------------------------------------------------- incoming
@@ -55,6 +56,11 @@ func (n *Node) handleIncoming(raw net.Conn) {
 		n.connectionFailed(raw.RemoteAddr().String(), err)
 		return
 	}
+	if !n.model.IsKnown(c.Peer.ID) {
+		// Accepted only because a pairing token is valid.
+		n.servePairing(c)
+		return
+	}
 	n.startSession(c, false)
 }
 
@@ -62,6 +68,11 @@ func (n *Node) handleIncoming(raw net.Conn) {
 // reveals anything about itself.
 func (n *Node) acceptPeer(p transport.Peer) error {
 	if n.model.IsKnown(p.ID) {
+		return nil
+	}
+	if n.tokens.Active() {
+		// Pairing window: the session may only carry a PairRequest
+		// (docs/CRYPTO.md §5).
 		return nil
 	}
 	n.mu.Lock()
@@ -108,6 +119,11 @@ func (n *Node) startDialer(id identity.DeviceID) {
 	n.dialers[id] = d
 	n.wg.Add(1)
 	go n.dialLoop(ctx, id, d)
+	if n.disc != nil {
+		// A new device may already be on the LAN: ask now rather than at
+		// the next periodic query.
+		n.disc.Query()
+	}
 }
 
 func (n *Node) stopDialer(id identity.DeviceID) {
@@ -129,12 +145,49 @@ func (n *Node) kickDialer(id identity.DeviceID) {
 	}
 }
 
+// discoveredTTL is how long an address found on the LAN is tried.
+const discoveredTTL = 15 * time.Minute
+
+// peerAddresses lists the addresses to try, in order: configured ones, then
+// those found by local discovery (SPEC.md §6).
 func (n *Node) peerAddresses(id identity.DeviceID) []string {
 	d, ok := n.model.Device(id)
 	if !ok {
 		return nil
 	}
-	return d.Addresses
+	out := slices.Clone(d.Addresses)
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	var found []string
+	for a, seen := range n.discovered[id] {
+		if n.now().Sub(seen) < discoveredTTL && !slices.Contains(out, a) {
+			found = append(found, a)
+		}
+	}
+	slices.Sort(found)
+	return append(out, found...)
+}
+
+// deviceFound is called by local discovery.
+func (n *Node) deviceFound(id identity.DeviceID, addr string) {
+	if !n.model.IsKnown(id) {
+		return
+	}
+	n.mu.Lock()
+	m := n.discovered[id]
+	if m == nil {
+		m = map[string]time.Time{}
+		n.discovered[id] = m
+	}
+	_, had := m[addr]
+	m[addr] = n.now()
+	n.mu.Unlock()
+	if !had {
+		n.log.Debug("device found on the local network", "device", id.Short(), "addr", addr)
+	}
+	if !n.model.Connected(id) {
+		n.kickDialer(id)
+	}
 }
 
 func (n *Node) dialLoop(ctx context.Context, id identity.DeviceID, d *dialer) {
@@ -250,6 +303,12 @@ func (n *Node) startSession(c *transport.Conn, outgoing bool) *protocol.Session 
 		return nil
 	}
 	n.log.Info("connected", "device", id.Short(), "name", c.Peer.Name, "addr", c.RemoteAddr().String(), "outgoing", outgoing)
+	n.learnKeys(c.Peer)
+	n.wg.Add(1)
+	go func() {
+		defer n.wg.Done()
+		n.announceKnown()
+	}()
 	n.wg.Add(1)
 	go func() {
 		defer n.wg.Done()

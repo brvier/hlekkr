@@ -110,6 +110,7 @@ type EventType string
 const (
 	EventFileError        EventType = "file-error"
 	EventConflict         EventType = "conflict"
+	EventConflictResolved EventType = "conflict-resolved"
 	EventMassDeletion     EventType = "mass-deletion-pending"
 	EventFolderError      EventType = "folder-error"
 	EventFolderState      EventType = "folder-state"
@@ -175,6 +176,60 @@ type Folder struct {
 	lastScan         time.Time
 	lastSync         time.Time
 	rescanNeeded     bool
+
+	sumMu sync.Mutex
+	sum   *summary
+}
+
+// summary is what Status reads from the whole local index. Reading it
+// decodes every entry: it is reused while the local index is unchanged, and
+// while it changes (a sync in progress) for at most ten times what the last
+// computation took, so that frequent status reads cost at most a tenth of
+// the time (SPEC.md §11 asks for a responsive panel, not an exact count).
+type summary struct {
+	seq       uint64
+	at        time.Time
+	cost      time.Duration
+	counts    index.Counts
+	conflicts []string
+	invalid   int
+}
+
+func (f *Folder) localSummary() (summary, error) {
+	seq := f.db.Sequence()
+	f.sumMu.Lock()
+	defer f.sumMu.Unlock()
+	now := time.Now() // real time: the cost is real, whatever the folder's clock
+	if s := f.sum; s != nil && (s.seq == seq || now.Sub(s.at) < 10*s.cost) {
+		return *s, nil
+	}
+	s := summary{seq: seq, at: now}
+	err := f.db.LocalAll(func(fi *pb.FileInfo) error {
+		switch {
+		case fi.Deleted:
+			s.counts.Deleted++
+		case fi.Type == pb.FileType_DIRECTORY:
+			s.counts.Directories++
+		case fi.Type == pb.FileType_SYMLINK:
+			s.counts.Symlinks++
+		default:
+			s.counts.Files++
+			s.counts.Bytes += fi.Size
+		}
+		if !fi.Deleted && IsConflictName(fi.Name) {
+			s.conflicts = append(s.conflicts, fi.Name)
+		}
+		if fi.Invalid {
+			s.invalid++
+		}
+		return nil
+	})
+	if err != nil {
+		return s, err
+	}
+	s.cost = time.Since(now)
+	f.sum = &s
+	return s, nil
 }
 
 // New creates a folder engine. emit may be nil.
@@ -237,7 +292,9 @@ func (f *Folder) setFolderError(msg string) {
 }
 
 func (f *Folder) fileError(name string, err error) {
-	msg := err.Error()
+	// Paths inside the folder are shown relative to it: the folder is
+	// already named next to the message.
+	msg := strings.ReplaceAll(err.Error(), strings.TrimSuffix(f.fs.Root(), "/")+"/", "")
 	f.stMu.Lock()
 	prev, had := f.fileErrors[name]
 	f.fileErrors[name] = FileError{Name: name, Message: msg, Time: f.now()}
@@ -295,41 +352,22 @@ type Status struct {
 	Errors             []FileError `json:"errors"`
 	Conflicts          []string    `json:"conflicts"`
 	ReceiveOnlyChanges int         `json:"receiveOnlyChanges"`
-	LastScan           time.Time   `json:"lastScan"`
-	LastSync           time.Time   `json:"lastSync"`
+	LastScan           time.Time   `json:"lastScan,omitzero"`
+	LastSync           time.Time   `json:"lastSync,omitzero"`
 	Sequence           uint64      `json:"sequence"`
 }
 
 // Status returns the folder status.
 func (f *Folder) Status() (Status, error) {
 	st := Status{ID: f.cfg.ID, Label: f.cfg.Label, Type: f.cfg.Type.String(), Path: f.fs.Root()}
-	counts, err := f.db.LocalCounts()
+	sum, err := f.localSummary()
 	if err != nil {
 		return st, err
 	}
-	st.LocalFiles, st.LocalDirectories, st.LocalBytes = counts.Files, counts.Directories, counts.Bytes
-	needs, err := f.db.Needs()
-	if err != nil {
-		return st, err
-	}
-	for _, n := range needs {
-		if n.Deletion {
-			st.NeedDeletions++
-		} else {
-			st.NeedFiles++
-			st.NeedBytes += n.Bytes
-		}
-	}
-	err = f.db.LocalAll(func(fi *pb.FileInfo) error {
-		if !fi.Deleted && IsConflictName(fi.Name) {
-			st.Conflicts = append(st.Conflicts, fi.Name)
-		}
-		if fi.Invalid {
-			st.ReceiveOnlyChanges++
-		}
-		return nil
-	})
-	if err != nil {
+	st.LocalFiles, st.LocalDirectories, st.LocalBytes = sum.counts.Files, sum.counts.Directories, sum.counts.Bytes
+	st.Conflicts = slices.Clone(sum.conflicts)
+	st.ReceiveOnlyChanges = sum.invalid
+	if st.NeedFiles, st.NeedDeletions, st.NeedBytes, err = f.db.NeedTotals(); err != nil {
 		return st, err
 	}
 	st.Sequence = f.db.Sequence()

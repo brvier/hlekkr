@@ -1,0 +1,24 @@
+# Unité systemd utilisateur du démon de synchronisation.
+#   systemctl --user enable --now hlekkrd
+# Les journaux vont dans journald avec des champs structurés :
+#   journalctl --user -u hlekkrd -o verbose
+[Unit]
+Description=Hlekkr, synchronisation pair-à-pair
+Documentation=file:///usr/share/doc/hlekkr/README.md
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/hlekkrd
+Restart=on-failure
+RestartSec=5
+# Le démon ne touche qu'à vos dossiers et à ~/.config, ~/.local/state.
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=default.target

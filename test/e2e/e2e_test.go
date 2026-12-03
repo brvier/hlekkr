@@ -94,14 +94,35 @@ type daemon struct {
 	log    *os.File
 	id     string
 	exited chan struct{}
+	// args are extra daemon flags.
+	args []string
 }
 
-func newDaemon(t *testing.T, base, name string) *daemon {
+// notifications returns the desktop notifications the daemon sent, one per
+// line, recorded by a stand-in for notify-send.
+func (d *daemon) notifications() string {
+	b, _ := os.ReadFile(filepath.Join(d.dir, "notifications"))
+	return string(b)
+}
+
+func newDaemon(t *testing.T, base, name string, args ...string) *daemon {
 	t.Helper()
-	d := &daemon{t: t, name: name, dir: filepath.Join(base, name), addr: freePort(t)}
+	return newDaemonListen(t, base, name, false, args...)
+}
+
+// newDaemonListen starts a daemon; with everywhere it listens on every
+// interface, which turns on local discovery announcements.
+func newDaemonListen(t *testing.T, base, name string, everywhere bool, args ...string) *daemon {
+	t.Helper()
+	d := &daemon{t: t, name: name, dir: filepath.Join(base, name), addr: freePort(t), args: args}
 	d.folder = filepath.Join(d.dir, "sync")
 	os.MkdirAll(d.dir, 0o700)
-	cfg := fmt.Sprintf("[device]\nname = %q\nlisten = [%q]\n\n[options]\nrescan_interval = \"10m\"\n", name, d.addr)
+	listen := d.addr
+	if everywhere {
+		_, port, _ := net.SplitHostPort(d.addr)
+		listen = ":" + port
+	}
+	cfg := fmt.Sprintf("[device]\nname = %q\nlisten = [%q]\n\n[options]\nrescan_interval = \"10m\"\n", name, listen)
 	if err := os.WriteFile(filepath.Join(d.dir, "config.toml"), []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -120,10 +141,18 @@ func (d *daemon) start() {
 		d.t.Fatal(err)
 	}
 	d.log = log
-	d.cmd = exec.Command(filepath.Join(binDir, "hlekkrd"),
+	notify := filepath.Join(d.dir, "notify.sh")
+	os.WriteFile(notify, []byte("#!/bin/sh\nprintf '%s|' \"$@\" >> "+filepath.Join(d.dir, "notifications")+"\necho >> "+
+		filepath.Join(d.dir, "notifications")+"\n"), 0o755)
+	args := append([]string{
 		"-config", filepath.Join(d.dir, "config.toml"),
 		"-state", filepath.Join(d.dir, "state"),
-		"-socket", filepath.Join(d.dir, "api.sock"))
+		"-socket", filepath.Join(d.dir, "api.sock"),
+		"-journal-socket=",
+		"-notify-command", notify,
+		"-notify-interval", "1s",
+	}, d.args...)
+	d.cmd = exec.Command(filepath.Join(binDir, "hlekkrd"), args...)
 	d.cmd.Stdout, d.cmd.Stderr = log, log
 	if err := d.cmd.Start(); err != nil {
 		d.t.Fatal(err)
@@ -467,10 +496,33 @@ func TestConcurrentModification(t *testing.T) {
 			t.Fatalf("unexpected content %v", got)
 		}
 	}
+	var conflictName string
+	for rel := range got {
+		if strings.Contains(rel, ".conflict-") {
+			conflictName = rel
+		}
+	}
 	for _, d := range []*daemon{a, b} {
 		waitFor(t, d.name+" reporting the conflict", 30*time.Second, func() bool {
 			return strings.Contains(d.mustCtl("status"), "conflit")
 		})
+		waitFor(t, d.name+" notifying the conflict", 30*time.Second, func() bool {
+			return strings.Contains(d.notifications(), "conflit") && strings.Contains(d.notifications(), conflictName)
+		})
+	}
+	// Keeping both versions settles the conflict on both devices.
+	out := b.mustCtl("resolve", "f", conflictName, "--keep", "both")
+	if !strings.Contains(out, "Conflit résolu") {
+		t.Fatalf("resolve: %s", out)
+	}
+	for _, d := range []*daemon{a, b} {
+		waitFor(t, d.name+" without conflict", 30*time.Second, func() bool {
+			return !strings.Contains(d.mustCtl("status"), "conflit")
+		})
+	}
+	waitSame(t, a, b, 30*time.Second)
+	if n := len(tree(a.folder)); n != 2 {
+		t.Fatalf("both versions must remain: %v", tree(a.folder))
 	}
 }
 

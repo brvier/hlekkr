@@ -1,0 +1,116 @@
+# API locale
+
+Le démon expose une API HTTP/JSON sur un socket Unix, `$XDG_RUNTIME_DIR/hlekkr.sock`, avec les
+droits `0600` : seul l'utilisateur qui lance le démon y a accès. Il n'y a pas d'authentification
+en plus ; aucune API n'écoute sur le réseau.
+
+`hlekkrctl` en est le client, et `hlekkrctl --json …` affiche les réponses telles quelles. Le
+panneau Omarchy l'utilise de cette façon ; l'application Android appelle les mêmes routes par
+`mobile.Call` sans passer par un socket.
+
+```sh
+curl --unix-socket "$XDG_RUNTIME_DIR/hlekkr.sock" http://x/status
+```
+
+En cas d'échec, la réponse a un code 4xx ou 5xx et le corps `{"error": "…"}` :
+
+| Code | Cas |
+|---|---|
+| 400 | corps ou paramètre invalide, demande refusée (dossier partagé avec un appareil non fiable avant la phase 4, jeton d'appairage refusé par l'autre appareil, déjà configuré) |
+| 404 | dossier, appareil ou fichier inconnu |
+| 500 | erreur interne (écriture de la configuration, des clés) |
+
+## État
+
+| Route | Réponse |
+|---|---|
+| `GET /status` | état global : `state` (`ok`, `syncing`, `warning`, `error`), `deviceId`, `name`, `version`, nombre de dossiers et d'appareils, `problems`, `offered` (dossiers proposés par un pair et absents ici), `listen` |
+| `GET /folders` | liste des dossiers (voir ci-dessous) |
+| `GET /folders/{id}` | un dossier |
+| `GET /devices` | liste des appareils : `id`, `name`, `trust`, `hub`, `addresses`, `connected`, `address`, `lastSeen`, `problem`, `introducedBy` |
+| `GET /events?since=N&follow=1` | événements, une ligne JSON par événement (`application/x-ndjson`) ; avec `follow`, la connexion reste ouverte et une ligne vide est envoyée toutes les 30 s |
+
+Un dossier contient sa configuration (`id`, `label`, `path`, `type`, `devices`, `paused`), son
+état (`state`, `localFiles`, `localBytes`, `needFiles`, `needBytes`, `needDeletions`,
+`pendingDeletions`, `errors`, `conflicts`, `lastScan`, `lastSync`), `waiting` (éléments attendus
+de chaque appareil absent), `keyGeneration` (0 tant qu'aucune clé n'est connue) et les
+informations de progression (`lastProgress`, `lastPull*`).
+
+### Problèmes
+
+Chaque problème a `level` (`warning` ou `error`), `kind`, `message`, et selon le cas `folder`,
+`name`, `device`, `since` et `action` (la commande qui le résout).
+
+| `kind` | Signification | `action` |
+|---|---|---|
+| `root-missing` | la racine du dossier n'existe plus (disque non monté ?) ; rien n'est propagé | — (le dossier reprend seul) |
+| `folder-error` | le dossier ne peut pas être ouvert | — |
+| `mass-deletion` | suppressions en attente de confirmation (`SPEC.md` §8) | `confirm-deletions` |
+| `file-error` | un fichier ne peut être ni lu ni écrit | — |
+| `conflict` | copie de conflit présente | `resolve-conflict` |
+| `waiting-peer` | des changements attendent un appareil absent depuis plus de `waiting_peer_hours` | — |
+| `stale-device` | appareil non vu depuis plus de `stale_device_days` | — |
+| `protocol-incompatible` | l'appareil parle une version de protocole incompatible | — |
+| `stalled` | des éléments à recevoir d'un appareil connecté n'avancent plus depuis 10 min | — |
+| `untrusted-statement` | une annonce ou une révocation signée par un appareil non fiable a été ignorée | `dismiss` |
+| `key-rotation-needed` | un appareil de confiance qui connaissait la clé du dossier a été révoqué | `rotate-key` |
+| `self-revoked` | un membre du groupe a révoqué cet appareil | `dismiss` |
+
+`hub-unreachable` (phase 3), `vault-tampered` et `no-recovery-sheet` (phase 4) s'ajouteront.
+
+## Dossiers
+
+| Route | Corps | Effet |
+|---|---|---|
+| `POST /folders` | `{"id", "path", "label"?, "type"?, "devices"?, "ignore"?}` | ajoute un dossier ; pour un dossier proposé, `devices` et `label` reprennent ceux de la proposition |
+| `DELETE /folders/{id}` | — | arrête la synchronisation ; les fichiers restent |
+| `POST /folders/{id}/rescan` | — | rescan immédiat |
+| `POST /folders/{id}/confirm-deletions` | — | applique la suppression massive en attente |
+| `POST /folders/{id}/pause`, `…/resume` | — | suspend ou reprend |
+| `POST /folders/{id}/devices` | `{"device"}` | partage le dossier avec un appareil |
+| `DELETE /folders/{id}/devices/{device}` | — | retire le partage |
+| `POST /folders/{id}/rotate-key` | — | crée une nouvelle génération de clé et la transmet aux appareils de confiance ; répond `{"generation"}` |
+
+## Conflits et avertissements
+
+| Route | Corps | Effet |
+|---|---|---|
+| `POST /conflicts/resolve` | `{"folder", "name", "keep"}` | `name` est la copie de conflit ; `keep` vaut `original`, `conflict` ou `both`. Ce qui est écarté va dans la corbeille ; `both` renomme la copie sans le marqueur de conflit. Répond `{"kept"}` |
+| `POST /problems/dismiss` | `{"kind", "folder"?, "device"?}` | efface les avertissements déjà lus de ce type ; répond `{"removed"}` |
+
+## Appareils et appairage
+
+| Route | Corps | Effet |
+|---|---|---|
+| `POST /devices` | `{"id", "name"?, "addresses"?, "trust"?}` | déclare un appareil à la main |
+| `DELETE /devices/{id}` | — | révoque l'appareil : la révocation signée est transmise à tout le groupe |
+| `POST /pairing` | `{"kind"?, "trust"?, "folders"?}` | crée un jeton : `kind` vaut `pair` (défaut, cet appareil invite) ou `join` (cet appareil, sans caméra, demande à être adopté). Répond `{"kind", "payload", "expires", "qr": {"size", "rows"}, "svg"}` ; `rows` est la matrice du QR code, une chaîne de `0` et `1` par ligne, zone de silence comprise |
+| `DELETE /pairing` | — | annule les jetons en cours |
+| `POST /pairing/use` | `{"payload"}` | utilise la chaîne `hlekkr://pair?…` d'un autre appareil ; répond `{"device", "name", "trust", "selfTrust", "already"}` |
+| `POST /pairing/adopt` | `{"payload", "trust"?, "folders"?}` | adopte l'appareil qui a affiché `hlekkr://join?…` |
+
+Un jeton vaut 5 minutes et ne sert qu'une fois ; une tentative avec un mauvais jeton ne le
+consomme pas. `trust` vaut `trusted` (défaut) ou `untrusted`. Jusqu'à la phase 4, un appareil non
+fiable ne peut recevoir aucun dossier : un jeton qui lui en partage est refusé. La
+construction est décrite dans `docs/CRYPTO.md` §4 et §5.
+
+## Événements
+
+Chaque événement a `id` (croissant), `type`, `time`, et selon le cas `folder`, `name`,
+`device`, `message`, `data`. Types :
+
+- démon : `started` ;
+- dossiers : `folder-added`, `folder-removed`, `folder-paused`, `folder-resumed`,
+  `folder-devices-changed`, `folder-offered`, `folder-state`, `folder-error`, `watch-error` ;
+- synchronisation : `local-index-changed`, `item-synced`, `remote-entry-rejected`, `conflict`,
+  `conflict-resolved`, `file-error`, `mass-deletion-pending`, `mass-deletion-confirmed` ;
+- appareils : `device-added`, `device-connected`, `device-disconnected`, `device-rejected`,
+  `unexpected-peer`, `protocol-incompatible`, `pairing-created`, `device-paired`,
+  `pairing-refused`, `device-introduced`, `device-revoked`, `self-revoked`,
+  `untrusted-statement`, `statement-rejected` ;
+- clés : `folder-key-received`, `folder-key-conflict`, `folder-key-rejected`,
+  `key-rotation-needed`, `key-rotated`.
+
+Le démon envoie aussi une notification de bureau (`notify-send`) pour chaque nouveau problème
+présent deux contrôles de suite, et pour les appairages et révocations (option
+`-notify-command`, vide pour désactiver).

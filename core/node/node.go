@@ -8,17 +8,22 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"hlekkr/core/brand"
 	"hlekkr/core/config"
+	"hlekkr/core/discovery"
 	"hlekkr/core/identity"
 	"hlekkr/core/model"
+	"hlekkr/core/pairing"
 	"hlekkr/core/protocol"
 )
 
@@ -33,6 +38,11 @@ type Options struct {
 	Session protocol.SessionOptions
 	// DialBackoffMax caps the reconnection delay.
 	DialBackoffMax time.Duration
+	// DiscoveryInterval overrides the period of local discovery queries.
+	DiscoveryInterval time.Duration
+	// ProtocolMin and ProtocolMax override the advertised protocol
+	// versions (compatibility tests).
+	ProtocolMin, ProtocolMax uint32
 }
 
 // Node is a running device.
@@ -60,8 +70,26 @@ type Node struct {
 	rejected   map[identity.DeviceID]time.Time
 	firstKnown map[identity.DeviceID]time.Time
 	started    time.Time
+	// discovered: addresses found by local discovery, with the last time
+	// each was seen.
+	discovered map[identity.DeviceID]map[string]time.Time
+	// disc is the local discovery service, nil when disabled.
+	disc *discovery.Service
+	// notices are problems caused by past events, kept until dismissed.
+	notices map[string]Problem
+	// ignoredStatements are hashes of untrusted statements already
+	// reported, oldest first: a statement relayed again stays quiet.
+	ignoredStatements []string
+	keyRotation       map[string]rotationNeed
 
 	connMu sync.Mutex // serializes session registration (deduplication)
+
+	group   *pairing.Group
+	groupMu sync.Mutex // serializes statement processing
+	tokens  *pairing.Tokens
+
+	keysMu     sync.Mutex
+	folderKeys map[string]*folderKey
 }
 
 // New loads the configuration and identity. Nothing runs before Start.
@@ -85,21 +113,35 @@ func New(opts Options) (*Node, error) {
 	}
 	n := &Node{
 		paths: opts.Paths, log: opts.Log, opts: opts, id: id, cfg: cfg,
-		bus:        newEventBus(),
-		runners:    map[string]*runner{},
-		openErrs:   map[string]string{},
-		dialers:    map[identity.DeviceID]*dialer{},
-		sessions:   map[identity.DeviceID]*sessionEntry{},
-		incompat:   map[identity.DeviceID]string{},
-		rejected:   map[identity.DeviceID]time.Time{},
-		firstKnown: map[identity.DeviceID]time.Time{},
+		bus:         newEventBus(),
+		runners:     map[string]*runner{},
+		openErrs:    map[string]string{},
+		dialers:     map[identity.DeviceID]*dialer{},
+		sessions:    map[identity.DeviceID]*sessionEntry{},
+		incompat:    map[identity.DeviceID]string{},
+		rejected:    map[identity.DeviceID]time.Time{},
+		firstKnown:  map[identity.DeviceID]time.Time{},
+		discovered:  map[identity.DeviceID]map[string]time.Time{},
+		notices:     map[string]Problem{},
+		keyRotation: map[string]rotationNeed{},
+		group:       pairing.NewGroup(pairing.KeysOf(id)),
+		folderKeys:  map[string]*folderKey{},
 	}
+	n.tokens = pairing.NewTokens(n.now)
 	if created {
 		n.log.Info("new device identity created", "id", id.ID.String())
 	}
+	if err := n.loadFolderKeys(); err != nil {
+		return nil, err
+	}
+	n.loadGroup()
 	n.model = model.New(id.ID, cfg.Device.Name, n.now, model.Hooks{
 		FolderNeedsPull: n.folderNeedsPull,
 		Event:           n.bus.Publish,
+		Statements:      n.handleStatements,
+		GroupStatements: n.group.Statements,
+		FolderKeys:      n.receiveFolderKeys,
+		KeysFor:         n.keysFor,
 	}, n.log)
 	for _, p := range cfg.Peers {
 		n.applyPeer(p)
@@ -176,8 +218,38 @@ func (n *Node) Start(ctx context.Context) error {
 	}
 	n.wg.Add(1)
 	go n.housekeeping()
+	n.startDiscovery(cfg)
 	n.publish(model.Event{Type: "started", Device: n.id.ID.String(), Message: brand.Version})
 	return nil
+}
+
+// startDiscovery runs mDNS: browsing always, announcing only when this
+// device listens on every interface (an address bound to one host is not
+// reachable through what the LAN sees).
+func (n *Node) startDiscovery(cfg *config.Config) {
+	if cfg.Device.LocalDiscovery != nil && !*cfg.Device.LocalDiscovery {
+		return
+	}
+	port := 0
+	for _, a := range n.ListenAddrs() {
+		host, p, err := net.SplitHostPort(a)
+		if ip := net.ParseIP(host); err == nil && ip != nil && ip.IsUnspecified() {
+			port, _ = strconv.Atoi(p)
+			break
+		}
+	}
+	svc := discovery.New(discovery.Config{Self: n.id.ID, Port: port, Found: n.deviceFound, Log: n.log,
+		Interval: n.opts.DiscoveryInterval})
+	n.mu.Lock()
+	n.disc = svc
+	n.mu.Unlock()
+	n.wg.Add(1)
+	go func() {
+		defer n.wg.Done()
+		if err := svc.Run(n.ctx); err != nil {
+			n.log.Warn("local discovery disabled", "err", err)
+		}
+	}()
 }
 
 func (n *Node) startFolder(fc config.Folder) {
@@ -340,37 +412,94 @@ func (n *Node) AddPeer(p config.Peer) error {
 	return nil
 }
 
-// RemovePeer forgets a device and removes it from every folder.
-func (n *Node) RemovePeer(id identity.DeviceID) error {
-	n.cfgMu.Lock()
-	defer n.cfgMu.Unlock()
-	var changed []config.Folder
-	_, err := n.updateConfig(func(c *config.Config) error {
-		if _, ok := c.Peer(id); !ok {
-			return fmt.Errorf("%w: device %s", ErrNotFound, id.Short())
-		}
-		c.Peers = slices.DeleteFunc(c.Peers, func(p config.Peer) bool { return p.ID == id.String() })
-		for i := range c.Folders {
-			before := len(c.Folders[i].Devices)
-			c.Folders[i].Devices = slices.DeleteFunc(c.Folders[i].Devices, func(d string) bool { return d == id.String() })
-			if len(c.Folders[i].Devices) != before {
-				changed = append(changed, c.Folders[i])
+// ShareFolder adds devices to a folder.
+func (n *Node) ShareFolder(folder string, ids ...identity.DeviceID) error {
+	return n.setFolderDevices(folder, func(devs []string) ([]string, error) {
+		for _, id := range ids {
+			if !n.model.IsKnown(id) {
+				return nil, fmt.Errorf("%w: device %s", ErrNotFound, id.Short())
+			}
+			if !slices.Contains(devs, id.String()) {
+				devs = append(devs, id.String())
 			}
 		}
+		return devs, nil
+	})
+}
+
+// UnshareFolder removes a device from a folder.
+func (n *Node) UnshareFolder(folder string, id identity.DeviceID) error {
+	return n.setFolderDevices(folder, func(devs []string) ([]string, error) {
+		return slices.DeleteFunc(devs, func(d string) bool { return d == id.String() }), nil
+	})
+}
+
+func (n *Node) setFolderDevices(folder string, fn func([]string) ([]string, error)) error {
+	n.cfgMu.Lock()
+	defer n.cfgMu.Unlock()
+	var fc config.Folder
+	_, err := n.updateConfig(func(c *config.Config) error {
+		f, ok := c.Folder(folder)
+		if !ok {
+			return fmt.Errorf("%w: folder %s", ErrNotFound, folder)
+		}
+		devs, err := fn(slices.Clone(f.Devices))
+		if err != nil {
+			return err
+		}
+		if slices.Equal(devs, f.Devices) {
+			return errNoChange
+		}
+		f.Devices = devs
+		fc = *f
 		return nil
 	})
+	if errors.Is(err, errNoChange) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	n.stopDialer(id)
-	n.model.RemoveDevice(id)
-	// Folders shared with the device are reopened with the new device list.
-	for _, fc := range changed {
-		n.restartFolder(fc)
-	}
-	n.publish(model.Event{Type: "device-removed", Device: id.String()})
+	n.restartFolder(fc)
+	n.publish(model.Event{Type: "folder-devices-changed", Folder: folder, Count: len(fc.Devices)})
 	return nil
 }
+
+// SetPaused pauses or resumes a folder.
+func (n *Node) SetPaused(folder string, paused bool) error {
+	n.cfgMu.Lock()
+	defer n.cfgMu.Unlock()
+	var fc config.Folder
+	_, err := n.updateConfig(func(c *config.Config) error {
+		f, ok := c.Folder(folder)
+		if !ok {
+			return fmt.Errorf("%w: folder %s", ErrNotFound, folder)
+		}
+		if f.Paused == paused {
+			return errNoChange
+		}
+		f.Paused = paused
+		fc = *f
+		return nil
+	})
+	if errors.Is(err, errNoChange) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	n.restartFolder(fc)
+	typ := "folder-resumed"
+	if paused {
+		typ = "folder-paused"
+	}
+	n.publish(model.Event{Type: typ, Folder: folder})
+	return nil
+}
+
+// RemovePeer revokes a device: it is removed here and the signed revocation
+// removes it from every member (SPEC.md §5).
+func (n *Node) RemovePeer(id identity.DeviceID) error { return n.RevokePeer(id) }
 
 // AddFolder adds a folder and starts it.
 func (n *Node) AddFolder(f config.Folder) error {
@@ -378,6 +507,23 @@ func (n *Node) AddFolder(f config.Folder) error {
 	defer n.cfgMu.Unlock()
 	if _, err := n.runner(f.ID); err == nil {
 		return fmt.Errorf("folder %s already exists", f.ID)
+	}
+	// Accepting a folder a peer proposes: share it back with the peer by
+	// default, and wait for its key instead of creating one.
+	offered := false
+	for _, o := range n.model.Offered() {
+		if o.ID == f.ID {
+			offered = true
+			if len(f.Devices) == 0 {
+				f.Devices = []string{o.Device}
+			}
+			if f.Label == "" {
+				f.Label = o.Label
+			}
+		}
+	}
+	if err := n.ensureFolderKey(f.ID, offered); err != nil {
+		return err
 	}
 	c, err := n.updateConfig(func(c *config.Config) error {
 		if _, ok := c.Folder(f.ID); ok {
@@ -438,8 +584,12 @@ func (n *Node) restartFolder(fc config.Folder) {
 // ---------------------------------------------------------------- state
 
 type persisted struct {
-	LastSeen   map[string]time.Time `json:"lastSeen"`
-	FirstKnown map[string]time.Time `json:"firstKnown"`
+	LastSeen    map[string]time.Time    `json:"lastSeen"`
+	FirstKnown  map[string]time.Time    `json:"firstKnown"`
+	Notices     []Problem               `json:"notices,omitempty"`
+	KeyRotation map[string]rotationNeed `json:"keyRotation,omitempty"`
+	// IgnoredStatements: hashes of untrusted statements already reported.
+	IgnoredStatements []string `json:"ignoredStatements,omitempty"`
 }
 
 func (n *Node) statePath() string { return filepath.Join(n.paths.StateDir, "state.json") }
@@ -463,6 +613,13 @@ func (n *Node) loadState() {
 			n.firstKnown[id] = t
 		}
 	}
+	for _, pr := range p.Notices {
+		n.notices[noticeKey(pr)] = pr
+	}
+	for f, r := range p.KeyRotation {
+		n.keyRotation[f] = r
+	}
+	n.ignoredStatements = p.IgnoredStatements
 }
 
 func (n *Node) saveState() {
@@ -476,6 +633,14 @@ func (n *Node) saveState() {
 	for id, t := range n.firstKnown {
 		p.FirstKnown[id.String()] = t
 	}
+	for _, pr := range n.notices {
+		p.Notices = append(p.Notices, pr)
+	}
+	slices.SortFunc(p.Notices, func(a, b Problem) int { return strings.Compare(noticeKey(a), noticeKey(b)) })
+	if len(n.keyRotation) > 0 {
+		p.KeyRotation = maps.Clone(n.keyRotation)
+	}
+	p.IgnoredStatements = slices.Clone(n.ignoredStatements)
 	n.mu.Unlock()
 	b, _ := json.MarshalIndent(p, "", "  ")
 	tmp := n.statePath() + ".tmp"
@@ -497,4 +662,49 @@ func (n *Node) housekeeping() {
 			n.saveState()
 		}
 	}
+}
+
+// ---------------------------------------------------------------- notices
+
+func noticeKey(p Problem) string { return p.Kind + "|" + p.Folder + "|" + p.Device }
+
+// addNotice records a problem caused by an event; it stays until dismissed.
+func (n *Node) addNotice(p Problem) {
+	n.mu.Lock()
+	n.notices[noticeKey(p)] = p
+	n.mu.Unlock()
+	n.saveState()
+}
+
+// Dismiss removes the notices matching kind and, when not empty, folder and
+// device. It returns how many were removed.
+func (n *Node) Dismiss(kind, folder, device string) int {
+	n.mu.Lock()
+	removed := 0
+	for k, p := range n.notices {
+		if p.Kind == kind && (folder == "" || p.Folder == folder) && (device == "" || p.Device == device) {
+			delete(n.notices, k)
+			removed++
+		}
+	}
+	n.mu.Unlock()
+	if removed > 0 {
+		n.saveState()
+	}
+	return removed
+}
+
+// ResolveConflict settles a conflict copy (engine.KeepOriginal,
+// KeepConflict or KeepBoth) and returns the name kept.
+func (n *Node) ResolveConflict(folder, name, keep string) (string, error) {
+	r, err := n.runner(folder)
+	if err != nil {
+		return "", err
+	}
+	kept, err := r.eng.ResolveConflict(name, keep)
+	if err != nil {
+		return "", err
+	}
+	r.requestScan()
+	return kept, nil
 }

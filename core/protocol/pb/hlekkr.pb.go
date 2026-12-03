@@ -728,13 +728,19 @@ func (x *Close) GetReason() string {
 }
 
 // PairRequest is sent by the device that redeems a pairing token, only after
-// it verified the identity of its peer against the pairing payload.
+// it verified the identity of its peer against the pairing payload
+// (docs/CRYPTO.md §5).
 type PairRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Token         []byte                 `protobuf:"bytes,1,opt,name=token,proto3" json:"token,omitempty"`
-	DeviceName    string                 `protobuf:"bytes,2,opt,name=device_name,json=deviceName,proto3" json:"device_name,omitempty"`
-	Addresses     []string               `protobuf:"bytes,3,rep,name=addresses,proto3" json:"addresses,omitempty"`
-	Hub           bool                   `protobuf:"varint,4,opt,name=hub,proto3" json:"hub,omitempty"`
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	Token      []byte                 `protobuf:"bytes,1,opt,name=token,proto3" json:"token,omitempty"`
+	DeviceName string                 `protobuf:"bytes,2,opt,name=device_name,json=deviceName,proto3" json:"device_name,omitempty"`
+	Addresses  []string               `protobuf:"bytes,3,rep,name=addresses,proto3" json:"addresses,omitempty"`
+	Hub        bool                   `protobuf:"varint,4,opt,name=hub,proto3" json:"hub,omitempty"`
+	// "join" direction only: the redeemer is the group member. Trust granted
+	// to the token's creator, and statements describing the group, including
+	// the member's announcement of the creator.
+	Trust         TrustLevel         `protobuf:"varint,5,opt,name=trust,proto3,enum=hlekkr.v1.TrustLevel" json:"trust,omitempty"`
+	Statements    []*SignedStatement `protobuf:"bytes,6,rep,name=statements,proto3" json:"statements,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -795,6 +801,20 @@ func (x *PairRequest) GetHub() bool {
 		return x.Hub
 	}
 	return false
+}
+
+func (x *PairRequest) GetTrust() TrustLevel {
+	if x != nil {
+		return x.Trust
+	}
+	return TrustLevel_TRUST_UNSPECIFIED
+}
+
+func (x *PairRequest) GetStatements() []*SignedStatement {
+	if x != nil {
+		return x.Statements
+	}
+	return nil
 }
 
 type PairResponse struct {
@@ -2246,13 +2266,17 @@ const file_core_protocol_pb_hlekkr_proto_rawDesc = "" +
 	"\x0erecovery_proof\x18\b \x01(\fR\rrecoveryProof\"\x06\n" +
 	"\x04Ping\"\x1f\n" +
 	"\x05Close\x12\x16\n" +
-	"\x06reason\x18\x01 \x01(\tR\x06reason\"t\n" +
+	"\x06reason\x18\x01 \x01(\tR\x06reason\"\xdd\x01\n" +
 	"\vPairRequest\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\fR\x05token\x12\x1f\n" +
 	"\vdevice_name\x18\x02 \x01(\tR\n" +
 	"deviceName\x12\x1c\n" +
 	"\taddresses\x18\x03 \x03(\tR\taddresses\x12\x10\n" +
-	"\x03hub\x18\x04 \x01(\bR\x03hub\"\xe4\x01\n" +
+	"\x03hub\x18\x04 \x01(\bR\x03hub\x12+\n" +
+	"\x05trust\x18\x05 \x01(\x0e2\x15.hlekkr.v1.TrustLevelR\x05trust\x12:\n" +
+	"\n" +
+	"statements\x18\x06 \x03(\v2\x1a.hlekkr.v1.SignedStatementR\n" +
+	"statements\"\xe4\x01\n" +
 	"\fPairResponse\x12\x1a\n" +
 	"\baccepted\x18\x01 \x01(\bR\baccepted\x12+\n" +
 	"\x05trust\x18\x02 \x01(\x0e2\x15.hlekkr.v1.TrustLevelR\x05trust\x12:\n" +
@@ -2465,30 +2489,32 @@ var file_core_protocol_pb_hlekkr_proto_depIdxs = []int32{
 	7,  // 10: hlekkr.v1.Message.ping:type_name -> hlekkr.v1.Ping
 	8,  // 11: hlekkr.v1.Message.close:type_name -> hlekkr.v1.Close
 	27, // 12: hlekkr.v1.Message.vault_purge:type_name -> hlekkr.v1.VaultPurge
-	0,  // 13: hlekkr.v1.PairResponse.trust:type_name -> hlekkr.v1.TrustLevel
-	11, // 14: hlekkr.v1.PairResponse.statements:type_name -> hlekkr.v1.SignedStatement
-	4,  // 15: hlekkr.v1.StatementBody.kind:type_name -> hlekkr.v1.StatementBody.Kind
-	0,  // 16: hlekkr.v1.StatementBody.trust:type_name -> hlekkr.v1.TrustLevel
-	11, // 17: hlekkr.v1.DeviceAnnounce.statement:type_name -> hlekkr.v1.SignedStatement
-	11, // 18: hlekkr.v1.DeviceRevoke.statement:type_name -> hlekkr.v1.SignedStatement
-	1,  // 19: hlekkr.v1.ClusterFolder.type:type_name -> hlekkr.v1.FolderType
-	15, // 20: hlekkr.v1.ClusterFolder.keys:type_name -> hlekkr.v1.FolderKey
-	16, // 21: hlekkr.v1.ClusterConfig.folders:type_name -> hlekkr.v1.ClusterFolder
-	11, // 22: hlekkr.v1.ClusterConfig.statements:type_name -> hlekkr.v1.SignedStatement
-	18, // 23: hlekkr.v1.Vector.counters:type_name -> hlekkr.v1.Counter
-	2,  // 24: hlekkr.v1.FileInfo.type:type_name -> hlekkr.v1.FileType
-	19, // 25: hlekkr.v1.FileInfo.version:type_name -> hlekkr.v1.Vector
-	20, // 26: hlekkr.v1.FileInfo.blocks:type_name -> hlekkr.v1.BlockInfo
-	21, // 27: hlekkr.v1.IndexUpdate.files:type_name -> hlekkr.v1.FileInfo
-	19, // 28: hlekkr.v1.Envelope.version:type_name -> hlekkr.v1.Vector
-	23, // 29: hlekkr.v1.Envelope.blocks:type_name -> hlekkr.v1.EncryptedBlock
-	25, // 30: hlekkr.v1.SealedIndexUpdate.files:type_name -> hlekkr.v1.SealedFile
-	3,  // 31: hlekkr.v1.BlockResponse.error:type_name -> hlekkr.v1.BlockError
-	32, // [32:32] is the sub-list for method output_type
-	32, // [32:32] is the sub-list for method input_type
-	32, // [32:32] is the sub-list for extension type_name
-	32, // [32:32] is the sub-list for extension extendee
-	0,  // [0:32] is the sub-list for field type_name
+	0,  // 13: hlekkr.v1.PairRequest.trust:type_name -> hlekkr.v1.TrustLevel
+	11, // 14: hlekkr.v1.PairRequest.statements:type_name -> hlekkr.v1.SignedStatement
+	0,  // 15: hlekkr.v1.PairResponse.trust:type_name -> hlekkr.v1.TrustLevel
+	11, // 16: hlekkr.v1.PairResponse.statements:type_name -> hlekkr.v1.SignedStatement
+	4,  // 17: hlekkr.v1.StatementBody.kind:type_name -> hlekkr.v1.StatementBody.Kind
+	0,  // 18: hlekkr.v1.StatementBody.trust:type_name -> hlekkr.v1.TrustLevel
+	11, // 19: hlekkr.v1.DeviceAnnounce.statement:type_name -> hlekkr.v1.SignedStatement
+	11, // 20: hlekkr.v1.DeviceRevoke.statement:type_name -> hlekkr.v1.SignedStatement
+	1,  // 21: hlekkr.v1.ClusterFolder.type:type_name -> hlekkr.v1.FolderType
+	15, // 22: hlekkr.v1.ClusterFolder.keys:type_name -> hlekkr.v1.FolderKey
+	16, // 23: hlekkr.v1.ClusterConfig.folders:type_name -> hlekkr.v1.ClusterFolder
+	11, // 24: hlekkr.v1.ClusterConfig.statements:type_name -> hlekkr.v1.SignedStatement
+	18, // 25: hlekkr.v1.Vector.counters:type_name -> hlekkr.v1.Counter
+	2,  // 26: hlekkr.v1.FileInfo.type:type_name -> hlekkr.v1.FileType
+	19, // 27: hlekkr.v1.FileInfo.version:type_name -> hlekkr.v1.Vector
+	20, // 28: hlekkr.v1.FileInfo.blocks:type_name -> hlekkr.v1.BlockInfo
+	21, // 29: hlekkr.v1.IndexUpdate.files:type_name -> hlekkr.v1.FileInfo
+	19, // 30: hlekkr.v1.Envelope.version:type_name -> hlekkr.v1.Vector
+	23, // 31: hlekkr.v1.Envelope.blocks:type_name -> hlekkr.v1.EncryptedBlock
+	25, // 32: hlekkr.v1.SealedIndexUpdate.files:type_name -> hlekkr.v1.SealedFile
+	3,  // 33: hlekkr.v1.BlockResponse.error:type_name -> hlekkr.v1.BlockError
+	34, // [34:34] is the sub-list for method output_type
+	34, // [34:34] is the sub-list for method input_type
+	34, // [34:34] is the sub-list for extension type_name
+	34, // [34:34] is the sub-list for extension extendee
+	0,  // [0:34] is the sub-list for field type_name
 }
 
 func init() { file_core_protocol_pb_hlekkr_proto_init() }

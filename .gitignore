@@ -1,5 +1,6 @@
 # Go build output
 /bin/
+/dist/
 *.test
 *.out
 /sim/testdata/failures/
@@ -19,3 +20,9 @@
 .idea/
 *.swp
 .claude/settings.local.json
+
+# makepkg
+/packaging/arch/*.tar.gz
+/packaging/arch/*.pkg.tar.zst
+/packaging/arch/src/
+/packaging/arch/pkg/

@@ -97,6 +97,18 @@ type Hooks struct {
 	// Async runs fn, possibly in another goroutine. The simulator runs it
 	// inline to stay deterministic.
 	Async func(fn func())
+	// Statements receives signed statements from a peer (announcements,
+	// revocations), alone or carried by a cluster configuration.
+	Statements func(from identity.DeviceID, sts []*pb.SignedStatement)
+	// GroupStatements returns the statements to include in every cluster
+	// configuration.
+	GroupStatements func() []*pb.SignedStatement
+	// FolderKeys receives the folder keys sent by a peer for a folder
+	// configured here.
+	FolderKeys func(from identity.DeviceID, folder string, keys []*pb.FolderKey, generation uint32)
+	// KeysFor returns the keys of a folder to send to a device (none for an
+	// untrusted device).
+	KeysFor func(to identity.DeviceID, folder string) ([]*pb.FolderKey, uint32)
 }
 
 type folder struct {
@@ -153,6 +165,18 @@ func New(me identity.DeviceID, name string, now func() time.Time, hooks Hooks, l
 	}
 	if hooks.Event == nil {
 		hooks.Event = func(Event) {}
+	}
+	if hooks.Statements == nil {
+		hooks.Statements = func(identity.DeviceID, []*pb.SignedStatement) {}
+	}
+	if hooks.GroupStatements == nil {
+		hooks.GroupStatements = func() []*pb.SignedStatement { return nil }
+	}
+	if hooks.FolderKeys == nil {
+		hooks.FolderKeys = func(identity.DeviceID, string, []*pb.FolderKey, uint32) {}
+	}
+	if hooks.KeysFor == nil {
+		hooks.KeysFor = func(identity.DeviceID, string) ([]*pb.FolderKey, uint32) { return nil, 0 }
 	}
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
@@ -318,7 +342,7 @@ func (m *Model) AddFolder(spec FolderSpec, eng *engine.Folder) {
 		cc := p.lastCC
 		m.mu.Unlock()
 		if cc != nil {
-			if err := m.handleClusterConfig(p.conn, cc); err != nil {
+			if err := m.processClusterConfig(p.conn, cc, true); err != nil {
 				m.log.Warn("replay cluster config", "device", p.conn.DeviceID().Short(), "err", err)
 			}
 		}
@@ -390,7 +414,13 @@ func (m *Model) Offered() []OfferedFolder {
 	return out
 }
 
+// sharedWith reports whether a folder's data may be exchanged with a device.
+// Never with an untrusted device: it will only get sealed data, in vault
+// mode (SPEC.md §14, phase 4). Called with m.mu held.
 func (m *Model) sharedWith(f *folder, id identity.DeviceID) bool {
+	if d := m.devices[id]; d == nil || d.Trust != Trusted {
+		return false
+	}
 	return slices.Contains(f.spec.Devices, id)
 }
 
@@ -503,11 +533,13 @@ func (m *Model) sendClusterConfig(c PeerConn) {
 			PeerIndexId:     peerIdx,
 			PeerMaxSequence: peerSeq,
 		}
+		cf.Keys, cf.KeyGeneration = m.hooks.KeysFor(id, x.id)
 		for _, d := range x.f.spec.Devices {
 			cf.Devices = append(cf.Devices, bytes.Clone(d[:]))
 		}
 		cc.Folders = append(cc.Folders, cf)
 	}
+	cc.Statements = m.hooks.GroupStatements()
 	if err := c.Send(&pb.Message{Body: &pb.Message_ClusterConfig{ClusterConfig: cc}}); err != nil {
 		m.log.Debug("send cluster config", "device", id.Short(), "err", err)
 	}
@@ -531,7 +563,17 @@ func (m *Model) OnMessage(c PeerConn, msg *pb.Message) error {
 		return m.handleClusterConfig(c, b.ClusterConfig)
 	case *pb.Message_IndexUpdate:
 		return m.handleIndexUpdate(c, b.IndexUpdate)
+	case *pb.Message_DeviceAnnounce:
+		m.hooks.Statements(c.DeviceID(), []*pb.SignedStatement{b.DeviceAnnounce.Statement})
+		return nil
+	case *pb.Message_DeviceRevoke:
+		m.hooks.Statements(c.DeviceID(), []*pb.SignedStatement{b.DeviceRevoke.Statement})
+		return nil
 	case *pb.Message_Ping, *pb.Message_Close:
+		return nil
+	case *pb.Message_PairRequest:
+		// A device we already know tries to pair: it reads our cluster
+		// configuration as "already paired" (docs/CRYPTO.md §5).
 		return nil
 	default:
 		return fmt.Errorf("unexpected message %T", msg.Body)
@@ -539,6 +581,14 @@ func (m *Model) OnMessage(c PeerConn, msg *pb.Message) error {
 }
 
 func (m *Model) handleClusterConfig(c PeerConn, cc *pb.ClusterConfig) error {
+	return m.processClusterConfig(c, cc, false)
+}
+
+// processClusterConfig applies a peer's cluster configuration. A replay
+// (folder added after the configuration was received) skips the statements:
+// they were handled when the configuration arrived, and the replay may run
+// while they are being applied.
+func (m *Model) processClusterConfig(c PeerConn, cc *pb.ClusterConfig, replay bool) error {
 	id := c.DeviceID()
 	m.mu.Lock()
 	p, ok := m.peers[id]
@@ -553,7 +603,13 @@ func (m *Model) handleClusterConfig(c PeerConn, cc *pb.ClusterConfig) error {
 		folder string
 		seq    uint64
 	}
+	type keys struct {
+		folder string
+		keys   []*pb.FolderKey
+		gen    uint32
+	}
 	var starts []start
+	var received []keys
 	var drops []*engine.Folder
 	remoteFolders := map[string]bool{}
 	for _, cf := range cc.Folders {
@@ -568,6 +624,9 @@ func (m *Model) handleClusterConfig(c PeerConn, cc *pb.ClusterConfig) error {
 		}
 		if !m.sharedWith(f, id) {
 			continue
+		}
+		if len(cf.Keys) > 0 {
+			received = append(received, keys{cf.Id, cf.Keys, cf.KeyGeneration})
 		}
 		if _, started := p.sent[cf.Id]; started {
 			continue
@@ -594,6 +653,12 @@ func (m *Model) handleClusterConfig(c PeerConn, cc *pb.ClusterConfig) error {
 		p.sent[s.folder] = s.seq
 	}
 	m.mu.Unlock()
+	if len(cc.Statements) > 0 && !replay {
+		m.hooks.Statements(id, cc.Statements)
+	}
+	for _, k := range received {
+		m.hooks.FolderKeys(id, k.folder, k.keys, k.gen)
+	}
 	for _, e := range drops {
 		if err := e.DropRemote(id); err != nil {
 			return err
@@ -691,6 +756,39 @@ func (m *Model) HandleBlockRequest(from identity.DeviceID, req *pb.BlockRequest)
 	}
 	resp.Data = data
 	return resp
+}
+
+// Broadcast sends a message to every connected peer except one.
+func (m *Model) Broadcast(msg *pb.Message, except identity.DeviceID) {
+	m.mu.Lock()
+	var conns []PeerConn
+	for id, p := range m.peers {
+		if id != except {
+			conns = append(conns, p.conn)
+		}
+	}
+	m.mu.Unlock()
+	for _, c := range conns {
+		m.hooks.Async(func() {
+			if err := c.Send(msg); err != nil {
+				m.log.Debug("broadcast", "device", c.DeviceID().Short(), "err", err)
+			}
+		})
+	}
+}
+
+// ResendClusterConfig sends a fresh cluster configuration to every connected
+// peer (folder keys or statements changed).
+func (m *Model) ResendClusterConfig() {
+	m.mu.Lock()
+	var conns []PeerConn
+	for _, p := range m.peers {
+		conns = append(conns, p.conn)
+	}
+	m.mu.Unlock()
+	for _, c := range conns {
+		m.hooks.Async(func() { m.sendClusterConfig(c) })
+	}
 }
 
 // ---------------------------------------------------------------- blocks

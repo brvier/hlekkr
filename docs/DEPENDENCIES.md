@@ -13,6 +13,8 @@ cryptographie reste dans la bibliothèque standard : aucune dépendance ci-desso
 | `golang.org/x/sys` | `core/fsys`, inotify | appels système absents de `syscall` (`utimensat` sur lien symbolique, inotify) | `syscall` gelé |
 | `github.com/BurntSushi/toml` | `core/config` | lecture et écriture de la configuration TOML (`SPEC.md` §11) ; aucune dépendance transitive | `pelletier/go-toml/v2` (équivalent, choix arbitraire) |
 | `golang.org/x/mobile` (outil `gobind`) | `mobile/` | exigé par `gomobile bind` (D3) | aucune |
+| `golang.org/x/net` | `core/discovery` | `dns/dnsmessage` (paquets mDNS) et `ipv4`/`ipv6` (adhésion aux groupes multicast par interface, interface de réception) ; mêmes auteurs que la bibliothèque standard, qui en vendorise une partie (D12) | `hashicorp/mdns`, `grandcat/zeroconf` (plus larges) ; analyse DNS maison (à fuzzer) |
+| `rsc.io/qr` | `core/pairing` | génération des QR codes d'appairage (niveau M) pour le terminal, le panneau (matrice) et le SVG ; aucune dépendance transitive | `skip2/go-qrcode` (plus gros, inactif) ; encodeur maison (Reed-Solomon à réécrire) |
 
 Dépendances transitives notables de `ncruces/go-sqlite3` : `ncruces/go-sqlite3-wasm` (SQLite
 traduit en Go), `ncruces/julianday`, `golang.org/x/sys`.

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"hlekkr/core/api"
 	"hlekkr/core/brand"
@@ -23,6 +24,10 @@ func main() {
 	flag.StringVar(&paths.Socket, "socket", paths.Socket, "local API socket")
 	level := flag.String("log-level", "info", "debug, info, warn or error")
 	version := flag.Bool("version", false, "print the version and exit")
+	notify := flag.String("notify-command", "notify-send", "command sending desktop notifications (empty: none)")
+	notifyEvery := flag.Duration("notify-interval", 5*time.Second, "how often problems are checked for notifications")
+	protoRange := flag.String("protocol-range", "", "advertised protocol versions MIN-MAX (compatibility tests only)")
+	journal := flag.String("journal-socket", journalSocket, "journald socket, used when running under systemd (empty: log to stderr)")
 	flag.Parse()
 	if *version {
 		fmt.Println(brand.DaemonName, brand.Version)
@@ -33,18 +38,30 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
-	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl}))
-	if err := run(paths, log); err != nil {
+	var handler slog.Handler = slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl})
+	if jh := newJournalHandler(lvl, *journal); jh != nil {
+		handler = jh
+	}
+	log := slog.New(handler)
+	opts := node.Options{Paths: paths, Log: log}
+	if *protoRange != "" {
+		if _, err := fmt.Sscanf(*protoRange, "%d-%d", &opts.ProtocolMin, &opts.ProtocolMax); err != nil {
+			fmt.Fprintln(os.Stderr, "protocol-range: expected MIN-MAX")
+			os.Exit(2)
+		}
+	}
+	if err := run(opts, newNotifier(*notify, log), *notifyEvery); err != nil {
 		log.Error("fatal", "err", err)
 		os.Exit(1)
 	}
 }
 
-func run(paths config.Paths, log *slog.Logger) error {
+func run(opts node.Options, nt *notifier, notifyEvery time.Duration) error {
+	paths, log := opts.Paths, opts.Log
 	if err := os.MkdirAll(paths.StateDir, 0o700); err != nil {
 		return err
 	}
-	n, err := node.New(node.Options{Paths: paths, Log: log})
+	n, err := node.New(opts)
 	if err != nil {
 		return err
 	}
@@ -56,6 +73,9 @@ func run(paths config.Paths, log *slog.Logger) error {
 	log.Info("started", "version", brand.Version, "device", n.ID().String(), "name", n.Name(), "socket", paths.Socket)
 	apiErr := make(chan error, 1)
 	go func() { apiErr <- api.Serve(ctx, n, paths.Socket) }()
+	if nt != nil {
+		go nt.run(ctx, n, notifyEvery)
+	}
 	select {
 	case <-ctx.Done():
 		log.Info("stopping")

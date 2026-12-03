@@ -1,0 +1,276 @@
+package discovery
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net"
+	"strconv"
+	"sync"
+	"time"
+
+	"golang.org/x/net/ipv4"
+	"golang.org/x/net/ipv6"
+
+	"hlekkr/core/identity"
+)
+
+var (
+	group4 = &net.UDPAddr{IP: net.IPv4(224, 0, 0, 251), Port: 5353}
+	group6 = &net.UDPAddr{IP: net.ParseIP("ff02::fb"), Port: 5353}
+)
+
+// Config configures the discovery service.
+type Config struct {
+	Self identity.DeviceID
+	// Port is the listening port to announce; 0 only browses.
+	Port int
+	// Found is called for every announcement by another device, with an
+	// address to dial. It must not block.
+	Found func(id identity.DeviceID, addr string)
+	Log   *slog.Logger
+	// Interval between periodic queries and announcements (default 1 min).
+	Interval time.Duration
+}
+
+// Service announces this device and finds the others.
+type Service struct {
+	cfg     Config
+	trigger chan struct{}
+}
+
+// New returns a service; nothing runs before Run.
+func New(cfg Config) *Service {
+	if cfg.Log == nil {
+		cfg.Log = slog.New(slog.DiscardHandler)
+	}
+	if cfg.Interval == 0 {
+		cfg.Interval = time.Minute
+	}
+	if cfg.Found == nil {
+		cfg.Found = func(identity.DeviceID, string) {}
+	}
+	return &Service{cfg: cfg, trigger: make(chan struct{}, 1)}
+}
+
+// Query asks the network for devices as soon as possible.
+func (s *Service) Query() {
+	select {
+	case s.trigger <- struct{}{}:
+	default:
+	}
+}
+
+// link is one multicast socket (IPv4 or IPv6).
+type link interface {
+	join(ifi *net.Interface)
+	read(buf []byte) (n int, src *net.UDPAddr, ifIndex int, err error)
+	send(b []byte, ifi *net.Interface) error
+	close() error
+}
+
+type link4 struct {
+	pc *ipv4.PacketConn
+	mu sync.Mutex
+}
+
+func (l *link4) join(ifi *net.Interface) { l.pc.JoinGroup(ifi, group4) }
+func (l *link4) read(buf []byte) (int, *net.UDPAddr, int, error) {
+	n, cm, src, err := l.pc.ReadFrom(buf)
+	ua, _ := src.(*net.UDPAddr)
+	idx := 0
+	if cm != nil {
+		idx = cm.IfIndex
+	}
+	return n, ua, idx, err
+}
+func (l *link4) send(b []byte, ifi *net.Interface) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if err := l.pc.SetMulticastInterface(ifi); err != nil {
+		return err
+	}
+	_, err := l.pc.WriteTo(b, nil, group4)
+	return err
+}
+func (l *link4) close() error { return l.pc.Close() }
+
+type link6 struct {
+	pc *ipv6.PacketConn
+	mu sync.Mutex
+}
+
+func (l *link6) join(ifi *net.Interface) { l.pc.JoinGroup(ifi, group6) }
+func (l *link6) read(buf []byte) (int, *net.UDPAddr, int, error) {
+	n, cm, src, err := l.pc.ReadFrom(buf)
+	ua, _ := src.(*net.UDPAddr)
+	idx := 0
+	if cm != nil {
+		idx = cm.IfIndex
+	}
+	return n, ua, idx, err
+}
+func (l *link6) send(b []byte, ifi *net.Interface) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if err := l.pc.SetMulticastInterface(ifi); err != nil {
+		return err
+	}
+	_, err := l.pc.WriteTo(b, nil, group6)
+	return err
+}
+func (l *link6) close() error { return l.pc.Close() }
+
+func openLinks() []link {
+	var links []link
+	if c, err := net.ListenMulticastUDP("udp4", nil, group4); err == nil {
+		pc := ipv4.NewPacketConn(c)
+		pc.SetControlMessage(ipv4.FlagInterface, true)
+		pc.SetMulticastLoopback(true)
+		pc.SetMulticastTTL(255)
+		links = append(links, &link4{pc: pc})
+	}
+	if c, err := net.ListenMulticastUDP("udp6", nil, group6); err == nil {
+		pc := ipv6.NewPacketConn(c)
+		pc.SetControlMessage(ipv6.FlagInterface, true)
+		pc.SetMulticastLoopback(true)
+		pc.SetMulticastHopLimit(255)
+		links = append(links, &link6{pc: pc})
+	}
+	return links
+}
+
+func multicastInterfaces() []net.Interface {
+	var out []net.Interface
+	for _, ifi := range usableInterfaces() {
+		if ifi.Flags&net.FlagMulticast != 0 {
+			out = append(out, ifi)
+		}
+	}
+	return out
+}
+
+// ErrUnavailable means no multicast socket could be opened.
+var ErrUnavailable = errors.New("discovery: no multicast socket")
+
+// Run serves until ctx ends.
+func (s *Service) Run(ctx context.Context) error {
+	links := openLinks()
+	if len(links) == 0 {
+		return ErrUnavailable
+	}
+	defer func() {
+		for _, l := range links {
+			l.close()
+		}
+	}()
+	ifaces := func() []net.Interface {
+		ifs := multicastInterfaces()
+		for _, l := range links {
+			for i := range ifs {
+				l.join(&ifs[i])
+			}
+		}
+		return ifs
+	}
+	ifs := ifaces()
+
+	var wg sync.WaitGroup
+	var lastAnswer sync.Map // interface index -> time.Time
+	for _, l := range links {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			buf := make([]byte, maxPacket)
+			for {
+				n, src, idx, err := l.read(buf)
+				if err != nil {
+					if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+						return
+					}
+					continue
+				}
+				p, err := parsePacket(buf[:n])
+				if err != nil {
+					continue
+				}
+				if p.Query && s.cfg.Port > 0 {
+					if t, ok := lastAnswer.Load(idx); !ok || time.Since(t.(time.Time)) > time.Second {
+						lastAnswer.Store(idx, time.Now())
+						if ifi, err := net.InterfaceByIndex(idx); err == nil {
+							s.announce(l, ifi)
+						}
+					}
+				}
+				if src == nil {
+					continue
+				}
+				for _, a := range p.Found {
+					if a.ID == s.cfg.Self {
+						continue
+					}
+					host := src.IP.String()
+					if src.Zone != "" {
+						host += "%" + src.Zone
+					}
+					s.cfg.Found(a.ID, net.JoinHostPort(host, strconv.Itoa(a.Port)))
+				}
+			}
+		}()
+	}
+
+	query, _ := buildQuery()
+	round := func() {
+		for _, l := range links {
+			for i := range ifs {
+				l.send(query, &ifs[i])
+				if s.cfg.Port > 0 {
+					s.announce(l, &ifs[i])
+				}
+			}
+		}
+	}
+	// RFC 6762 §8.3: announce at start, then again a little later.
+	startup := []time.Duration{0, time.Second, 3 * time.Second}
+	tick := time.NewTicker(s.cfg.Interval)
+	defer tick.Stop()
+	for {
+		var wait <-chan time.Time
+		if len(startup) > 0 {
+			wait = time.After(startup[0])
+			startup = startup[1:]
+		}
+		select {
+		case <-ctx.Done():
+			for _, l := range links {
+				l.close()
+			}
+			wg.Wait()
+			return nil
+		case <-wait:
+			round()
+		case <-tick.C:
+			ifs = ifaces()
+			round()
+		case <-s.trigger:
+			round()
+		}
+	}
+}
+
+func (s *Service) announce(l link, ifi *net.Interface) {
+	var ips [][]byte
+	for _, ip := range interfaceIPs(*ifi) {
+		if v4 := ip.To4(); v4 != nil {
+			ips = append(ips, v4)
+		} else {
+			ips = append(ips, ip.To16())
+		}
+	}
+	b, err := buildResponse(s.cfg.Self, s.cfg.Port, ips)
+	if err != nil {
+		s.cfg.Log.Debug("mDNS response", "err", err)
+		return
+	}
+	l.send(b, ifi)
+}

@@ -1,0 +1,21 @@
+# Go build output
+/bin/
+*.test
+*.out
+/sim/testdata/failures/
+
+# Android
+/android/.gradle/
+/android/.kotlin/
+/android/build/
+/android/app/build/
+/android/local.properties
+/android/app/libs/*.aar
+/android/app/libs/*.jar
+*.apk
+*.idsig
+
+# Editors
+.idea/
+*.swp
+.claude/settings.local.json

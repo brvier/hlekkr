@@ -1,0 +1,54 @@
+# Hlekkr — build and test entry points. See CLAUDE.md.
+
+GO        ?= go
+SEEDS     ?= 1000
+FUZZTIME  ?= 20s
+ANDROID_HOME     ?= $(HOME)/Android/Sdk
+ANDROID_NDK_HOME ?= $(ANDROID_HOME)/ndk/28.2.13676358
+JAVA_HOME_GRADLE ?= /opt/android-studio/jbr
+VERSION   ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+LDFLAGS   := -s -w -X hlekkr/core/brand.Version=$(VERSION)
+
+.PHONY: check vet test race build build-arm64 proto sim fuzz android-aar android-apk clean
+
+check: vet test
+
+vet:
+	$(GO) vet ./...
+
+test:
+	$(GO) test ./...
+
+race:
+	$(GO) test -race ./...
+
+build:
+	$(GO) build -trimpath -ldflags '$(LDFLAGS)' -o bin/ ./cmd/...
+
+build-arm64:
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o bin/linux-arm64/ ./cmd/...
+
+proto:
+	PATH="$$(dirname $$($(GO) tool -n protoc-gen-go)):$$PATH" protoc --go_out=. --go_opt=paths=source_relative core/protocol/pb/*.proto
+
+sim:
+	$(GO) test ./sim/ -run TestSimulation -count=1 -timeout 60m -args -seeds=$(SEEDS)
+
+fuzz:
+	@$(GO) list -f '{{.ImportPath}}' ./... | while read pkg; do \
+		for f in $$($(GO) test -list 'Fuzz.*' $$pkg | grep '^Fuzz'); do \
+			echo "== $$pkg $$f"; \
+			$(GO) test $$pkg -run '^$$' -fuzz "^$$f$$" -fuzztime $(FUZZTIME) || exit 1; \
+		done; \
+	done
+
+android-aar:
+	ANDROID_HOME=$(ANDROID_HOME) ANDROID_NDK_HOME=$(ANDROID_NDK_HOME) \
+		gomobile bind -target=android/arm64,android/amd64 -androidapi 30 -javapkg fr.rvier.hlekkr.core \
+		-ldflags '$(LDFLAGS)' -o android/app/libs/hlekkr.aar ./mobile
+
+android-apk: android-aar
+	cd android && JAVA_HOME=$(JAVA_HOME_GRADLE) ANDROID_HOME=$(ANDROID_HOME) ./gradlew assembleDebug --console=plain
+
+clean:
+	rm -rf bin android/app/build android/app/libs/hlekkr.aar

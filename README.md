@@ -133,3 +133,7 @@ omarchy plugin enable fr.rvier.hlekkr
 | `~/.local/state/hlekkr/vault/<dossier>/` | blocs chiffrés d'un coffre (nœud non fiable) |
 | `~/.local/state/hlekkr/recovery-pending` | secret d'une restauration en cours, effacé quand les nœuds l'ont acceptée |
 | `$XDG_RUNTIME_DIR/hlekkr.sock` | API locale (droits `0600`) |
+
+## Licence
+
+MIT : voir [`LICENSE`](LICENSE).

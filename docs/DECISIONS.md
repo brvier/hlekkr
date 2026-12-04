@@ -172,11 +172,20 @@ Une entrée par décision non couverte par `SPEC.md` : contexte, choix, alternat
 - Journaux : quand `JOURNAL_STREAM` est défini (service systemd), le démon écrit dans journald
   par son protocole natif, un champ par attribut (`FOLDER=`, `DEVICE=`…), sans dépendance.
 
-## D15 — Licence non choisie (phase 2)
+## D15 — Licence MIT (phase 2, tranchée le 2026-12-04)
 
-- Le dépôt n'a pas de fichier de licence et ce choix revient à l'auteur. `packaging/arch/PKGBUILD`
-  déclare `unknown` et le manifeste du plugin n'en indique pas. À trancher avant toute
-  publication (le plan prévoit un dépôt dédié pour le plugin).
+- Laissée ouverte en phase 2, puis choisie par l'auteur : MIT, texte dans `LICENSE`.
+  `packaging/arch/PKGBUILD` déclare `MIT` et installe le texte dans
+  `/usr/share/licenses/hlekkr/` (exigé par Arch pour cette licence) ; le manifeste du plugin
+  porte `"license": "MIT"`, comme les plugins livrés avec Omarchy. Le futur dépôt dédié au plugin
+  devra reprendre une copie de `LICENSE`.
+- Les dépendances sont compatibles : MIT (`BurntSushi/toml`, `ncruces/go-sqlite3`,
+  `ncruces/julianday`), MIT-0 (`ncruces/go-sqlite3-wasm`), BSD 3 clauses (`golang.org/x/…`,
+  `google.golang.org/protobuf`, `rsc.io/qr`), Apache 2.0 (AndroidX, CameraX, ZXing, enveloppe
+  Gradle).
+- Pas fait : les binaires distribués (paquet, APK) ne reproduisent pas encore les avis de
+  licence des dépendances, que les licences BSD et Apache demandent pour une distribution à
+  des tiers. Sans conséquence pour un usage personnel.
 
 ## D16 — Pivot : auto-test, preuve extérieure, DNS dynamique (phase 3)
 

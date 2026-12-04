@@ -4,6 +4,7 @@
   "name": "Hlekkr",
   "version": "0.6.0",
   "author": "Benoît HERVIER",
+  "license": "MIT",
   "description": "État de la synchronisation Hlekkr : problèmes et actions, dossiers, appareils, appairage par QR code.",
   "kinds": [
     "bar-widget"

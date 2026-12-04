@@ -91,7 +91,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
     private fun foregroundInfo(): ForegroundInfo {
         val n = Notification.Builder(applicationContext, App.CHANNEL_SYNC)
             .setContentTitle(applicationContext.getString(R.string.notif_sync))
-            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setSmallIcon(R.drawable.ic_notification)
             .setOngoing(true)
             .build()
         return ForegroundInfo(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)

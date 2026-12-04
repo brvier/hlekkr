@@ -534,3 +534,18 @@ Chacun a son test (`core/node/redial_test.go`), qui échoue sans la correction.
   permitted »), en données mobiles le cas échéant.
 - Accepter un dossier proposé ouvre un formulaire : emplacement (racine du stockage partagé
   suivie du libellé, modifiable), sens (envoi et réception par défaut), politique réseau.
+
+## D36 — Logo (2026-12-04)
+
+- Deux maillons de chaîne enlacés (« hlekkr » : maillon, en vieux norrois), un par appareil :
+  turquoise pour l'un, violet pour l'autre, chacun interrompu là où l'autre passe dessus.
+  Ellipses plutôt que maillons à bords droits : deux maillons droits sur le même axe ont des
+  bords confondus et ne se croisent pas proprement. Le logo ne contient pas le nom du projet.
+- `docs/img/logo.svg` (fond transparent, README) et `docs/img/icone.svg` (tuile sombre). La
+  tuile porte une trame de points : l'échange de clés post-quantique (ML-KEM) repose sur des
+  réseaux euclidiens.
+- Android : icône adaptative (`res/drawable/ic_launcher_*.xml`, avec une variante monochrome
+  pour les icônes à thème d'Android 13 et plus) et icône de notification blanche au trait plus
+  épais. Les tracés sont les mêmes que ceux des SVG, vérifiés dans le lanceur de l'émulateur.
+- Le panneau Omarchy garde ses glyphes d'état : son icône dit l'état de la synchronisation,
+  pas le produit, et le manifeste des plugins n'a pas de champ d'icône.

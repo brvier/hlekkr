@@ -1,5 +1,7 @@
 # Hlekkr
 
+<img src="docs/img/logo.svg" alt="" width="96" align="right">
+
 Synchronisation de dossiers en pair-à-pair entre vos appareils (Linux, Android), chiffrée en
 post-quantique, sans serveur tiers. Projet personnel **non audité** : voir `docs/CRYPTO.md` pour
 ce qui est construit et ce qui n'est pas garanti.

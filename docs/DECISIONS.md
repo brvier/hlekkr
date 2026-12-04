@@ -172,20 +172,38 @@ Une entrée par décision non couverte par `SPEC.md` : contexte, choix, alternat
 - Journaux : quand `JOURNAL_STREAM` est défini (service systemd), le démon écrit dans journald
   par son protocole natif, un champ par attribut (`FOLDER=`, `DEVICE=`…), sans dépendance.
 
-## D15 — Licence MIT (phase 2, tranchée le 2026-12-04)
+## D15 — Licence MIT et avis des composants tiers (phase 2, tranchée le 2026-12-04)
 
 - Laissée ouverte en phase 2, puis choisie par l'auteur : MIT, texte dans `LICENSE`.
   `packaging/arch/PKGBUILD` déclare `MIT` et installe le texte dans
   `/usr/share/licenses/hlekkr/` (exigé par Arch pour cette licence) ; le manifeste du plugin
   porte `"license": "MIT"`, comme les plugins livrés avec Omarchy. Le futur dépôt dédié au plugin
   devra reprendre une copie de `LICENSE`.
-- Les dépendances sont compatibles : MIT (`BurntSushi/toml`, `ncruces/go-sqlite3`,
-  `ncruces/julianday`), MIT-0 (`ncruces/go-sqlite3-wasm`), BSD 3 clauses (`golang.org/x/…`,
-  `google.golang.org/protobuf`, `rsc.io/qr`), Apache 2.0 (AndroidX, CameraX, ZXing, enveloppe
-  Gradle).
-- Pas fait : les binaires distribués (paquet, APK) ne reproduisent pas encore les avis de
-  licence des dépendances, que les licences BSD et Apache demandent pour une distribution à
-  des tiers. Sans conséquence pour un usage personnel.
+- Composants contenus dans les binaires (relevé par `go version -m` sur les binaires et sur la
+  bibliothèque de l'AAR, et par la résolution des dépendances Gradle de l'APK), tous compatibles
+  avec MIT :
+  - démon, CLI et cœur Go de l'application : bibliothèque standard et runtime Go,
+    `golang.org/x/net`, `x/sys` et `x/text`, `google.golang.org/protobuf` et `rsc.io/qr` (BSD
+    3 clauses) ; `BurntSushi/toml`, `ncruces/go-sqlite3` et `ncruces/julianday` (MIT) ;
+    `ncruces/go-sqlite3-wasm` (MIT-0, SQLite lui-même étant dans le domaine public) ;
+  - application Android seulement : `golang.org/x/mobile` (BSD 3 clauses, code de liaison de
+    `gomobile bind`) ; 163 bibliothèques Android (AndroidX, CameraX, Kotlin, kotlinx, ZXing,
+    Guava et annotations diverses), toutes sous Apache 2.0, sauf `checker-qual` (MIT) ;
+    `camera-core` contient en plus du code de libyuv (BSD 3 clauses), et `jakarta.inject-api`
+    fournit un fichier NOTICE, à reproduire selon la licence Apache. Licences vérifiées dans le
+    POM de chaque bibliothèque.
+  - Les modules `go-cmp`, `x/tools`, `x/mod` et `x/sync` de `go.mod` ne servent qu'aux tests et
+    à l'outillage ; l'enveloppe Gradle (Apache 2.0) n'est pas distribuée.
+- BSD, MIT et Apache demandent de reproduire leur avis avec une distribution binaire :
+  - `NOTICES`, produit par `make notices` (`internal/notices`) à partir des modules réellement
+    liés : le texte de licence de chaque module Go, un exemplaire par texte. Un test échoue
+    quand il ne suit plus les dépendances. Le paquet l'installe à côté de `LICENSE` ;
+  - l'application montre `LICENSE`, `NOTICES` et ses bibliothèques Android (Réglages,
+    Licences). La tâche Gradle `Notices` (`android/app/build.gradle.kts`) liste les
+    bibliothèques que Gradle résout pour l'APK, et rattache chacune à une licence par une table
+    de préfixes ; une bibliothèque absente de la table fait échouer la construction, pour que
+    sa licence soit vérifiée avant d'être ajoutée. Les textes viennent des bibliothèques
+    elles-mêmes (`android/app/notices/`), sauf celui de libyuv, repris de son dépôt.
 
 ## D16 — Pivot : auto-test, preuve extérieure, DNS dynamique (phase 3)
 

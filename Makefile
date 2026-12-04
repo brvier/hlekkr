@@ -10,7 +10,7 @@ VERSION   ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo de
 LDFLAGS   := -s -w -X hlekkr/core/brand.Version=$(VERSION)
 PKGVER    ?= $(shell sed -n 's/^pkgver=//p' packaging/arch/PKGBUILD)
 
-.PHONY: check vet test race build build-arm64 proto sim e2e e2e-big fuzz shell-test dist android-aar android-apk clean
+.PHONY: check vet test race build build-arm64 proto notices sim e2e e2e-big fuzz shell-test dist android-aar android-apk clean
 
 check: vet test shell-test
 
@@ -31,6 +31,11 @@ build-arm64:
 
 proto:
 	PATH="$$(dirname $$($(GO) tool -n protoc-gen-go)):$$PATH" protoc --go_out=. --go_opt=paths=source_relative core/protocol/pb/*.proto
+
+# Licenses of the Go modules in the binaries (docs/DECISIONS.md D15);
+# internal/notices checks that NOTICES is up to date.
+notices:
+	$(GO) run ./internal/notices -o NOTICES
 
 # Desktop panel model (node's built-in test runner).
 shell-test:

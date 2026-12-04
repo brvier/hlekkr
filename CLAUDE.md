@@ -16,6 +16,9 @@ Construction cryptographique : `docs/CRYPTO.md`, à modifier **avant** le code q
 - `make fuzz FUZZTIME=30s` : fuzzing court de chaque cible.
 - `make build`, `make build-arm64` : binaires Linux (amd64, arm64 sans cgo).
 - `make proto` : régénère le code protobuf (`protoc` + `protoc-gen-go`).
+- `make notices` : régénère `NOTICES` (licences des modules Go liés) après un changement de
+  dépendance ; un test le vérifie. Une bibliothèque Android nouvelle s'ajoute à `noticeRules`
+  dans `android/app/build.gradle.kts`, licence vérifiée.
 - `make android-aar`, `make android-apk` : cœur Go en AAR puis APK de debug.
 
 ## Environnement

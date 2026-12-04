@@ -2,6 +2,8 @@
 
 Chaque dépendance hors bibliothèque standard Go est justifiée ici (`SPEC.md` §0.5). Toute la
 cryptographie reste dans la bibliothèque standard : aucune dépendance ci-dessous n'en fournit.
+Licences des dépendances et avis à reproduire : D15, `NOTICES` (`make notices`) et, pour
+l'application, l'écran Réglages, Licences.
 
 ## Go
 

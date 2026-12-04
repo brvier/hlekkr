@@ -139,6 +139,11 @@ nœud non fiable (texte et QR code), à imprimer et ranger hors ligne. « Restau
 fiche » scanne ou colle une fiche, puis restaure chaque dossier dans un sous-dossier vide.
 Voir `docs/NOEUD-NON-FIABLE.md`.
 
+## Licences
+
+Onglet **Réglages**, **Licences** : la licence de l'application (MIT) et celles des composants
+qu'elle contient, cœur Go et bibliothèques Android, avec leurs textes.
+
 ## Ce que l'application ne fait pas
 
 - Recevoir en direct : un changement fait ailleurs arrive au réveil suivant, pas à la seconde,

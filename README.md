@@ -136,4 +136,6 @@ omarchy plugin enable fr.rvier.hlekkr
 
 ## Licence
 
-MIT : voir [`LICENSE`](LICENSE).
+MIT : voir [`LICENSE`](LICENSE). Les composants tiers contenus dans les binaires gardent leur
+licence : [`NOTICES`](NOTICES) pour les modules Go (`make notices`), l'écran Réglages, Licences
+de l'application pour les bibliothèques Android.

@@ -44,7 +44,7 @@ import java.time.format.DateTimeFormatter
 import java.io.File
 
 @Composable
-fun SettingsScreen(core: Core) {
+fun SettingsScreen(core: Core, onLicenses: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var error by remember { mutableStateOf<String?>(null) }
@@ -81,6 +81,9 @@ fun SettingsScreen(core: Core) {
         MobileData(core) { error = it }
         RecoverySheet(core) { error = it }
         Restore(core) { error = it }
+        Section(stringResource(R.string.licenses_title), onClick = onLicenses) {
+            Text(stringResource(R.string.licenses_text), style = MaterialTheme.typography.bodySmall)
+        }
         ErrorText(error)
     }
 }

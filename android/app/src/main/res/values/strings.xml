@@ -128,6 +128,9 @@
     <string name="restore_start">Restaurer</string>
     <string name="restore_started">Restauration commencée : les fichiers arrivent à mesure que le nœud les envoie.</string>
 
+    <string name="licenses_title">Licences</string>
+    <string name="licenses_text">Ce logiciel est distribué sous licence MIT. Il contient des composants tiers, chacun sous sa propre licence : touchez pour les lire.</string>
+
     <string name="open_folder">Ouvrir le dossier</string>
     <string name="folder_new">Nouveau dossier</string>
     <string name="folder_accept_title">Accepter « %1$s »</string>

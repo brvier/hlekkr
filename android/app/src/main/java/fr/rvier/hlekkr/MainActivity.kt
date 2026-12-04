@@ -38,6 +38,7 @@ import fr.rvier.hlekkr.ui.DevicesScreen
 import fr.rvier.hlekkr.ui.FolderForm
 import fr.rvier.hlekkr.ui.FolderScreen
 import fr.rvier.hlekkr.ui.FoldersScreen
+import fr.rvier.hlekkr.ui.LicensesScreen
 import fr.rvier.hlekkr.ui.PairingScreen
 import fr.rvier.hlekkr.ui.SettingsScreen
 import fr.rvier.hlekkr.ui.StatusScreen
@@ -126,12 +127,14 @@ private fun Root(core: Core, link: MutableState<String?>) {
     var pairing by rememberSaveable { mutableStateOf(false) }
     // A folder form: "" for a new folder, else the ID of an offered one.
     var form by rememberSaveable { mutableStateOf<String?>(null) }
+    var licenses by rememberSaveable { mutableStateOf(false) }
     val payload = link.value
-    BackHandler(enabled = folder != null || pairing || payload != null || form != null) {
+    BackHandler(enabled = folder != null || pairing || payload != null || form != null || licenses) {
         when {
             payload != null -> link.value = null
             pairing -> pairing = false
             form != null -> form = null
+            licenses -> licenses = false
             else -> folder = null
         }
     }
@@ -139,8 +142,8 @@ private fun Root(core: Core, link: MutableState<String?>) {
         NavigationBar {
             Tab.entries.forEach { t ->
                 NavigationBarItem(
-                    selected = tab == t && folder == null && !pairing && payload == null && form == null,
-                    onClick = { tab = t; folder = null; pairing = false; form = null; link.value = null },
+                    selected = tab == t && folder == null && !pairing && payload == null && form == null && !licenses,
+                    onClick = { tab = t; folder = null; pairing = false; form = null; licenses = false; link.value = null },
                     icon = { Text(t.glyph) },
                     label = { Text(stringResource(t.label)) },
                 )
@@ -152,10 +155,11 @@ private fun Root(core: Core, link: MutableState<String?>) {
                 payload != null || pairing -> PairingScreen(core, payload) { pairing = false; link.value = null }
                 form != null -> FolderForm(core, form!!.ifEmpty { null }) { id -> form = null; if (id != null) folder = id }
                 folder != null -> FolderScreen(core, folder!!) { folder = null }
+                licenses -> LicensesScreen { licenses = false }
                 tab == Tab.STATUS -> StatusScreen(core, onPair = { pairing = true }, onOpenFolder = { folder = it }, onAccept = { form = it })
                 tab == Tab.FOLDERS -> FoldersScreen(core, onOpen = { folder = it }, onNew = { form = "" }, onAccept = { form = it })
                 tab == Tab.DEVICES -> DevicesScreen(core, onPair = { pairing = true })
-                else -> SettingsScreen(core)
+                else -> SettingsScreen(core, onLicenses = { licenses = true })
             }
         }
     }

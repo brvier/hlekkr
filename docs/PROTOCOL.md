@@ -41,9 +41,26 @@ client                                    serveur
 
 Délai total pour la poignée de main TLS et l'échange `Auth` : 20 s.
 
-Si deux appareils s'appellent en même temps, chacun garde la connexion ouverte par l'appareil dont
-le `DeviceID` est le plus petit (ordre des octets) et ferme l'autre avec la raison
-`duplicate connection`. Les deux côtés appliquent la même règle sans se concerter.
+Si deux appareils s'appellent en même temps (deux connexions de sens opposés enregistrées à moins
+de 10 s d'écart), chacun garde la connexion ouverte par l'appareil dont le `DeviceID` est le plus
+petit (ordre des octets) et ferme l'autre avec la raison `duplicate connection`. Les deux côtés
+appliquent la même règle sans se concerter.
+
+Dans tous les autres cas, une nouvelle connexion authentifiée remplace la session déjà ouverte
+avec le même appareil (fermée avec la même raison) : s'il appelle, c'est qu'il ne l'a plus. C'est
+le cas d'un téléphone qui change de réseau : sa fin de l'ancienne connexion a disparu avec
+l'interface, et aucune fermeture n'a atteint l'autre côté, qui l'aurait gardée jusqu'à son délai
+d'inactivité.
+
+Une session qui se termine moins de 2 s après son ouverture (refusée par le pair juste après la
+poignée de main) ne fait pas rappeler aussitôt : le rappel attend le délai de reconnexion, qui
+double à chaque fois (jusqu'à `DialBackoffMax`, 1 min) et revient à 1 s après une session plus
+longue. Le seuil est court pour qu'un pair qui redémarre quelques secondes après s'être connecté
+soit rappelé sans attendre.
+
+À l'ouverture d'une session, chaque dossier que le pair partage relance la réception : des
+éléments déjà connus mais restés sans source (le pair était parti au milieu d'un transfert) sont
+demandés aussitôt, sans attendre le prochain essai.
 
 ## Configuration de groupe : `ClusterConfig`
 
@@ -59,6 +76,14 @@ d'appareils modifiée). Pour chaque dossier que l'émetteur partage avec le dest
 Un dossier proposé par un pair mais absent localement produit l'événement `folder-offered`. Si le
 dossier est ajouté plus tard pendant la même session, la dernière `ClusterConfig` du pair est
 rejouée pour démarrer l'échange d'index.
+
+Un dossier que la politique réseau de l'émetteur interdit (dossier `wifi-only` d'un téléphone sur
+données mobiles) est absent de ses `ClusterConfig` tant que dure ce réseau : le destinataire cesse
+d'envoyer et de demander pour ce dossier, garde ce qu'il en a reçu, et ne compte plus l'émetteur
+parmi les sources ni parmi les appareils présents (pas de problème `stalled`). Au retour d'un
+réseau permis, l'émetteur envoie une nouvelle `ClusterConfig`, rejoue la dernière reçue et reprend
+l'envoi de son index là où il s'était arrêté. Rien de cela n'est un nouveau message : un pair
+d'une version antérieure y voit un dossier retiré puis remis.
 
 Chaque dossier porte `keys` et `key_generation` : toutes les générations de sa clé, envoyées
 seulement aux appareils de confiance et acceptées seulement d'eux (`docs/CRYPTO.md` §6.1). La

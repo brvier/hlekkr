@@ -48,7 +48,12 @@ var ErrPairingRefused = errors.New("pairing refused: the token is wrong, expired
 
 // AdvertisedAddresses are the addresses other devices can dial.
 func (n *Node) AdvertisedAddresses() []string {
-	addrs := discovery.LocalAddresses(n.ListenAddrs())
+	var addrs []string
+	if ips := n.hostAddresses(); ips != nil {
+		addrs = discovery.ListenAddresses(n.ListenAddrs(), ips)
+	} else {
+		addrs = discovery.LocalAddresses(n.ListenAddrs())
+	}
 	if pub := n.Config().Device.PublicAddress; pub != "" {
 		addrs = append(addrs, pub)
 	}

@@ -123,7 +123,7 @@ func (n *Node) openFolder(fc config.Folder) (*runner, error) {
 		ctx: ctx, cancel: cancel, done: make(chan struct{}),
 		lastProgress: n.now(),
 	}
-	n.model.AddFolder(model.FolderSpec{Engine: ecfg, Devices: devs}, eng)
+	n.model.AddFolder(model.FolderSpec{Engine: ecfg, Devices: devs, Held: n.heldByNetwork(fc)}, eng)
 	return r, nil
 }
 

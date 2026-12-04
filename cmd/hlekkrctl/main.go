@@ -456,6 +456,11 @@ func (c *cli) folderAdd(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	for i, d := range devices {
+		if devices[i], err = c.resolveDevice(ctx, d); err != nil {
+			return err
+		}
+	}
 	req := api.FolderRequest{ID: pos[0], Label: *lbl, Path: path, Type: *typ, Devices: devices, Ignore: ignore}
 	var res map[string]any
 	if err := c.c.Do(ctx, "POST", "/folders", req, &res); err != nil {

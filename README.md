@@ -12,15 +12,18 @@ ce qui est construit et ce qui n'est pas garanti.
 - Recette : [`docs/RECETTE.md`](docs/RECETTE.md)
 - Nœud pivot (Raspberry Pi, ouverture de port, DNS dynamique) : [`docs/PIVOT.md`](docs/PIVOT.md)
 - Nœud non fiable, fiche de secours, restauration : [`docs/NOEUD-NON-FIABLE.md`](docs/NOEUD-NON-FIABLE.md)
+- Application Android : [`docs/ANDROID.md`](docs/ANDROID.md)
 
 ## État
 
-En cours de développement, phase par phase (`SPEC.md` §12). Phase 4 : nœud non fiable, qui garde
-et relaie des copies chiffrées sans pouvoir les lire ni les altérer sans que cela se voie, fiche
-de secours imprimable et restauration depuis ce nœud seul. Déjà là : nœud pivot joignable depuis
-l'extérieur (Raspberry Pi, `linux/arm64`), appairage par QR code ou par chaîne, groupe
-d'appareils avec annonces et révocations signées, découverte sur le réseau local, panneau
-Omarchy, notifications de bureau. Android (phases 5 et 6) vient ensuite.
+En cours de développement, phase par phase (`SPEC.md` §12). Phase 5 : application Android qui
+sauvegarde les photos du téléphone vers vos autres appareils dès qu'elles sont prises, sans être
+ouverte, en Wi-Fi seulement ou sur tout réseau, et indique pour chaque photo sur combien
+d'appareils elle est sauvegardée. Déjà là : nœud non fiable qui garde des copies chiffrées
+(fiche de secours, restauration), nœud pivot joignable depuis l'extérieur (Raspberry Pi,
+`linux/arm64`), appairage par QR code ou par chaîne, groupe d'appareils avec annonces et
+révocations signées, découverte sur le réseau local, panneau Omarchy, notifications de bureau.
+La réception de fichiers sur le téléphone (phase 6) vient ensuite.
 
 ## Construire
 
@@ -31,6 +34,12 @@ make check        # go vet + tests
 ```
 
 Go 1.27 ou plus récent ; aucune dépendance système (pas de cgo).
+
+Application Android (SDK et NDK Android, `gomobile`) :
+
+```sh
+make android-apk  # android/app/build/outputs/apk/debug/app-debug.apk
+```
 
 ## Installer (Arch, Omarchy)
 

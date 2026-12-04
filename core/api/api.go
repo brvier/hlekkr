@@ -67,6 +67,22 @@ type FolderRequest struct {
 	Type    string   `json:"type,omitempty"`
 	Devices []string `json:"devices,omitempty"`
 	Ignore  []string `json:"ignore,omitempty"`
+	Network string   `json:"network,omitempty"`
+}
+
+// NetworkRequest is the body of POST /network (the current network, sent
+// by a phone) and of POST /folders/{id}/network (a folder's policy).
+type NetworkRequest struct {
+	Network   string   `json:"network"`
+	Addresses []string `json:"addresses,omitempty"`
+}
+
+// FoundRequest is the body of POST /discovered: a device found by the
+// host's own local discovery (Android).
+type FoundRequest struct {
+	Device string `json:"device"`
+	Host   string `json:"host"`
+	Port   int    `json:"port"`
 }
 
 // DeviceRequest is the body of POST /devices.
@@ -145,7 +161,7 @@ func Handler(n *node.Node) http.Handler {
 			return
 		}
 		if err := n.AddFolder(config.Folder{ID: req.ID, Label: req.Label, Path: req.Path, Type: req.Type,
-			Devices: req.Devices, Ignore: req.Ignore}); err != nil {
+			Devices: req.Devices, Ignore: req.Ignore, Network: req.Network}); err != nil {
 			writeErr(w, err)
 			return
 		}
@@ -220,6 +236,63 @@ func Handler(n *node.Node) http.Handler {
 			return
 		}
 		ok(w)
+	})
+	mux.HandleFunc("GET /folders/{id}/files", func(w http.ResponseWriter, r *http.Request) {
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		page, err := n.FolderFiles(r.PathValue("id"), r.URL.Query().Get("after"), limit)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, page)
+	})
+	mux.HandleFunc("GET /folders/{id}/backup", func(w http.ResponseWriter, r *http.Request) {
+		sum, err := n.FolderBackup(r.PathValue("id"))
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, sum)
+	})
+	mux.HandleFunc("POST /folders/{id}/network", func(w http.ResponseWriter, r *http.Request) {
+		var req NetworkRequest
+		if err := decode(r, &req); err != nil {
+			writeErr(w, err)
+			return
+		}
+		if err := n.SetFolderNetwork(r.PathValue("id"), req.Network); err != nil {
+			writeErr(w, err)
+			return
+		}
+		ok(w)
+	})
+	mux.HandleFunc("POST /network", func(w http.ResponseWriter, r *http.Request) {
+		var req NetworkRequest
+		if err := decode(r, &req); err != nil {
+			writeErr(w, err)
+			return
+		}
+		if err := n.SetNetwork(req.Network, req.Addresses); err != nil {
+			writeErr(w, err)
+			return
+		}
+		ok(w)
+	})
+	mux.HandleFunc("POST /discovered", func(w http.ResponseWriter, r *http.Request) {
+		var req FoundRequest
+		if err := decode(r, &req); err != nil {
+			writeErr(w, err)
+			return
+		}
+		if err := n.DeviceFound(req.Device, req.Host, req.Port); err != nil {
+			writeErr(w, err)
+			return
+		}
+		ok(w)
+	})
+	mux.HandleFunc("GET /exchanged", func(w http.ResponseWriter, r *http.Request) {
+		done, reason := n.Exchanged()
+		writeJSON(w, http.StatusOK, map[string]any{"done": done, "reason": reason})
 	})
 	mux.HandleFunc("POST /recovery-sheet", func(w http.ResponseWriter, r *http.Request) {
 		sheet, err := n.CreateRecoverySheet()

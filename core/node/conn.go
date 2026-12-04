@@ -20,6 +20,7 @@ type sessionEntry struct {
 	s *protocol.Session
 	// client is the device that dialed this connection.
 	client identity.DeviceID
+	since  time.Time
 }
 
 type dialer struct {
@@ -217,35 +218,54 @@ func (n *Node) deviceFound(id identity.DeviceID, addr string) {
 	}
 }
 
+// shortSession: a session that ends sooner than this (refused by the peer
+// right after the handshake) delays the next dial by the backoff instead of
+// dialing again at once, which would loop. Kept short: a peer that restarts
+// a few seconds after connecting must be dialed again at once.
+const shortSession = 2 * time.Second
+
 func (n *Node) dialLoop(ctx context.Context, id identity.DeviceID, d *dialer) {
 	defer n.wg.Done()
 	backoff := time.Second
+	var notBefore time.Time
+	// ±20% jitter so that two devices do not keep dialing in step.
+	jitter := func(b time.Duration) time.Duration { return time.Duration(float64(b) * (0.8 + 0.4*rand.Float64())) }
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		var sessionDone <-chan struct{}
-		if s := n.session(id); s != nil {
-			sessionDone = s.Done()
-		} else if addrs := n.peerAddresses(id); len(addrs) > 0 {
-			if s := n.dial(ctx, id, addrs); s != nil {
-				sessionDone = s.Done()
-				backoff = time.Second
-			} else {
-				backoff = min(2*backoff, n.opts.DialBackoffMax)
-			}
-		}
+		var current *sessionEntry
 		var wait <-chan time.Time
-		if sessionDone == nil {
-			// ±20% jitter so that two devices do not keep dialing in step.
-			j := time.Duration(float64(backoff) * (0.8 + 0.4*rand.Float64()))
-			wait = time.After(j)
+		if e := n.sessionEntry(id); e != nil {
+			current = e
+		} else if hold := notBefore.Sub(n.now()); hold > 0 {
+			wait = time.After(hold)
+		} else if addrs := n.peerAddresses(id); len(addrs) > 0 {
+			if n.dial(ctx, id, addrs) != nil {
+				current = n.sessionEntry(id)
+			}
+			if current == nil {
+				backoff = min(2*backoff, n.opts.DialBackoffMax)
+				wait = time.After(jitter(backoff))
+			}
+		} else {
+			wait = time.After(jitter(backoff))
+		}
+		var sessionDone <-chan struct{}
+		if current != nil {
+			sessionDone = current.s.Done()
 		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-d.kick:
 		case <-sessionDone:
+			if n.now().Sub(current.since) < shortSession {
+				notBefore = n.now().Add(jitter(backoff))
+				backoff = min(2*backoff, n.opts.DialBackoffMax)
+			} else {
+				backoff = time.Second
+			}
 		case <-wait:
 		}
 	}
@@ -282,21 +302,32 @@ func (n *Node) dial(ctx context.Context, id identity.DeviceID, addrs []string) *
 }
 
 func (n *Node) session(id identity.DeviceID) *protocol.Session {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if e := n.sessions[id]; e != nil {
+	if e := n.sessionEntry(id); e != nil {
 		return e.s
 	}
 	return nil
+}
+
+func (n *Node) sessionEntry(id identity.DeviceID) *sessionEntry {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.sessions[id]
 }
 
 // ---------------------------------------------------------------- sessions
 
 var errDuplicate = errors.New("duplicate connection")
 
+// raceWindow: two connections in opposite directions registered within it
+// are devices that dialed each other at the same time.
+const raceWindow = 10 * time.Second
+
 // startSession registers an authenticated connection. When both devices
-// dialed each other, both keep the connection dialed by the device with the
-// smaller ID, so they agree without talking.
+// dialed each other at the same time, both keep the connection dialed by
+// the device with the smaller ID, so they agree without talking. Otherwise
+// a new connection replaces the session already there: the peer dialed
+// because it no longer has it (a phone that changed networks: its end of
+// the old connection is gone, but no close reached this side).
 func (n *Node) startSession(c *transport.Conn, outgoing bool) *protocol.Session {
 	id := c.Peer.ID
 	client := id
@@ -317,7 +348,7 @@ func (n *Node) startSession(c *transport.Conn, outgoing bool) *protocol.Session 
 	old := n.sessions[id]
 	n.mu.Unlock()
 	if old != nil {
-		if client != preferred || old.client == preferred {
+		if old.client != client && n.now().Sub(old.since) < raceWindow && old.client == preferred {
 			c.Close()
 			return old.s
 		}
@@ -326,7 +357,7 @@ func (n *Node) startSession(c *transport.Conn, outgoing bool) *protocol.Session 
 	}
 	s := protocol.NewSession(c, id, n.opts.Session)
 	n.mu.Lock()
-	n.sessions[id] = &sessionEntry{s: s, client: client}
+	n.sessions[id] = &sessionEntry{s: s, client: client, since: n.now()}
 	delete(n.incompat, id)
 	n.mu.Unlock()
 	if !n.model.OnConnected(s) {

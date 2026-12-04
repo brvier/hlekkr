@@ -2,7 +2,10 @@ module hlekkr
 
 go 1.27.4
 
-tool google.golang.org/protobuf/cmd/protoc-gen-go
+tool (
+	golang.org/x/mobile/cmd/gobind
+	google.golang.org/protobuf/cmd/protoc-gen-go
+)
 
 require (
 	github.com/BurntSushi/toml v1.6.0
@@ -17,4 +20,8 @@ require (
 require (
 	github.com/ncruces/go-sqlite3-wasm/v6 v6.7.35401 // indirect
 	github.com/ncruces/julianday v1.0.0 // indirect
+	golang.org/x/mobile v0.0.0-20261202152028-1141fba19917 // indirect
+	golang.org/x/mod v0.43.0 // indirect
+	golang.org/x/sync v0.25.0 // indirect
+	golang.org/x/tools v0.53.0 // indirect
 )

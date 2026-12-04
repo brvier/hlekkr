@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"hlekkr/core/brand"
+	"hlekkr/core/config"
 	"hlekkr/core/engine"
 	"hlekkr/core/identity"
 	"hlekkr/core/model"
@@ -57,6 +58,9 @@ type Status struct {
 	// RefusedConnections counts connections closed before any handshake
 	// because their source exceeded its limit (docs/CRYPTO.md §2).
 	RefusedConnections uint64 `json:"refusedConnections"`
+	// Network is the current network as a phone reports it (unmetered,
+	// metered, none); empty elsewhere.
+	Network string `json:"network,omitempty"`
 }
 
 // FolderStatus is a folder's state with its configuration.
@@ -64,6 +68,10 @@ type FolderStatus struct {
 	engine.Status
 	Devices []string `json:"devices"`
 	Paused  bool     `json:"paused"`
+	// Network is the folder's policy (any, wifi-only); WaitingNetwork is
+	// set while the current network does not allow it.
+	Network        string `json:"network"`
+	WaitingNetwork bool   `json:"waitingNetwork,omitempty"`
 	// KeyGeneration is the current folder key generation (0: none yet).
 	KeyGeneration uint32 `json:"keyGeneration"`
 	// LastProgress is the last time a pull applied something (or found
@@ -171,6 +179,13 @@ func (n *Node) Folder(id string) (FolderStatus, error) {
 		fs.Nodes = n.model.VaultPeers(id)
 	}
 	fs.Devices, fs.Paused = r.cfg.Devices, r.cfg.Paused
+	// The policy changes without restarting the folder: read the current
+	// configuration, not the runner's copy.
+	fs.Network = config.NetworkAny
+	if fc, ok := n.Config().Folder(id); ok && fc.Network != "" {
+		fs.Network = fc.Network
+	}
+	fs.WaitingNetwork = n.model.Held(id)
 	var ps engine.PullStats
 	fs.LastProgress, fs.LastPull, ps = r.progress()
 	fs.LastPullApplied, fs.LastPullDeferred, fs.LastPullFailed = ps.Applied, ps.Deferred, ps.Failed
@@ -206,6 +221,7 @@ func (n *Node) Status() Status {
 		Offered:            n.model.Offered(),
 		Hub:                n.hubStatus(cfg),
 		RefusedConnections: n.refused.Load(),
+		Network:            n.Network(),
 	}
 	if st.Offered == nil {
 		st.Offered = []model.OfferedFolder{}

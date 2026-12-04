@@ -35,6 +35,14 @@ contiennent toutes le préfixe `hlekkr-` et un numéro de version.
   Linux : droits `0600` dans `$XDG_STATE_HOME/hlekkr/`. Android : le cœur passe par une interface
   de stockage de secrets implémentée en Kotlin, qui chiffre le fichier en AES-256-GCM avec une clé
   non exportable du Keystore Android.
+- Format Android (`KeystoreSecretStore`) : une clé AES-256 générée dans le Keystore
+  (`AndroidKeyStore`, alias `secrets-v1`, usage chiffrement et déchiffrement, mode GCM sans
+  bourrage, nonce imposé aléatoire par le Keystore). Un fichier par secret dans le répertoire privé
+  exclu des sauvegardes (`noBackupFilesDir/secrets/<nom>`) : nonce de 12 octets, puis texte chiffré
+  et étiquette de 16 octets ; données associées : le nom du secret (un fichier renommé ne se
+  déchiffre pas). Écriture dans un fichier temporaire, `fsync`, puis renommage. Un secret vide
+  supprime le fichier. Seul ce chiffrement au repos est fait en Kotlin, avec les primitives du
+  système : toute la cryptographie du protocole reste dans le cœur Go.
 
 ### Double signature
 

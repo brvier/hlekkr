@@ -63,6 +63,8 @@ type Device struct {
 type FolderSpec struct {
 	Engine  engine.Config
 	Devices []identity.DeviceID
+	// Held: registered without exchanging anything (see SetHeld).
+	Held bool
 }
 
 // PeerConn is an authenticated connection to a device.
@@ -132,6 +134,9 @@ type folder struct {
 	spec  FolderSpec
 	eng   *engine.Folder // nil for a vault
 	vault *vault.Folder  // set on an untrusted node
+	// held: not exchanged with anyone for now (network policy, SPEC.md
+	// §10); peers keep what they know and resume where they stopped.
+	held bool
 }
 
 type peer struct {
@@ -377,7 +382,7 @@ func (m *Model) LastSeen(id identity.DeviceID) time.Time {
 
 // AddFolder registers a folder whose engine is ready (Init done).
 func (m *Model) AddFolder(spec FolderSpec, eng *engine.Folder) {
-	m.addFolder(&folder{spec: spec, eng: eng})
+	m.addFolder(&folder{spec: spec, eng: eng, held: spec.Held})
 }
 
 // AddVault registers a folder kept as a vault by this untrusted node. The
@@ -400,9 +405,14 @@ func (m *Model) addFolder(f *folder) {
 		}
 	}
 	m.mu.Unlock()
-	// Peers already connected learn about the folder through a new cluster
-	// configuration; if a peer already offered it, sending our index starts
-	// now from what its last configuration said it has.
+	m.startExchange(conns)
+}
+
+// startExchange opens a folder's exchange with peers already connected:
+// they learn about it through a new cluster configuration; if a peer
+// already offered it, sending our index starts now from what its last
+// configuration said it has.
+func (m *Model) startExchange(conns []*peer) {
 	for _, p := range conns {
 		m.sendClusterConfig(p.conn)
 		m.mu.Lock()
@@ -414,6 +424,71 @@ func (m *Model) addFolder(f *folder) {
 			}
 		}
 	}
+}
+
+// SetHeld stops or resumes every exchange of a folder (network policy).
+// While held, the folder is absent from the cluster configurations sent:
+// peers stop sending and requesting, and keep what they know.
+func (m *Model) SetHeld(folderID string, held bool) {
+	m.mu.Lock()
+	f := m.folders[folderID]
+	if f == nil || f.held == held {
+		m.mu.Unlock()
+		return
+	}
+	f.held = held
+	var conns []*peer
+	for _, d := range f.spec.Devices {
+		if p, ok := m.peers[d]; ok {
+			conns = append(conns, p)
+		}
+	}
+	m.mu.Unlock()
+	if held {
+		for _, p := range conns {
+			m.sendClusterConfig(p.conn)
+		}
+		return
+	}
+	m.startExchange(conns)
+	// Sessions that had started before the hold resume where they were.
+	m.LocalIndexChanged(folderID)
+}
+
+// Held reports whether a folder is held by the network policy.
+func (m *Model) Held(folderID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	f := m.folders[folderID]
+	return f != nil && f.held
+}
+
+// SharingPeers lists the connected devices exchanging a folder with us now.
+func (m *Model) SharingPeers(folderID string) []identity.DeviceID {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	f := m.folders[folderID]
+	if f == nil {
+		return nil
+	}
+	var out []identity.DeviceID
+	for _, d := range f.spec.Devices {
+		if m.sharingLocked(d, folderID) && m.linkOf(f, d) != linkNone {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// sharingLocked reports whether a connected device shares a folder with
+// us in its latest cluster configuration (m.mu held).
+func (m *Model) sharingLocked(d identity.DeviceID, folderID string) bool {
+	p, ok := m.peers[d]
+	if !ok {
+		return false
+	}
+	_, ok = p.sent[folderID]
+	return ok
 }
 
 // RemoveFolder unregisters a folder. The caller closes its database.
@@ -506,7 +581,7 @@ const (
 // untrusted node, never between two untrusted nodes. Called with m.mu held.
 func (m *Model) linkOf(f *folder, id identity.DeviceID) linkKind {
 	d := m.devices[id]
-	if d == nil || !slices.Contains(f.spec.Devices, id) {
+	if d == nil || f.held || !slices.Contains(f.spec.Devices, id) {
 		return linkNone
 	}
 	switch {
@@ -850,6 +925,10 @@ func (m *Model) processClusterConfig(c PeerConn, cc *pb.ClusterConfig, replay bo
 	for _, s := range starts {
 		folderID := s.folder
 		m.hooks.Async(func() { m.sendIndex(p, folderID) })
+		// The peer shares the folder (again): needs left without a source,
+		// already in the index, can be served now rather than at the next
+		// retry (the peer resends nothing it already announced).
+		m.hooks.FolderNeedsPull(folderID)
 	}
 	return nil
 }
@@ -1017,7 +1096,7 @@ func (m *Model) Fetch(devices []identity.DeviceID, folder, name string, off int6
 	req := &pb.BlockRequest{Folder: folder, Name: name, Offset: off, Size: size, Hash: hash}
 	for _, d := range devices {
 		p, ok := m.peers[d]
-		if !ok || f == nil {
+		if !ok || f == nil || !m.sharingLocked(d, folder) {
 			continue
 		}
 		c := p.conn
@@ -1086,8 +1165,10 @@ func (m *Model) NeedSources(folderID string) (waiting map[identity.DeviceID]int,
 	f, ok := m.folders[folderID]
 	var absent []identity.DeviceID
 	if ok {
+		// A connected device that does not share the folder for now
+		// (network policy) is as absent as a disconnected one.
 		for _, d := range f.spec.Devices {
-			if _, connected := m.peers[d]; !connected {
+			if !m.sharingLocked(d, folderID) {
 				absent = append(absent, d)
 			}
 		}

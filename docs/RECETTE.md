@@ -316,3 +316,86 @@ Défauts trouvés et corrigés pendant la recette :
   maintenant avec de vrais démons ;
 - le commentaire du test de renouvellement décrivait un comportement faux (corrigé, et la limite
   est maintenant vérifiée).
+
+## Phase 5 — Android, envoi des photos (2026-12-04)
+
+Sans téléphone branché, la recette tourne sur l'émulateur Android 16 (AVD `hlekkr`, x86_64,
+4 Go) ; le pivot est un démon de la machine hôte (`hub = true`, port 22350), joint depuis
+l'émulateur à l'adresse locale de l'hôte. Les limites de cet émulateur et leurs contournements
+sont dans D31. Les « photos » sont des JPEG de 600 Kio déposés dans `DCIM/Camera` puis indexés
+par MediaStore, ce que fait l'appareil photo.
+
+### Appairage et dossier de l'appareil photo
+
+- Le pivot affiche un code (`hlekkrctl pair --trust trusted`) ; ouvert comme lien `hlekkr://`
+  sur le téléphone, il remplit l'écran d'appairage, et « Rejoindre » appaire les deux appareils
+  (« Appairé avec pivot-recette »).
+- Onglet Dossiers, « Sauvegarder les photos » avec le pivot coché : dossier
+  `photos-x46ncoc`, envoi seul, « Wi-Fi seulement ». Le pivot le voit proposé et l'accepte en
+  réception seule (`hlekkrctl folder add photos-x46ncoc … --type receiveonly`).
+
+### Une photo part sans ouvrir l'application
+
+Application arrêtée (processus tué, pas d'arrêt forcé : les tâches planifiées restent), une photo
+est prise :
+
+| Réseau | Politique du dossier | Résultat |
+|---|---|---|
+| Wi-Fi | Wi-Fi seulement | sur le pivot en 6 s, identique ; le système a relancé le processus, service au premier plan autorisé, synchronisation finie en 2 s |
+| données mobiles de l'émulateur | Wi-Fi seulement | la tâche attend un réseau non facturé : l'application n'est même pas démarrée ; rien n'arrive en 75 s |
+| retour du Wi-Fi | Wi-Fi seulement | sur le pivot 6 s après le retour du Wi-Fi |
+| données mobiles de l'émulateur | tout réseau (décoché d'un appui) | sur le pivot en 6 s, identique |
+
+### Application ouverte
+
+- Passage du Wi-Fi aux données mobiles : le téléphone signale « aucun réseau » puis « facturé »,
+  se reconnecte une fois ; le pivot remplace aussitôt l'ancienne session, dont la fermeture ne
+  lui est jamais parvenue.
+- Photo prise sur données mobiles : « En attente du Wi-Fi », « Pas encore sauvegardée », résumé
+  « 1 nulle part ailleurs ». Retour du Wi-Fi : sur le pivot en 6 s.
+
+![Dossier de l'appareil photo en attente du Wi-Fi](img/android-attente-wifi.png)
+![Toutes les photos sauvegardées](img/android-sauvegardees.png)
+
+### Compteur « sauvegardée sur N appareils »
+
+Exact à chaque étape sur l'émulateur (1 appareil de confiance, puis « Pas encore sauvegardée »
+pendant l'attente). Le compte à part des nœuds non fiables, la pagination et le résumé sont
+vérifiés par `TestNetworkPolicyAndCopies` (un téléphone, un pivot de confiance, un nœud non
+fiable, de vrais cœurs en un processus) ; la liaison gomobile par `mobile.TestCore`.
+
+### Non vérifié
+
+- Une vraie 4G ou 5G jusqu'à l'adresse publique du pivot : le réseau mobile de l'émulateur passe
+  par la machine hôte. Le chemin depuis l'extérieur est celui de la phase 3.
+- Un téléphone réel : veille profonde (Doze), restrictions propres aux constructeurs, appareil
+  photo réel, lecture d'un QR code par la caméra (l'émulateur n'a qu'une scène simulée ; le lien
+  `hlekkr://` a servi à la place).
+- La batterie (phase 6).
+
+### Défauts trouvés et corrigés pendant la recette
+
+- Le pivot refusait chaque reconnexion d'un téléphone qui venait de changer de réseau, et le
+  téléphone rappelait en boucle (D30).
+- Une photo dont le transfert avait été interrompu attendait le prochain essai du pivot, jusqu'à
+  5 min, au lieu de partir à la reconnexion (D30).
+- À la perte du réseau, l'application signalait encore le réseau qui disparaissait (elle
+  redemandait le réseau actif au lieu de lire le rappel) : le cœur ne voyait aucun changement.
+- Décocher « Wi-Fi seulement » ne changeait ni l'état affiché ni la contrainte de la tâche
+  d'arrière-plan avant le redémarrage du dossier (l'état lisait une copie de la configuration) ;
+  une tâche armée sous l'ancienne politique est maintenant remplacée au lancement.
+- Seul le corps d'une carte de dossier ouvrait son détail, pas son titre.
+- `hlekkrctl folder add --device` n'acceptait qu'un identifiant complet, contrairement à l'aide.
+
+### Autres vérifications
+
+`make check` (dont `mobile/strings_test.go` : chaque type de problème a son libellé dans
+l'application) ; tests avec le détecteur de concurrence de `core/`, `cmd/` et `mobile/` ;
+`make sim SEEDS=1000` ; `make fuzz FUZZTIME=30s` (dix cibles) ; `make e2e` (7 min 06 s, treize
+tests) ; `make build-arm64` ; `make android-apk` ; plugin validé (`omarchy plugin validate`).
+Nouveaux tests du cœur : `TestNetworkPolicyAndCopies`, `TestRedialAfterSilentDrop`,
+`TestReconnectResumesPull`, `TestWiFiBackAfterSilentDrop`, `TestShortSessionsBackOff` et
+`mobile.TestCore` ; chacun des quatre derniers échoue sans la correction qu'il couvre.
+
+Un premier seuil de 10 s pour la temporisation du rappel (D30) faisait passer la recette du nœud
+non fiable de 75 s à 116 s : abaissé à 2 s, elle reprend 74 s.

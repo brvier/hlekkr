@@ -70,14 +70,19 @@ type Node struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	cfgMu      sync.Mutex // serializes configuration changes
-	mu         sync.Mutex
-	cfg        *config.Config
-	runners    map[string]*runner
-	openErrs   map[string]string // folders that failed to open
-	listeners  []net.Listener
-	dialers    map[identity.DeviceID]*dialer
-	sessions   map[identity.DeviceID]*sessionEntry
+	cfgMu     sync.Mutex // serializes configuration changes
+	mu        sync.Mutex
+	cfg       *config.Config
+	runners   map[string]*runner
+	openErrs  map[string]string // folders that failed to open
+	listeners []net.Listener
+	dialers   map[identity.DeviceID]*dialer
+	sessions  map[identity.DeviceID]*sessionEntry
+	// network: the current network as the host reports it (phones);
+	// empty elsewhere. hostIPs: this device's addresses as the host
+	// reports them (network.go).
+	network    string
+	hostIPs    []net.IP
 	incompat   map[identity.DeviceID]string
 	rejected   map[identity.DeviceID]time.Time
 	firstKnown map[identity.DeviceID]time.Time

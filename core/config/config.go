@@ -100,7 +100,21 @@ type Folder struct {
 	MassDeleteMax int `toml:"mass_delete_max,omitempty"`
 	// Paused stops scanning and pulling.
 	Paused bool `toml:"paused,omitempty"`
+	// Network restricts the networks the folder syncs on (SPEC.md §10):
+	// NetworkAny (default) or NetworkWiFiOnly. Only phones report their
+	// network; elsewhere every folder syncs.
+	Network string `toml:"network,omitempty"`
 }
+
+// Network policies of a folder. "wifi-only" means unmetered networks: a
+// metered Wi-Fi (phone hotspot) counts as mobile data.
+const (
+	NetworkAny      = "any"
+	NetworkWiFiOnly = "wifi-only"
+)
+
+// WiFiOnly reports whether the folder waits for an unmetered network.
+func (f Folder) WiFiOnly() bool { return f.Network == NetworkWiFiOnly }
 
 // Defaults fills unset options.
 func (c *Config) Defaults() {
@@ -185,6 +199,9 @@ func (c *Config) Validate() error {
 			errs = append(errs, fmt.Errorf("folder %s: %w", f.ID, err))
 		}
 		vault := err == nil && ft == engine.Vault
+		if f.Network != "" && f.Network != NetworkAny && f.Network != NetworkWiFiOnly {
+			errs = append(errs, fmt.Errorf("folder %s: network %q: expected %s or %s", f.ID, f.Network, NetworkAny, NetworkWiFiOnly))
+		}
 		switch {
 		case vault && f.Path != "":
 			errs = append(errs, fmt.Errorf("folder %s: a vault has no path, its encrypted copies live in the state directory", f.ID))

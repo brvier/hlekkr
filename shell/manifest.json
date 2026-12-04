@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "fr.rvier.hlekkr",
   "name": "Hlekkr",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "author": "Benoît HERVIER",
   "description": "État de la synchronisation Hlekkr : problèmes et actions, dossiers, appareils, appairage par QR code.",
   "kinds": [

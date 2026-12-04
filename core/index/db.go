@@ -271,6 +271,57 @@ type RemoteEntry struct {
 	File   *pb.FileInfo
 }
 
+// LocalRemotes is a local entry with every remote entry of the same name.
+type LocalRemotes struct {
+	Local   *pb.FileInfo
+	Remotes []RemoteEntry
+}
+
+// LocalPage returns up to limit local entries with a name after `after`, in
+// name order, each with the remote entries of the same name. Deleted local
+// entries are included: the caller filters.
+func (d *DB) LocalPage(after string, limit int) ([]LocalRemotes, error) {
+	rows, err := d.db.Query(`SELECT l.name, l.fi, r.device, r.fi
+		FROM (SELECT name, fi FROM local WHERE name > ? ORDER BY name LIMIT ?) l
+		LEFT JOIN remote r ON r.name = l.name
+		ORDER BY l.name, r.device`, after, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []LocalRemotes
+	last := ""
+	for rows.Next() {
+		var name string
+		var lb, dev, rb []byte
+		if err := rows.Scan(&name, &lb, &dev, &rb); err != nil {
+			return nil, err
+		}
+		if len(out) == 0 || name != last {
+			fi, err := unmarshal(lb)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, LocalRemotes{Local: fi})
+			last = name
+		}
+		if dev == nil {
+			continue
+		}
+		id, err := identity.DeviceIDFromBytes(dev)
+		if err != nil {
+			return nil, err
+		}
+		fi, err := unmarshal(rb)
+		if err != nil {
+			return nil, err
+		}
+		e := &out[len(out)-1]
+		e.Remotes = append(e.Remotes, RemoteEntry{Device: id, File: fi})
+	}
+	return out, rows.Err()
+}
+
 // Remotes returns every remote entry for name, ordered by device.
 func (d *DB) Remotes(name string) ([]RemoteEntry, error) {
 	return scanRemotes(d.db.Query(`SELECT device, fi FROM remote WHERE name=? ORDER BY device`, name))

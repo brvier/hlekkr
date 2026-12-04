@@ -1,0 +1,129 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Interface in French (user documentation language). app_name comes from
+     core/brand (build.gradle.kts). Problem labels mirror internal/fr/fr.go:
+     mobile/strings_test.go checks that every problem kind has one. -->
+<resources>
+    <string name="loading">Chargement…</string>
+    <string name="channel_sync">Synchronisation</string>
+    <string name="notif_sync">Synchronisation en cours</string>
+
+    <string name="tab_status">État</string>
+    <string name="tab_folders">Dossiers</string>
+    <string name="tab_devices">Appareils</string>
+    <string name="tab_settings">Réglages</string>
+
+    <string name="state_ok">À jour</string>
+    <string name="state_syncing">Synchronisation en cours</string>
+    <string name="state_warning">Attention</string>
+    <string name="state_error">Erreur</string>
+    <string name="folder_state_idle">à jour</string>
+    <string name="folder_state_scanning">analyse</string>
+    <string name="folder_state_syncing">synchronisation</string>
+    <string name="folder_state_error">erreur</string>
+    <string name="network_unmetered">Réseau : Wi-Fi (non facturé)</string>
+    <string name="network_metered">Réseau : données mobiles (facturé)</string>
+    <string name="network_none">Réseau : aucun</string>
+    <string name="type_sendreceive">envoi et réception</string>
+    <string name="type_sendonly">envoi seul</string>
+    <string name="type_receiveonly">réception seule</string>
+    <string name="type_vault">coffre chiffré</string>
+    <string name="trust_trusted">de confiance</string>
+    <string name="trust_untrusted">nœud non fiable (ne voit que du chiffré)</string>
+    <string name="hub">pivot</string>
+
+    <string name="problem_root_missing">Racine absente (stockage non monté ?)</string>
+    <string name="problem_folder_error">Dossier en erreur</string>
+    <string name="problem_mass_deletion">Suppression massive en attente de confirmation</string>
+    <string name="problem_file_error">Fichier en erreur</string>
+    <string name="problem_conflict">Conflit</string>
+    <string name="problem_waiting_peer">En attente d\'un appareil absent</string>
+    <string name="problem_stale_device">Appareil non vu depuis longtemps</string>
+    <string name="problem_protocol_incompatible">Version de protocole incompatible</string>
+    <string name="problem_stalled">Synchronisation bloquée</string>
+    <string name="problem_untrusted_statement">Annonce ou révocation d\'un nœud non fiable ignorée</string>
+    <string name="problem_key_rotation_needed">Clé de dossier à renouveler</string>
+    <string name="problem_self_revoked">Cet appareil a été révoqué</string>
+    <string name="problem_hub_unreachable">Pivot injoignable à son adresse publique</string>
+    <string name="problem_ddns_failed">Mise à jour du DNS dynamique en échec</string>
+    <string name="problem_vault_tampered">Données altérées par un nœud non fiable</string>
+    <string name="problem_vault_block_corrupt">Bloc chiffré abîmé sur le disque de ce nœud</string>
+    <string name="problem_vault_key_retired">Clé de dossier refusée par un nœud non fiable</string>
+    <string name="problem_vault_unreadable">Entrées d\'un nœud non fiable illisibles ici</string>
+    <string name="problem_no_recovery_sheet">Fiche de secours à imprimer</string>
+    <string name="problem_restore_pending">Restauration en attente d\'un nœud</string>
+
+    <string name="connected_devices">%1$d appareil(s) connecté(s) sur %2$d</string>
+    <string name="sync_now">Synchroniser maintenant</string>
+    <string name="dismiss">Effacer</string>
+    <string name="offered_folder">Dossier proposé : %1$s</string>
+    <string name="offered_path">Il sera synchronisé dans %1$s.</string>
+    <string name="accept">Accepter</string>
+    <string name="no_device">Aucun appareil appairé</string>
+    <string name="add_device">Ajouter un appareil</string>
+    <string name="version">Version %1$s</string>
+
+    <string name="folder_files">%1$d fichiers, %2$s</string>
+    <string name="folder_need">%1$d élément(s) à recevoir</string>
+    <string name="folder_problems">%1$d fichier(s) en erreur, %2$d conflit(s)</string>
+    <string name="waiting_wifi">En attente du Wi-Fi</string>
+    <string name="wifi_only">Wi-Fi seulement</string>
+    <string name="rescan">Analyser maintenant</string>
+    <string name="back">Retour</string>
+    <string name="more">Afficher plus</string>
+    <string name="camera_title">Sauvegarder les photos</string>
+    <string name="camera_text">Les photos et vidéos de %1$s partent vers les appareils choisis dès qu\'elles sont prises, sans ouvrir l\'application. Rien n\'est reçu ni supprimé sur ce téléphone.</string>
+    <string name="camera_no_device">Appairez d\'abord un appareil.</string>
+    <string name="camera_start">Sauvegarder les photos</string>
+    <string name="camera_label">Photos %1$s</string>
+    <string name="backup_title">Sauvegarde</string>
+    <string name="backup_files">%1$d fichiers, %2$s</string>
+    <string name="backup_trusted">%1$d sur au moins un appareil de confiance</string>
+    <string name="backup_nodes_only">%1$d sur des nœuds non fiables seulement</string>
+    <string name="backup_nowhere">%1$d nulle part ailleurs (%2$s)</string>
+    <string name="saved_nowhere">Pas encore sauvegardée</string>
+    <plurals name="saved_on">
+        <item quantity="one">Sauvegardée sur %1$d appareil</item>
+        <item quantity="many">Sauvegardée sur %1$d appareils</item>
+        <item quantity="other">Sauvegardée sur %1$d appareils</item>
+    </plurals>
+    <plurals name="saved_nodes">
+        <item quantity="one">(dont %1$d nœud non fiable)</item>
+        <item quantity="many">(dont %1$d nœuds non fiables)</item>
+        <item quantity="other">(dont %1$d nœuds non fiables)</item>
+    </plurals>
+
+    <string name="connected_at">Connecté (%1$s)</string>
+    <string name="last_seen">Vu %1$s</string>
+    <string name="never_seen">Jamais vu</string>
+
+    <string name="pair_join">Rejoindre un groupe</string>
+    <string name="pair_join_text">Scannez le code affiché par un appareil du groupe, ou collez sa chaîne.</string>
+    <string name="pair_paste">Chaîne d\'appairage</string>
+    <string name="pair_use">Rejoindre</string>
+    <string name="pair_done">Appairé avec %1$s</string>
+    <string name="pair_invite">Ajouter un appareil au groupe</string>
+    <string name="pair_show">Afficher le code</string>
+    <string name="pair_expires">Valable jusqu\'à %1$s, une seule fois</string>
+    <string name="scan">Scanner un code</string>
+    <string name="cancel">Annuler</string>
+
+    <string name="all_files">Accès aux fichiers</string>
+    <string name="all_files_text">Nécessaire pour synchroniser des dossiers du téléphone (photos comprises).</string>
+    <string name="battery">Optimisation de la batterie</string>
+    <string name="battery_text">À désactiver pour cette application : sinon Android retarde ou interdit les envois en arrière-plan.</string>
+    <string name="notifications">Notifications</string>
+    <string name="notifications_text">Affichées pendant un transfert en arrière-plan.</string>
+    <string name="granted">Autorisé.</string>
+    <string name="grant">Autoriser</string>
+    <string name="sheet_title">Fiche de secours</string>
+    <string name="sheet_text">Avec cette fiche et un nœud non fiable, un appareil neuf restaure les dossiers que ce nœud garde, même si tous les autres sont perdus.</string>
+    <string name="sheet_create">Créer une fiche</string>
+    <string name="sheet_warning">Qui lit cette fiche peut lire ces dossiers : imprimez-la, rangez-la hors ligne, et ne la gardez pas en capture d\'écran.</string>
+    <string name="sheet_hide">Masquer</string>
+    <string name="restore_title">Restaurer depuis une fiche</string>
+    <string name="restore_text">Chaque dossier de la fiche est restauré dans un sous-dossier vide.</string>
+    <string name="restore_sheet">Texte de la fiche</string>
+    <string name="restore_dir">Dossier de destination</string>
+    <string name="restore_start">Restaurer</string>
+    <string name="restore_started">Restauration commencée : les fichiers arrivent à mesure que le nœud les envoie.</string>
+</resources>

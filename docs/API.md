@@ -24,7 +24,7 @@ En cas d'échec, la réponse a un code 4xx ou 5xx et le corps `{"error": "…"}`
 
 | Route | Réponse |
 |---|---|
-| `GET /status` | état global : `state` (`ok`, `syncing`, `warning`, `error`), `deviceId`, `name`, `version`, nombre de dossiers et d'appareils, `problems`, `offered` (dossiers proposés par un pair et absents ici), `listen`, `refusedConnections` (connexions fermées avant la poignée de main par la limite par adresse), et `hub` pour un pivot ou si `ddns_command` est configurée (voir ci-dessous) |
+| `GET /status` | état global : `state` (`ok`, `syncing`, `warning`, `error`), `deviceId`, `name`, `version`, nombre de dossiers et d'appareils, `problems`, `offered` (dossiers proposés par un pair et absents ici), `listen`, `refusedConnections` (connexions fermées avant la poignée de main par la limite par adresse), `network` sur un téléphone (dernier réseau signalé : `unmetered`, `metered` ou `none`), et `hub` pour un pivot ou si `ddns_command` est configurée (voir ci-dessous) |
 | `GET /folders` | liste des dossiers (voir ci-dessous) |
 | `GET /folders/{id}` | un dossier |
 | `GET /devices` | liste des appareils : `id`, `name`, `trust`, `hub`, `addresses`, `connected`, `address`, `lastSeen`, `problem`, `introducedBy` |
@@ -34,10 +34,11 @@ En cas d'échec, la réponse a un code 4xx ou 5xx et le corps `{"error": "…"}`
 `selfTestError`, `lastExternal` (dernière session ouverte par un appareil connu depuis une
 adresse non locale), `ddns`, `ddnsOk`, `ddnsError` (`docs/PIVOT.md`).
 
-Un dossier contient sa configuration (`id`, `label`, `path`, `type`, `devices`, `paused`), son
-état (`state`, `localFiles`, `localBytes`, `needFiles`, `needBytes`, `needDeletions`,
+Un dossier contient sa configuration (`id`, `label`, `path`, `type`, `devices`, `paused`,
+`network` : `any` ou `wifi-only`), son état (`state`, `localFiles`, `localBytes`, `needFiles`, `needBytes`, `needDeletions`,
 `pendingDeletions`, `errors`, `conflicts`, `lastScan`, `lastSync`), `waiting` (éléments attendus
-de chaque appareil absent), `keyGeneration` (0 tant qu'aucune clé n'est connue) et les
+de chaque appareil absent), `waitingNetwork` (le réseau actuel interdit ce dossier : il
+n'échange rien), `keyGeneration` (0 tant qu'aucune clé n'est connue) et les
 informations de progression (`lastProgress`, `lastPull*`).
 
 Nœud non fiable (`docs/CRYPTO.md` §6) :
@@ -81,7 +82,7 @@ Chaque problème a `level` (`warning` ou `error`), `kind`, `message`, et selon l
 
 | Route | Corps | Effet |
 |---|---|---|
-| `POST /folders` | `{"id", "path", "label"?, "type"?, "devices"?, "ignore"?}` | ajoute un dossier ; pour un dossier proposé, `devices` et `label` reprennent ceux de la proposition |
+| `POST /folders` | `{"id", "path", "label"?, "type"?, "devices"?, "ignore"?, "network"?}` | ajoute un dossier ; pour un dossier proposé, `devices` et `label` reprennent ceux de la proposition |
 | `DELETE /folders/{id}` | — | arrête la synchronisation ; les fichiers restent |
 | `POST /folders/{id}/rescan` | — | rescan immédiat |
 | `POST /folders/{id}/confirm-deletions` | — | applique la suppression massive en attente |
@@ -89,6 +90,12 @@ Chaque problème a `level` (`warning` ou `error`), `kind`, `message`, et selon l
 | `POST /folders/{id}/devices` | `{"device"}` | partage le dossier avec un appareil |
 | `DELETE /folders/{id}/devices/{device}` | — | retire le partage |
 | `POST /folders/{id}/rotate-key` | — | crée une nouvelle génération de clé, la transmet aux appareils de confiance et scelle tout de nouveau pour les nœuds ; répond `{"generation"}` |
+| `POST /folders/{id}/network` | `{"network"}` | politique réseau : `any` (défaut) ou `wifi-only` |
+| `GET /folders/{id}/files?after=NOM&limit=N` | — | fichiers locaux par ordre de nom, à partir de celui qui suit `after` (`limit` : 200 par défaut, 1 000 au plus). Répond `{"files", "next"?}` ; chaque fichier a `name`, `size`, `modified`, `trusted` et `untrusted` : les appareils de confiance et les nœuds non fiables qui en ont annoncé exactement ce contenu, dans cette version ou une plus récente |
+| `GET /folders/{id}/backup` | — | résumé de sauvegarde : `files`, `bytes`, `onTrusted` (sur au moins un appareil de confiance), `onNodesOnly` (sur des nœuds non fiables seulement), `nowhere` et `nowhereBytes` (nulle part ailleurs) |
+
+Le compteur de copies se fonde sur les index reçus : une copie annoncée par un appareil
+aujourd'hui déconnecté compte encore, une copie en cours de transfert pas encore.
 
 Un dossier de type `vault` (coffre d'un nœud non fiable, sans `path`) se crée de lui-même quand un
 appareil de confiance en partage un avec un nœud qui se sait non fiable ; le retirer garde ses
@@ -124,6 +131,17 @@ consomme pas. `trust` vaut `trusted` (défaut) ou `untrusted`. Un appareil non f
 des dossiers les garde en coffres chiffrés. La construction est décrite dans `docs/CRYPTO.md` §4
 et §5.
 
+## Réseau (téléphone)
+
+Un démon Linux ne signale jamais de réseau : tous ses dossiers se synchronisent sur tout réseau.
+L'application Android appelle ces routes par `mobile.Call`.
+
+| Route | Corps | Effet |
+|---|---|---|
+| `POST /network` | `{"network", "addresses"?}` | réseau actuel : `unmetered` (Wi-Fi non facturé), `metered` (données mobiles, ou Wi-Fi facturé) ou `none`, et les adresses de l'appareil sur ce réseau (ce qu'annoncent ses codes d'appairage). Sur `metered`, les dossiers `wifi-only` n'échangent plus rien ; les pairs gardent ce qu'ils en savent. À chaque changement, les sessions ouvertes sont fermées et tous les appareils rappelés |
+| `POST /discovered` | `{"device", "host", "port"}` | un appareil connu trouvé sur le réseau local par la découverte du système (`NsdManager`) |
+| `GET /exchanged` | — | `{"done", "reason"}` : `done` quand aucun dossier n'est en cours d'analyse, qu'aucun appareil connecté ne peut plus rien fournir et que chacun a tout ce qui est local (synchronisation en arrière-plan) |
+
 ## Événements
 
 Chaque événement a `id` (croissant), `type`, `time`, et selon le cas `folder`, `name`,
@@ -134,6 +152,8 @@ Chaque événement a `id` (croissant), `type`, `time`, et selon le cas `folder`,
   `folder-devices-changed`, `folder-offered`, `folder-state`, `folder-error`, `watch-error` ;
 - synchronisation : `local-index-changed`, `item-synced`, `remote-entry-rejected`, `conflict`,
   `conflict-resolved`, `file-error`, `mass-deletion-pending`, `mass-deletion-confirmed` ;
+- réseau : `network-changed` (`message` : le réseau), `folder-network` (`message` : la
+  politique) ;
 - appareils : `device-added`, `device-connected`, `device-disconnected`, `device-rejected`,
   `unexpected-peer`, `protocol-incompatible`, `pairing-created`, `device-paired`,
   `pairing-refused`, `device-introduced`, `device-revoked`, `self-revoked`,

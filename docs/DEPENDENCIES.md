@@ -21,6 +21,14 @@ traduit en Go), `ncruces/julianday`, `golang.org/x/sys`.
 
 ## Android
 
-| Bibliothèque | Raison |
-|---|---|
-| AndroidX Compose (BOM), `activity-compose` | interface, imposée par `SPEC.md` §10 |
+| Bibliothèque | Raison | Alternative écartée |
+|---|---|---|
+| AndroidX Compose (BOM), `activity-compose`, Material 3 | interface, imposée par `SPEC.md` §10 | — |
+| `lifecycle-runtime-compose` | `LocalLifecycleOwner` pour lier l'aperçu de la caméra à l'écran | — |
+| `work-runtime-ktx` (WorkManager) | synchronisation en arrière-plan : déclencheur MediaStore (nouvelle photo ou vidéo), contrainte de réseau (Wi-Fi seulement), service au premier plan pendant un transfert ; seule voie permise par Android pour se réveiller sur un changement de MediaStore sans service permanent | `JobScheduler` direct (même mécanisme, plus de code), service permanent (batterie, refusé par Android 14+) |
+| CameraX (`camera-camera2`, `camera-lifecycle`, `camera-view`) | aperçu de la caméra pour lire les QR codes d'appairage et de fiche de secours | API `camera2` directe (plusieurs centaines de lignes) ; ML Kit et l'application de scan de Google (services Google, exclus par `SPEC.md` §10) |
+| `com.google.zxing:core` | décodage des QR codes sur les images de CameraX ; pur Java, sans services Google ni dépendance | décodeur maison |
+
+La plateforme fournit le reste : `NsdManager` (découverte locale), `ConnectivityManager`
+(réseau facturé ou non), le Keystore (secrets, `docs/CRYPTO.md` §1). Aucune bibliothèque Android
+ne fait de cryptographie pour le cœur : TLS, signatures et chiffrement restent dans le cœur Go.

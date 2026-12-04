@@ -318,3 +318,108 @@ Une entrée par décision non couverte par `SPEC.md` : contexte, choix, alternat
 - Le banc `sim/` couvre les mêmes attaques, plus les blocs altérés en transit, sur des milliers
   de scénarios (`-vault=malicious`).
 
+
+## D25 — Politique réseau : « Wi-Fi seulement » veut dire « non facturé » (phase 5)
+
+- Contexte : `SPEC.md` §10 prévoit `wifi-only` et `any` par dossier ; le cœur Go ne voit pas le
+  réseau du téléphone.
+- Choix : l'application signale le réseau par défaut au cœur (`POST /network`) : `unmetered`,
+  `metered` ou `none`, d'après `NET_CAPABILITY_NOT_METERED`. Un Wi-Fi facturé (partage de
+  connexion d'un autre téléphone) compte donc comme des données mobiles, ce que veut
+  l'utilisateur. Un démon Linux ne signale rien : tous ses dossiers restent sur tout réseau.
+- Un dossier interdit par le réseau est retenu dans le modèle, pas dans la configuration : il
+  disparaît des `ClusterConfig` envoyées, ses pairs gardent ce qu'ils en savent et cessent de le
+  compter comme source ou comme présent (pas de `stalled`). Au retour d'un réseau permis,
+  l'échange reprend là où il s'était arrêté (`docs/PROTOCOL.md`). Aucun message nouveau.
+- À chaque changement de réseau, les sessions sont fermées et tous les appareils rappelés : sur
+  un téléphone, les connexions de l'ancien réseau sont mortes.
+- L'application fournit aussi les adresses de l'appareil, que Go ne peut pas lister sur Android
+  11 et plus (netlink refusé aux applications) ; ce sont elles qu'annoncent ses codes
+  d'appairage.
+- Reporté en phase 6 (`SPEC.md` §12) : la taille maximale par fichier en données mobiles et le
+  plafond mensuel.
+
+## D26 — « Sauvegardée sur N appareils » : même contenu, d'après les index reçus (phase 5)
+
+- Un appareil compte pour une photo s'il en a annoncé une version égale ou plus récente, non
+  supprimée, valide, de même type, et de même contenu (empreintes des blocs, ou cible d'un lien).
+  Le contenu est exigé parce que deux versions concurrentes de même contenu sont fusionnées sans
+  conflit (D8) : la version seule ne suffit pas.
+- Le compte se fonde sur les index reçus : une copie annoncée par un appareil aujourd'hui
+  déconnecté compte encore (il l'a, sauf perte de son côté) ; une copie en cours de transfert
+  ne compte pas encore. Appareils de confiance et nœuds non fiables sont comptés à part, avec un
+  résumé par dossier : sur au moins un appareil de confiance, sur des nœuds seulement, nulle
+  part ailleurs.
+- Écarté : demander aux pairs de confirmer à la volée (trafic, et rien pour les absents).
+
+## D27 — Arrière-plan : WorkManager, déclencheur MediaStore (phase 5)
+
+- Une tâche unique (« media ») attend un changement des images ou vidéos de MediaStore (délai de
+  regroupement 5 s, au plus 60 s), avec la contrainte « réseau non facturé » si tous les dossiers
+  qui envoient sont `wifi-only`, « connecté » sinon. Elle se réarme au début de chaque exécution,
+  et l'application la réarme au lancement si sa contrainte ne correspond plus aux politiques.
+- L'exécution démarre le cœur si le processus a été tué, rappelle tous les appareils, rescanne
+  les dossiers, puis attend que tout ce qui peut s'échanger avec les appareils joints soit fait
+  (`GET /exchanged`, deux fois de suite), en 9 minutes au plus (WorkManager en accorde 10).
+- Service au premier plan (notification « Synchronisation en cours », type `dataSync`)
+  seulement pour les exécutions déclenchées par une photo, le temps du transfert. Android le
+  permet depuis l'arrière-plan à une application exemptée d'optimisation de batterie, ce que
+  l'écran Réglages propose.
+- Pas de réveil périodique en phase 5 : la réception est l'objet de la phase 6.
+
+## D28 — Découverte locale du téléphone par `NsdManager` (phase 5)
+
+- Le multicast de Go ne fonctionne pas dans une application Android (interfaces non listables,
+  verrou multicast). L'application cherche `_hlekkr._tcp` avec `NsdManager` pendant qu'elle est
+  visible et pendant une synchronisation en arrière-plan, et transmet au cœur chaque appareil
+  connu trouvé (`POST /discovered`) ; le cœur vérifie que le nom d'instance commence par
+  l'identifiant annoncé.
+- Le téléphone ne s'annonce pas lui-même en phase 5 : c'est lui qui appelle ; les autres le
+  joignent par les adresses de ses codes d'appairage quand il est sur leur réseau.
+
+## D29 — Le dossier de l'appareil photo (phase 5)
+
+- « Sauvegarder les photos » crée `DCIM/Camera` en envoi seul, partagé avec les appareils
+  choisis, identifiant `photos-` suivi des 7 premiers caractères de l'identifiant du téléphone en
+  minuscules (unique par téléphone, valide pour la configuration).
+- « Wi-Fi seulement » est coché par défaut : sans taille maximale par fichier en données mobiles
+  (phase 6), une vidéo pourrait épuiser un forfait. Un appui le décoche ; une photo prise en 4G
+  part alors aussitôt.
+- Sur le pivot, le dossier proposé s'accepte comme les autres (`hlekkrctl folder add ID CHEMIN
+  --type receiveonly`) : rien n'est accepté automatiquement.
+
+## D30 — Sessions remplacées, rappel temporisé, réception relancée (phase 5)
+
+Trois défauts trouvés sur l'émulateur en passant du Wi-Fi aux données mobiles :
+
+- le pivot gardait la session dont la fermeture ne lui était jamais parvenue (partie par une
+  interface disparue) et refusait chaque nouvelle connexion du téléphone, jusqu'à son délai
+  d'inactivité (6 min 30) ; le départage par identifiant, prévu pour deux appels croisés
+  simultanés, s'appliquait à tort. Désormais une nouvelle connexion remplace la session en place,
+  sauf appel croisé à moins de 10 s d'écart ;
+- le téléphone, refusé, rappelait aussitôt, des dizaines de fois par seconde. Une session de
+  moins de 2 s retarde maintenant le rappel, avec un délai qui double. Un premier seuil de 10 s
+  ralentissait la recette de la phase 4 (nœud redémarré plusieurs fois de suite : 53 s pour une
+  étape qui en prend 5) ;
+- une fois reconnecté, le téléphone ne renvoie pas ce que le pivot connaît déjà : une photo dont
+  le transfert avait été interrompu attendait le prochain essai du pivot (jusqu'à 5 min). La
+  connexion relance maintenant la réception de chaque dossier partagé.
+
+Chacun a son test (`core/node/redial_test.go`), qui échoue sans la correction.
+
+## D31 — Recette Android sur émulateur, suite de D5 (phase 5)
+
+- Toujours aucun téléphone branché : la recette de la phase 5 tourne sur l'émulateur (Android 16,
+  image 36.1), le pivot étant un démon de la machine hôte.
+- L'image 36.1 est plus récente que l'émulateur installé (36.2.11, qui le signale) : la relecture
+  d'une image de l'écran déclenche une assertion du pilote graphique invité, qui fait tomber
+  `surfaceflinger` (échantillonnage de la barre de navigation) ou `system_server` (instantané
+  d'une tâche quittée, par exemple au bouton Accueil). Contournements : GPU de l'hôte
+  (`-gpu host`), navigation à trois boutons, captures par la console de l'émulateur, application
+  arrêtée par `run-as … kill` plutôt que quittée. Mettre à jour l'émulateur ou installer une autre
+  image est laissé à l'utilisateur.
+- Le Wi-Fi simulé se coupe de lui-même de temps en temps, et parfois ne revient qu'au
+  redémarrage de l'émulateur.
+- Non vérifiable ici : une vraie 4G (le réseau « mobile » de l'émulateur passe par la machine
+  hôte, et le pivot est joint à son adresse locale, pas à son adresse publique), le comportement
+  d'un téléphone réel en veille profonde, la batterie (`SPEC.md` §13).

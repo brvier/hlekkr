@@ -29,6 +29,12 @@ func quietLog() *slog.Logger {
 // newTestNode creates a node listening on loopback with one folder.
 func newTestNode(t *testing.T, name string) *tnode {
 	t.Helper()
+	return newTestNodeWith(t, name, nil)
+}
+
+// newTestNodeWith is newTestNode with options changed by set.
+func newTestNodeWith(t *testing.T, name string, set func(*Options)) *tnode {
+	t.Helper()
 	dir := t.TempDir()
 	paths := config.Paths{ConfigFile: filepath.Join(dir, "config.toml"), StateDir: filepath.Join(dir, "state")}
 	off := false
@@ -36,8 +42,12 @@ func newTestNode(t *testing.T, name string) *tnode {
 	if err := cfg.Save(paths.ConfigFile); err != nil {
 		t.Fatal(err)
 	}
-	n, err := New(Options{Paths: paths, Log: quietLog(), DialBackoffMax: 200 * time.Millisecond,
-		Session: protocol.SessionOptions{PingInterval: time.Second}})
+	opts := Options{Paths: paths, Log: quietLog(), DialBackoffMax: 200 * time.Millisecond,
+		Session: protocol.SessionOptions{PingInterval: time.Second}}
+	if set != nil {
+		set(&opts)
+	}
+	n, err := New(opts)
 	if err != nil {
 		t.Fatal(err)
 	}

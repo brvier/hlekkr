@@ -399,3 +399,136 @@ Nouveaux tests du cœur : `TestNetworkPolicyAndCopies`, `TestRedialAfterSilentDr
 
 Un premier seuil de 10 s pour la temporisation du rappel (D30) faisait passer la recette du nœud
 non fiable de 75 s à 116 s : abaissé à 2 s, elle reprend 74 s.
+
+## Phase 6 — Android, synchronisation dans les deux sens (2026-12-04)
+
+Même banc qu'en phase 5 : émulateur Android 16 (AVD `hlekkr`), pivot `pivot-recette` sur la
+machine hôte. Le pivot partage un dossier `Documents` (envoi et réception) avec le téléphone.
+
+### Accepter un dossier
+
+Le dossier proposé apparaît dans l'onglet État ; « Accepter » ouvre le formulaire :
+emplacement `/storage/emulated/0/Documents`, envoi et réception, tout réseau avec 25 Mo au plus
+par fichier en données mobiles. Les deux fichiers du pivot sont sur le téléphone à la fin de
+l'acceptation.
+
+![Formulaire d'acceptation d'un dossier](img/android-accepter.png)
+
+### Critère : un fichier modifié sur le PC arrive en moins de 20 minutes, écran éteint
+
+Application tuée (processus tué, sans arrêt forcé), écran éteint, téléphone débranché
+(`dumpsys battery unplug`), **veille profonde forcée** (`dumpsys deviceidle force-idle deep`),
+exemption d'optimisation de batterie accordée ; puis `courses.txt` est modifié sur le pivot.
+
+| Réveil | Fichier | Arrivée | Synchronisation |
+|---|---|---|---|
+| tâche périodique WorkManager seule | `courses.txt` modifié | **rien en 25 min** | jamais lancée |
+| alarme autorisée en veille (D34) | `courses.txt` modifié | 14 min 39 s | 2 s |
+| alarme, réveil suivant | `rapport.bin`, 3 Mo, nouveau | 14 min 32 s, identique | 2 s |
+
+Le premier essai a échoué : la tâche était prête mais sa contrainte de délai jamais levée.
+WorkManager attend son délai par une alarme qu'Android reporte, en veille profonde, à la
+fenêtre de maintenance suivante (`dumpsys alarm` : `*job.delay*` repoussée de 34 min, à 1 h
+de l'entrée en veille), malgré l'exemption. D'où l'alarme `setExactAndAllowWhileIdle`, exacte
+sans permission supplémentaire grâce à l'exemption (`exactAllowReason=allow-listed`). La tâche
+périodique reste pour le redémarrage ; lancée en même temps que l'alarme, elle est sautée
+(« another one just ran »).
+
+Le délai est au plus de 15 minutes plus la synchronisation, 7 min 30 s en moyenne.
+
+### Batterie : non mesurée sur 24 h
+
+Le critère demande une consommation mesurée sur 24 h, ce que seul un téléphone réel permet :
+l'émulateur ne modélise pas la consommation (`Computed drain: 0`) et ne suspend jamais son
+processeur. Indicateurs relevés par `dumpsys batterystats` sur **1 h** dans les conditions
+ci-dessus (écran éteint, veille profonde, réception du fichier de 3 Mo comprise) :
+
+| Mesure | Valeur sur 1 h |
+|---|---|
+| réveils (alarme) | 4 |
+| durée des synchronisations | 8,1 s au total (2 s chacune) |
+| verrous de réveil | 8,5 s |
+| temps processeur de l'application | 1,13 s (916 ms utilisateur, 215 ms système) |
+| réseau | 3,02 Mo reçus (le fichier), 111 Ko envoyés |
+
+Extrapolé sur 24 h : 96 réveils, environ 3 min 15 s d'activité et 27 s de processeur. Le
+coût réel dépend surtout de la radio (Wi-Fi ou 4G réveillée 96 fois), à mesurer sur un
+téléphone.
+
+### Conflit et fichiers en erreur
+
+Téléphone sans réseau : `reunion.md` est modifié sur le téléphone, puis sur le pivot ; le
+pivot crée aussi `notes: v2.txt`. Au retour du réseau :
+
+- l'onglet État montre « Conflit » et « Fichier en erreur », avec « Ouvrir le dossier » ;
+- le détail du dossier montre les deux versions (46 o, par pivot-recette ; 55 o, par le
+  téléphone) et les trois choix ;
+- « Garder le fichier » : la copie de conflit va dans la corbeille du téléphone, puis dans
+  celle du pivot ; `reunion.md` garde la version du PC des deux côtés.
+
+![Conflit et fichier en erreur](img/android-conflit.png)
+
+`notes: v2.txt` : le stockage partagé d'Android refuse `:`. Le fichier était téléchargé en
+entier puis refusé au renommage, avec un message système (« operation not permitted »). Il est
+maintenant signalé avant tout téléchargement, avec ce motif (D35) ; vérifié avec
+`plan: v3.txt` : aucun fichier temporaire créé.
+
+### Données mobiles
+
+Dossier `Documents` limité à 5 Mo par fichier, téléphone passé en données mobiles ; le pivot
+ajoute `petit.bin` (1 Mo) et `gros.bin` (10 Mo), le téléphone `video.bin` (8 Mo).
+
+- `petit.bin` arrive ; `gros.bin` attend : « 1 fichier(s) de plus de 5.0 MB attendent le
+  Wi-Fi ». Le pivot ne réclame pas `video.bin` et compte le téléphone « en attente » pour lui.
+- Les deux dossiers sont « à jour », pas « en synchronisation » : rien n'y bouge (défaut trouvé
+  ici, corrigé, voir D32).
+- Réglages, Données mobiles : « 1.1 MB utilisés » (le fichier de 1 Mo et l'en-tête des
+  échanges).
+- Retour du Wi-Fi : `gros.bin` sur le téléphone et `video.bin` sur le pivot en 6 s,
+  identiques.
+
+![Fichier retenu en données mobiles](img/android-limite-mobile.png)
+
+Le plafond mensuel (retenue de tous les dossiers, problème `mobile-data-cap`, levée par le
+Wi-Fi ou au mois suivant) est vérifié par `TestMobileDataCap` et `TestMobileDataMonth`, pas
+sur l'émulateur : le plus petit plafond proposé est de 500 Mo.
+
+### Non vérifié
+
+- Batterie sur 24 h et téléphone réel : veille profonde déclenchée par le système (immobilité)
+  plutôt que forcée, restrictions propres aux constructeurs, radio 4G réelle.
+- Notification de transfert pendant une réception en arrière-plan : les transferts de la
+  recette durent moins que l'intervalle de 2 s où le cœur est interrogé.
+- Le libellé des dates et du mois suit la langue du système (anglaise sur l'émulateur :
+  « December 2026 »), alors que l'application est en français.
+
+### Défauts trouvés et corrigés
+
+Sur l'émulateur :
+
+- réception bloquée en veille profonde jusqu'à la fenêtre de maintenance (D34) ;
+- dossier « en synchronisation » sans fin quand il ne restait que des fichiers retenus par la
+  limite de taille (D32) ;
+- fichier au nom refusé par Android téléchargé en entier avant d'échouer, avec un message qui
+  n'en disait pas la raison (D35).
+
+Par les tests, pendant le développement :
+
+- l'auteur d'une copie de conflit était parfois l'appareil qui l'avait indexée le premier
+  (test instable, D35) ;
+- une synchronisation en arrière-plan pouvait durer neuf minutes pour un appareil qui ne prend
+  jamais un fichier (D34) ;
+- un fichier identique à un bloc local passait la limite de taille sans rien demander, ce qui
+  faussait le test (contenus distincts depuis ; le comportement est voulu, D32) ;
+- le pivot signalait `stalled` pour des fichiers retenus par la limite du téléphone (D32).
+
+### Autres vérifications
+
+`make check` ; tests avec le détecteur de concurrence de `core/`, `cmd/` et `mobile/` ;
+`make sim SEEDS=1000` ; `make fuzz FUZZTIME=30s` (dix cibles) ; `make e2e` (7 min 10 s, treize
+tests) ; `make build-arm64` ; `make android-apk` ; plugin validé. Nouveaux tests :
+`TestMobileSizeLimit`, `TestMobileDataCap`, `TestMobileDataMonth`,
+`TestExchangedIgnoresWhatNoOneTakes`, `TestRefusedNameFailsBeforeDownload`,
+`mobile.TestSyncOnceEndsWithoutProgress`, `mobile.TestMobileSettings`, et l'auteur des
+versions dans `TestConcurrentEditKeepsBothVersions`. Nouvelle commande `hlekkrctl conflicts
+ID`.

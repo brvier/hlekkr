@@ -205,6 +205,16 @@ func TestConcurrentEditKeepsBothVersions(t *testing.T) {
 		}
 		return false
 	})
+	// The details shown before choosing (GET /folders/{id}/conflicts).
+	list, err := a.Conflicts("f")
+	if err != nil || len(list) != 1 {
+		t.Fatalf("conflicts: %+v, %v", list, err)
+	}
+	c := list[0]
+	if c.Original != "doc.txt" || !c.OriginalExists || c.Size != int64(len("alpha edit")) ||
+		c.OriginalSize != int64(len("beta edit")) || c.By != "alpha" || c.OriginalBy != "beta" {
+		t.Fatalf("conflict details: %+v", c)
+	}
 }
 
 func TestUnknownDeviceIsRejectedAndReported(t *testing.T) {

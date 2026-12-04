@@ -155,6 +155,10 @@ message ClusterFolder {
   // The sender asks for the recipient's whole index again, from
   // peer_max_sequence (it can now read entries it could not, §6.6).
   bool resend = 11;
+  // For now the sender neither serves nor requests files larger than this
+  // (a phone on mobile data, SPEC.md §10); 0: no limit. The recipient does
+  // not request them from the sender, and counts it as absent for them.
+  uint64 max_file_size = 12;
 }
 
 message ClusterConfig {

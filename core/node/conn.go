@@ -45,6 +45,7 @@ func (n *Node) acceptLoop(ln net.Listener) {
 			time.Sleep(100 * time.Millisecond)
 			continue
 		}
+		raw = meteredConn{raw, n}
 		release, ok := n.opts.Limiter.Allow(raw.RemoteAddr())
 		if !ok {
 			// Closed before the handshake: not a byte is sent.
@@ -289,6 +290,7 @@ func (n *Node) dial(ctx context.Context, id identity.DeviceID, addrs []string) *
 			return nil
 		}
 		remaining = slices.DeleteFunc(remaining, func(a string) bool { return a == addr })
+		raw = meteredConn{raw, n}
 		hctx, cancel := context.WithTimeout(ctx, transport.DefaultTimeout)
 		c, err := transport.Client(hctx, raw, n.dialOptions(id), id)
 		cancel()

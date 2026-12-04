@@ -282,11 +282,12 @@ côté interface.
   en distinguant appareils de confiance et nœuds non fiables. Un appareil compte quand il a
   annoncé ce contenu exact, dans cette version ou une plus récente (D26).
 - **Arrière-plan** : pas de connexion permanente. WorkManager avec contrainte réseau ; réveil
-  périodique (15 min) pour recevoir ; service au premier plan avec notification uniquement pendant
+  périodique (15 min) pour recevoir, par une alarme autorisée en veille profonde (D34) ; service au premier plan avec notification uniquement pendant
   un transfert actif. Guider l'utilisateur pour l'exemption d'optimisation de batterie.
 - **Politique réseau par dossier** : `wifi-only`, `any`, ou `any` avec taille maximale par fichier
-  en données mobiles ; plafond mensuel optionnel de données mobiles. `wifi-only` s'entend
-  « réseau non facturé » ; l'application signale le réseau au cœur, qui n'y a pas accès (D25).
+  en données mobiles, annoncée aux pairs (D32 ; 25 Mo par défaut) ; plafond mensuel optionnel de
+  données mobiles (D33). `wifi-only` s'entend « réseau non facturé » ; l'application signale le
+  réseau au cœur, qui n'y a pas accès (D25).
 - **Appairage** : scan du QR code avec une bibliothèque sans services Google ; affichage d'un QR
   code pour ajouter un autre appareil.
 - **Écrans** : état global, dossiers (état, fichiers en attente, erreurs, conflits), appareils

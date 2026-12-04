@@ -68,6 +68,9 @@ type FolderRequest struct {
 	Devices []string `json:"devices,omitempty"`
 	Ignore  []string `json:"ignore,omitempty"`
 	Network string   `json:"network,omitempty"`
+	// MobileMaxFileSize: files larger than this wait for an unmetered
+	// network (0: no limit).
+	MobileMaxFileSize int64 `json:"mobileMaxFileSize,omitempty"`
 }
 
 // NetworkRequest is the body of POST /network (the current network, sent
@@ -75,6 +78,14 @@ type FolderRequest struct {
 type NetworkRequest struct {
 	Network   string   `json:"network"`
 	Addresses []string `json:"addresses,omitempty"`
+	// MobileMaxFileSize, for a folder: files larger than this wait for an
+	// unmetered network (0: no limit); absent: unchanged.
+	MobileMaxFileSize *int64 `json:"mobileMaxFileSize,omitempty"`
+}
+
+// MobileDataRequest is the body of POST /mobile-data.
+type MobileDataRequest struct {
+	Cap int64 `json:"cap"`
 }
 
 // FoundRequest is the body of POST /discovered: a device found by the
@@ -161,7 +172,7 @@ func Handler(n *node.Node) http.Handler {
 			return
 		}
 		if err := n.AddFolder(config.Folder{ID: req.ID, Label: req.Label, Path: req.Path, Type: req.Type,
-			Devices: req.Devices, Ignore: req.Ignore, Network: req.Network}); err != nil {
+			Devices: req.Devices, Ignore: req.Ignore, Network: req.Network, MobileMaxFileSize: req.MobileMaxFileSize}); err != nil {
 			writeErr(w, err)
 			return
 		}
@@ -260,11 +271,40 @@ func Handler(n *node.Node) http.Handler {
 			writeErr(w, err)
 			return
 		}
-		if err := n.SetFolderNetwork(r.PathValue("id"), req.Network); err != nil {
+		// Only the size given: the policy stays.
+		if req.Network != "" || req.MobileMaxFileSize == nil {
+			if err := n.SetFolderNetwork(r.PathValue("id"), req.Network); err != nil {
+				writeErr(w, err)
+				return
+			}
+		}
+		if req.MobileMaxFileSize != nil {
+			if err := n.SetFolderMobileLimit(r.PathValue("id"), *req.MobileMaxFileSize); err != nil {
+				writeErr(w, err)
+				return
+			}
+		}
+		ok(w)
+	})
+	mux.HandleFunc("POST /mobile-data", func(w http.ResponseWriter, r *http.Request) {
+		var req MobileDataRequest
+		if err := decode(r, &req); err != nil {
 			writeErr(w, err)
 			return
 		}
-		ok(w)
+		if err := n.SetMobileDataCap(req.Cap); err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, n.MobileData())
+	})
+	mux.HandleFunc("GET /folders/{id}/conflicts", func(w http.ResponseWriter, r *http.Request) {
+		list, err := n.Conflicts(r.PathValue("id"))
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, list)
 	})
 	mux.HandleFunc("POST /network", func(w http.ResponseWriter, r *http.Request) {
 		var req NetworkRequest
@@ -291,8 +331,7 @@ func Handler(n *node.Node) http.Handler {
 		ok(w)
 	})
 	mux.HandleFunc("GET /exchanged", func(w http.ResponseWriter, r *http.Request) {
-		done, reason := n.Exchanged()
-		writeJSON(w, http.StatusOK, map[string]any{"done": done, "reason": reason})
+		writeJSON(w, http.StatusOK, n.Exchanged())
 	})
 	mux.HandleFunc("POST /recovery-sheet", func(w http.ResponseWriter, r *http.Request) {
 		sheet, err := n.CreateRecoverySheet()

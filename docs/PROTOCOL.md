@@ -85,6 +85,14 @@ réseau permis, l'émetteur envoie une nouvelle `ClusterConfig`, rejoue la derni
 l'envoi de son index là où il s'était arrêté. Rien de cela n'est un nouveau message : un pair
 d'une version antérieure y voit un dossier retiré puis remis.
 
+`max_file_size` (non nul) : l'émetteur, un téléphone en données mobiles, n'échange pour l'instant
+que les fichiers jusqu'à cette taille dans ce dossier (`docs/DECISIONS.md` D32). Le destinataire
+ne lui demande pas les blocs des fichiers plus gros, le compte comme absent pour eux (ils
+attendent sans être un blocage ni un problème `stalled`) et les demande dès qu'une `ClusterConfig`
+relève ou retire la limite. Un bloc en clair d'un fichier plus gros, demandé quand même, reçoit
+`BLOCK_BUSY`. Un pair d'une version antérieure ignore le champ : le téléphone refuse alors ces
+blocs et le fichier reste en attente chez ce pair.
+
 Chaque dossier porte `keys` et `key_generation` : toutes les générations de sa clé, envoyées
 seulement aux appareils de confiance et acceptées seulement d'eux (`docs/CRYPTO.md` §6.1). La
 `ClusterConfig` porte aussi `statements` : les annonces et révocations connues, au plus 1 000
@@ -140,7 +148,7 @@ données, soit un code :
 | `BLOCK_NOT_FOUND` | le fichier a changé ou le bloc ne correspond plus à l'empreinte |
 | `BLOCK_NOT_SHARED` | dossier inconnu ou non partagé avec le demandeur |
 | `BLOCK_INTERNAL` | erreur locale |
-| `BLOCK_BUSY` | plus de 64 requêtes en cours pour ce pair : réessayer plus tard ou ailleurs |
+| `BLOCK_BUSY` | plus de 64 requêtes en cours pour ce pair, ou fichier au-delà de la limite de taille de l'émetteur (`max_file_size`) : réessayer plus tard ou ailleurs |
 
 Le serveur relit le bloc sur disque et vérifie son empreinte avant de l'envoyer ; le demandeur la
 vérifie à nouveau à la réception. Un bloc faux reçu d'un pair est une erreur visible, jamais écrit.

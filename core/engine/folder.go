@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"hlekkr/core/brand"
@@ -162,6 +163,15 @@ type BlockSource interface {
 // ErrNoSource means no connected device can provide the block now.
 var ErrNoSource = errors.New("no device available for this block")
 
+// ErrHeld means the devices that have a file exchange nothing that large
+// for now, or this device does not (a phone on mobile data, SPEC.md §10):
+// the file waits for another network.
+var ErrHeld = errors.New("file too large for the current network")
+
+// SourceFilter tells whether a device may be asked now for blocks of a
+// file of this size.
+type SourceFilter func(d identity.DeviceID, size int64) bool
+
 // Folder synchronizes one folder.
 type Folder struct {
 	cfg   Config
@@ -186,6 +196,34 @@ type Folder struct {
 
 	sumMu sync.Mutex
 	sum   *summary
+
+	sources atomic.Pointer[SourceFilter]
+}
+
+// SetSourceFilter limits the devices asked for blocks by file size; nil
+// lifts the limit.
+func (f *Folder) SetSourceFilter(fn SourceFilter) {
+	if fn == nil {
+		f.sources.Store(nil)
+		return
+	}
+	f.sources.Store(&fn)
+}
+
+// allowedSources filters the devices that may be asked for a file of this
+// size now.
+func (f *Folder) allowedSources(devices []identity.DeviceID, size int64) []identity.DeviceID {
+	fn := f.sources.Load()
+	if fn == nil {
+		return devices
+	}
+	var out []identity.DeviceID
+	for _, d := range devices {
+		if (*fn)(d, size) {
+			out = append(out, d)
+		}
+	}
+	return out
 }
 
 // summary is what Status reads from the whole local index. Reading it

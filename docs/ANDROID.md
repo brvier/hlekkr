@@ -2,10 +2,11 @@
 
 L'application embarque le même cœur que le démon Linux : mêmes dossiers, même appairage, même
 chiffrement. Elle ne garde aucune connexion ouverte en permanence : elle se réveille quand une
-photo est prise, envoie, et se rendort.
+photo est prise, et toutes les 15 minutes pour recevoir, échange ce qu'il y a à échanger, et se
+rendort.
 
-Phase 5 (état actuel) : sauvegarde des photos du téléphone vers vos autres appareils. La
-réception de fichiers sur le téléphone (dossiers en envoi et réception) arrive en phase 6.
+Elle sauvegarde les photos du téléphone et synchronise d'autres dossiers dans les deux sens, en
+réception seule ou en envoi seul.
 
 ## Installer
 
@@ -26,7 +27,8 @@ Au premier lancement, onglet **Réglages** :
 - **Optimisation de la batterie** : à désactiver pour cette application, sinon Android retarde ou
   interdit les envois en arrière-plan ;
 - **Notifications** : une notification « Synchronisation en cours » s'affiche pendant un
-  transfert en arrière-plan, et seulement pendant celui-ci.
+  transfert en arrière-plan, et seulement pendant celui-ci. Un réveil qui ne trouve rien à
+  échanger ne se voit pas.
 
 ## Appairer avec le pivot ou un ordinateur
 
@@ -61,12 +63,61 @@ hlekkrctl folder add photos-xxxxxxx ~/Photos/Téléphone --type receiveonly
 Ensuite, chaque photo ou vidéo prise part d'elle-même, sans ouvrir l'application, en général
 quelques secondes après la prise.
 
-### Wi-Fi seulement
+Par défaut, une photo part aussi en données mobiles, mais un fichier de plus de 25 Mo (une
+vidéo) attend le Wi-Fi : voir « Données mobiles » ci-dessous.
 
-Coché par défaut : sur données mobiles, les photos attendent le prochain Wi-Fi, et le dossier
-affiche « En attente du Wi-Fi ». Un Wi-Fi facturé (partage de connexion) compte comme des
-données mobiles. Décochez-le dans le détail du dossier pour envoyer aussi en 4G ou 5G ; la
-taille maximale par fichier et le plafond mensuel en données mobiles arrivent en phase 6.
+## Recevoir des dossiers
+
+Un dossier partagé avec le téléphone depuis un autre appareil apparaît comme proposé, dans les
+onglets **État** et **Dossiers**. « Accepter » ouvre un formulaire :
+
+- **dossier sur ce téléphone** : par défaut à la racine du stockage partagé, sous le nom du
+  dossier (`/storage/emulated/0/Documents` pour « Documents ») ; s'il existe déjà, son contenu
+  est fusionné avec celui des autres appareils ;
+- **sens** : envoi et réception (par défaut), réception seule (les changements faits sur le
+  téléphone ne partent pas ; ils sont comptés dans le détail du dossier), ou envoi seul ;
+- **réseau** : voir ci-dessous.
+
+« Nouveau dossier », en bas de l'onglet Dossiers, partage un dossier du téléphone avec les
+appareils choisis ; ils le voient proposé à leur tour.
+
+Les fichiers arrivent au réveil suivant, au plus 15 minutes après leur modification ailleurs,
+même écran éteint et téléphone en veille profonde, ou tout de suite avec « Synchroniser
+maintenant ». Ce délai suppose l'exemption d'optimisation de la batterie : sans elle, Android
+peut retarder le réveil et couper le réseau en veille.
+
+## Données mobiles
+
+Un Wi-Fi facturé (partage de connexion d'un autre téléphone) compte comme des données mobiles.
+Dans le détail de chaque dossier, section **Réseau** :
+
+- **Wi-Fi seulement** : rien ne s'échange en données mobiles ; le dossier affiche « En attente du
+  Wi-Fi » ;
+- sinon, **taille maximale par fichier en données mobiles** (sans limite, 5, 25 ou 100 Mo) : les
+  fichiers plus gros attendent le Wi-Fi, dans les deux sens, et le dossier l'indique (« 1
+  fichier(s) de plus de 25 Mo attendent le Wi-Fi »). Les autres appareils le savent et ne
+  réclament pas ces fichiers au téléphone en attendant.
+
+Onglet **Réglages**, **Données mobiles** : ce que l'application a échangé ce mois-ci hors Wi-Fi,
+et un **plafond mensuel** facultatif. Une fois atteint, plus rien ne s'échange en données mobiles
+jusqu'au mois suivant (« Plafond mensuel de données mobiles atteint » dans l'onglet État) ; le
+Wi-Fi n'est ni compté ni bloqué. Le compte est celui de l'application, pas celui de l'opérateur,
+et le plafond peut être dépassé de ce qui était en cours de transfert (quelques Mo).
+
+## Conflits et erreurs
+
+Quand un fichier a été modifié à deux endroits avant que les appareils ne se parlent, les deux
+versions sont gardées : la plus récente sous le nom du fichier, l'autre en copie de conflit. Le
+détail du dossier montre chaque conflit, avec la taille, la date et l'appareil de chaque
+version, et trois choix : **garder le fichier**, **garder la copie** ou **garder les deux** (la
+copie perd alors son marqueur de conflit). La version écartée va dans la corbeille du dossier
+(`.hlekkr/trash/`), jamais supprimée.
+
+Le même écran liste les fichiers en erreur (nom refusé par le téléphone, droits, stockage
+plein…), avec le message et depuis quand. Un nom avec `" * : < > ? \ |`, permis sous Linux, ne
+peut pas exister sur le stockage du téléphone : renommez le fichier sur l'autre appareil.
+L'écran montre aussi les suppressions massives qui attendent votre confirmation. Dans l'onglet
+État, un problème lié à un dossier a un bouton **Ouvrir le dossier**.
 
 ## Savoir ce qui est sauvegardé
 
@@ -88,9 +139,10 @@ nœud non fiable (texte et QR code), à imprimer et ranger hors ligne. « Restau
 fiche » scanne ou colle une fiche, puis restaure chaque dossier dans un sous-dossier vide.
 Voir `docs/NOEUD-NON-FIABLE.md`.
 
-## Ce que l'application ne fait pas (encore)
+## Ce que l'application ne fait pas
 
-- Recevoir des fichiers : phase 6 (réveil toutes les 15 minutes, dossiers en envoi et réception).
+- Recevoir en direct : un changement fait ailleurs arrive au réveil suivant, pas à la seconde,
+  sauf application ouverte (« Synchroniser maintenant »).
 - Annoncer le téléphone sur le réseau local : c'est le téléphone qui appelle les autres ; il
   trouve ceux du réseau local tant qu'il est ouvert ou qu'il synchronise.
 - Les secrets du téléphone (clé d'appareil, clés de dossier) sont chiffrés par une clé du

@@ -33,6 +33,7 @@ var Problem = map[string]string{
 	"vault-unreadable":      "entrées d'un nœud non fiable illisibles ici",
 	"no-recovery-sheet":     "fiche de secours à imprimer",
 	"restore-pending":       "restauration en attente d'un nœud",
+	"mobile-data-cap":       "plafond mensuel de données mobiles atteint",
 }
 
 // Action is the command that resolves a problem; %[1]s is the folder,

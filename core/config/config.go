@@ -59,6 +59,10 @@ type Device struct {
 	DDNSInterval Duration `toml:"ddns_interval,omitzero"`
 	// LocalDiscovery enables mDNS announcements and browsing (phase 2).
 	LocalDiscovery *bool `toml:"local_discovery,omitempty"`
+	// MobileDataCap bounds the bytes exchanged on metered networks per
+	// calendar month (SPEC.md §10); 0: no cap. Only phones report a
+	// metered network.
+	MobileDataCap int64 `toml:"mobile_data_cap,omitempty"`
 }
 
 // Options are global tunables.
@@ -104,6 +108,9 @@ type Folder struct {
 	// NetworkAny (default) or NetworkWiFiOnly. Only phones report their
 	// network; elsewhere every folder syncs.
 	Network string `toml:"network,omitempty"`
+	// MobileMaxFileSize: with Network "any", files larger than this many
+	// bytes wait for an unmetered network, both ways; 0: no limit.
+	MobileMaxFileSize int64 `toml:"mobile_max_file_size,omitempty"`
 }
 
 // Network policies of a folder. "wifi-only" means unmetered networks: a
@@ -166,6 +173,9 @@ func ValidFolderID(id string) bool { return folderIDPattern.MatchString(id) }
 // Validate checks the configuration and returns every problem found.
 func (c *Config) Validate() error {
 	var errs []error
+	if c.Device.MobileDataCap < 0 {
+		errs = append(errs, errors.New("device: mobile_data_cap must not be negative"))
+	}
 	peers := map[identity.DeviceID]bool{}
 	untrusted := map[identity.DeviceID]bool{}
 	for _, p := range c.Peers {
@@ -201,6 +211,9 @@ func (c *Config) Validate() error {
 		vault := err == nil && ft == engine.Vault
 		if f.Network != "" && f.Network != NetworkAny && f.Network != NetworkWiFiOnly {
 			errs = append(errs, fmt.Errorf("folder %s: network %q: expected %s or %s", f.ID, f.Network, NetworkAny, NetworkWiFiOnly))
+		}
+		if f.MobileMaxFileSize < 0 {
+			errs = append(errs, fmt.Errorf("folder %s: mobile_max_file_size must not be negative", f.ID))
 		}
 		switch {
 		case vault && f.Path != "":

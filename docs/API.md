@@ -24,7 +24,7 @@ En cas d'échec, la réponse a un code 4xx ou 5xx et le corps `{"error": "…"}`
 
 | Route | Réponse |
 |---|---|
-| `GET /status` | état global : `state` (`ok`, `syncing`, `warning`, `error`), `deviceId`, `name`, `version`, nombre de dossiers et d'appareils, `problems`, `offered` (dossiers proposés par un pair et absents ici), `listen`, `refusedConnections` (connexions fermées avant la poignée de main par la limite par adresse), `network` sur un téléphone (dernier réseau signalé : `unmetered`, `metered` ou `none`), et `hub` pour un pivot ou si `ddns_command` est configurée (voir ci-dessous) |
+| `GET /status` | état global : `state` (`ok`, `syncing`, `warning`, `error`), `deviceId`, `name`, `version`, nombre de dossiers et d'appareils, `problems`, `offered` (dossiers proposés par un pair et absents ici), `listen`, `refusedConnections` (connexions fermées avant la poignée de main par la limite par adresse), `network` sur un téléphone (dernier réseau signalé : `unmetered`, `metered` ou `none`) avec `mobileData` (données mobiles du mois : `month`, `used` en octets, `cap`, `capReached`), et `hub` pour un pivot ou si `ddns_command` est configurée (voir ci-dessous) |
 | `GET /folders` | liste des dossiers (voir ci-dessous) |
 | `GET /folders/{id}` | un dossier |
 | `GET /devices` | liste des appareils : `id`, `name`, `trust`, `hub`, `addresses`, `connected`, `address`, `lastSeen`, `problem`, `introducedBy` |
@@ -35,10 +35,13 @@ En cas d'échec, la réponse a un code 4xx ou 5xx et le corps `{"error": "…"}`
 adresse non locale), `ddns`, `ddnsOk`, `ddnsError` (`docs/PIVOT.md`).
 
 Un dossier contient sa configuration (`id`, `label`, `path`, `type`, `devices`, `paused`,
-`network` : `any` ou `wifi-only`), son état (`state`, `localFiles`, `localBytes`, `needFiles`, `needBytes`, `needDeletions`,
+`network` : `any` ou `wifi-only`, `mobileMaxFileSize` : taille maximale par fichier en données
+mobiles, en octets, 0 pour aucune), son état (`state`, `localFiles`, `localBytes`, `needFiles`, `needBytes`, `needDeletions`,
 `pendingDeletions`, `errors`, `conflicts`, `lastScan`, `lastSync`), `waiting` (éléments attendus
-de chaque appareil absent), `waitingNetwork` (le réseau actuel interdit ce dossier : il
-n'échange rien), `keyGeneration` (0 tant qu'aucune clé n'est connue) et les
+de chaque appareil absent, ou limité par la taille pour les fichiers trop gros), `waitingNetwork`
+(le réseau actuel interdit ce dossier : il n'échange rien), `sizeLimit` (taille maximale en
+vigueur ici, sur données mobiles), `heldFiles` (fichiers que la dernière réception a laissés pour
+un autre réseau, à cause de cette limite ou de celle de l'appareil qui les a), `keyGeneration` (0 tant qu'aucune clé n'est connue) et les
 informations de progression (`lastProgress`, `lastPull*`).
 
 Nœud non fiable (`docs/CRYPTO.md` §6) :
@@ -77,12 +80,13 @@ Chaque problème a `level` (`warning` ou `error`), `kind`, `message`, et selon l
 | `vault-unreadable` | des entrées du nœud sont scellées avec une clé que cet appareil n'a pas | — |
 | `no-recovery-sheet` | un nœud garde ce dossier, mais aucune fiche de secours ne couvre sa clé courante | `recovery-sheet` |
 | `restore-pending` | restauration commencée : ce nœud n'a pas encore accepté cet appareil | — |
+| `mobile-data-cap` | plafond mensuel de données mobiles atteint, sur données mobiles : plus rien ne s'échange avant le mois suivant ou un réseau non facturé | — |
 
 ## Dossiers
 
 | Route | Corps | Effet |
 |---|---|---|
-| `POST /folders` | `{"id", "path", "label"?, "type"?, "devices"?, "ignore"?, "network"?}` | ajoute un dossier ; pour un dossier proposé, `devices` et `label` reprennent ceux de la proposition |
+| `POST /folders` | `{"id", "path", "label"?, "type"?, "devices"?, "ignore"?, "network"?, "mobileMaxFileSize"?}` | ajoute un dossier ; pour un dossier proposé, `devices` et `label` reprennent ceux de la proposition |
 | `DELETE /folders/{id}` | — | arrête la synchronisation ; les fichiers restent |
 | `POST /folders/{id}/rescan` | — | rescan immédiat |
 | `POST /folders/{id}/confirm-deletions` | — | applique la suppression massive en attente |
@@ -90,7 +94,8 @@ Chaque problème a `level` (`warning` ou `error`), `kind`, `message`, et selon l
 | `POST /folders/{id}/devices` | `{"device"}` | partage le dossier avec un appareil |
 | `DELETE /folders/{id}/devices/{device}` | — | retire le partage |
 | `POST /folders/{id}/rotate-key` | — | crée une nouvelle génération de clé, la transmet aux appareils de confiance et scelle tout de nouveau pour les nœuds ; répond `{"generation"}` |
-| `POST /folders/{id}/network` | `{"network"}` | politique réseau : `any` (défaut) ou `wifi-only` |
+| `POST /folders/{id}/network` | `{"network"?, "mobileMaxFileSize"?}` | politique réseau : `any` (défaut) ou `wifi-only`, et taille maximale par fichier en données mobiles (octets, 0 : aucune). Sans `network` mais avec `mobileMaxFileSize`, la politique ne change pas |
+| `GET /folders/{id}/conflicts` | — | copies de conflit du dossier : `name` (la copie), `original`, `size`, `modified`, `by` (appareil auteur de la version perdante, lu dans le nom de la copie), `originalExists`, `originalSize`, `originalModified`, `originalBy` |
 | `GET /folders/{id}/files?after=NOM&limit=N` | — | fichiers locaux par ordre de nom, à partir de celui qui suit `after` (`limit` : 200 par défaut, 1 000 au plus). Répond `{"files", "next"?}` ; chaque fichier a `name`, `size`, `modified`, `trusted` et `untrusted` : les appareils de confiance et les nœuds non fiables qui en ont annoncé exactement ce contenu, dans cette version ou une plus récente |
 | `GET /folders/{id}/backup` | — | résumé de sauvegarde : `files`, `bytes`, `onTrusted` (sur au moins un appareil de confiance), `onNodesOnly` (sur des nœuds non fiables seulement), `nowhere` et `nowhereBytes` (nulle part ailleurs) |
 
@@ -138,9 +143,10 @@ L'application Android appelle ces routes par `mobile.Call`.
 
 | Route | Corps | Effet |
 |---|---|---|
-| `POST /network` | `{"network", "addresses"?}` | réseau actuel : `unmetered` (Wi-Fi non facturé), `metered` (données mobiles, ou Wi-Fi facturé) ou `none`, et les adresses de l'appareil sur ce réseau (ce qu'annoncent ses codes d'appairage). Sur `metered`, les dossiers `wifi-only` n'échangent plus rien ; les pairs gardent ce qu'ils en savent. À chaque changement, les sessions ouvertes sont fermées et tous les appareils rappelés |
+| `POST /network` | `{"network", "addresses"?}` | réseau actuel : `unmetered` (Wi-Fi non facturé), `metered` (données mobiles, ou Wi-Fi facturé) ou `none`, et les adresses de l'appareil sur ce réseau (ce qu'annoncent ses codes d'appairage). Sur `metered`, les dossiers `wifi-only` n'échangent plus rien ; les pairs gardent ce qu'ils en savent ; les autres n'échangent que les fichiers sous leur `mobileMaxFileSize`, et plus rien une fois le plafond mensuel atteint. À chaque changement, les sessions ouvertes sont fermées et tous les appareils rappelés |
 | `POST /discovered` | `{"device", "host", "port"}` | un appareil connu trouvé sur le réseau local par la découverte du système (`NsdManager`) |
-| `GET /exchanged` | — | `{"done", "reason"}` : `done` quand aucun dossier n'est en cours d'analyse, qu'aucun appareil connecté ne peut plus rien fournir et que chacun a tout ce qui est local (synchronisation en arrière-plan) |
+| `POST /mobile-data` | `{"cap"}` | plafond mensuel de données mobiles en octets (0 : aucun) ; répond comme `mobileData` de l'état. Au-delà, tous les dossiers sont retenus sur données mobiles (D33) |
+| `GET /exchanged` | — | `{"done", "reason", "transfer"}` : `done` quand aucun dossier n'est en cours d'analyse, qu'aucun appareil connecté ne peut plus rien fournir et que chacun a tout ce qui est local et qu'il prendrait (synchronisation en arrière-plan). Sont laissés de côté les fichiers retenus par une limite de taille, ici ou chez le pair, ce qu'un pair en envoi seul ne prend jamais et les changements locaux d'un dossier en réception seule. `transfer` : des fichiers restent à recevoir d'un appareil joint ou à lui faire parvenir |
 
 ## Événements
 
@@ -153,7 +159,8 @@ Chaque événement a `id` (croissant), `type`, `time`, et selon le cas `folder`,
 - synchronisation : `local-index-changed`, `item-synced`, `remote-entry-rejected`, `conflict`,
   `conflict-resolved`, `file-error`, `mass-deletion-pending`, `mass-deletion-confirmed` ;
 - réseau : `network-changed` (`message` : le réseau), `folder-network` (`message` : la
-  politique) ;
+  politique, ou la nouvelle taille maximale en données mobiles), `mobile-data-cap` (`message` :
+  le nouveau plafond mensuel) ;
 - appareils : `device-added`, `device-connected`, `device-disconnected`, `device-rejected`,
   `unexpected-peer`, `protocol-incompatible`, `pairing-created`, `device-paired`,
   `pairing-refused`, `device-introduced`, `device-revoked`, `self-revoked`,

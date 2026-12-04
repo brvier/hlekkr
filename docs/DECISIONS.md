@@ -384,7 +384,7 @@ Une entrée par décision non couverte par `SPEC.md` : contexte, choix, alternat
   minuscules (unique par téléphone, valide pour la configuration).
 - « Wi-Fi seulement » est coché par défaut : sans taille maximale par fichier en données mobiles
   (phase 6), une vidéo pourrait épuiser un forfait. Un appui le décoche ; une photo prise en 4G
-  part alors aussitôt.
+  part alors aussitôt. Remplacé en phase 6 par `any` avec 25 Mo par fichier (D32).
 - Sur le pivot, le dossier proposé s'accepte comme les autres (`hlekkrctl folder add ID CHEMIN
   --type receiveonly`) : rien n'est accepté automatiquement.
 
@@ -423,3 +423,87 @@ Chacun a son test (`core/node/redial_test.go`), qui échoue sans la correction.
 - Non vérifiable ici : une vraie 4G (le réseau « mobile » de l'émulateur passe par la machine
   hôte, et le pivot est joint à son adresse locale, pas à son adresse publique), le comportement
   d'un téléphone réel en veille profonde, la batterie (`SPEC.md` §13).
+
+## D32 — Taille maximale par fichier en données mobiles, annoncée aux pairs (phase 6)
+
+- Contexte : `SPEC.md` §10 prévoit « `any` avec taille maximale par fichier en données mobiles ».
+  Le téléphone peut retenir ce qu'il reçoit, mais ce qu'il envoie, ce sont les autres qui le lui
+  demandent.
+- Choix : sur un réseau facturé, un dossier `any` avec `mobile_max_file_size` n'échange que les
+  fichiers jusqu'à cette taille, dans les deux sens. La limite en vigueur part dans chaque
+  `ClusterConfig` (`max_file_size`, nouveau champ, ignoré par une version antérieure) : les pairs
+  ne demandent pas au téléphone les fichiers plus gros et le comptent comme absent pour eux. Le
+  téléphone ne les tire pas, et refuse (`BLOCK_BUSY`) une demande de bloc en clair arrivée pendant
+  un changement de limite.
+- Un fichier retenu n'est ni une erreur ni une absence de progrès : il ne déclenche pas
+  `stalled`, et s'affiche (« N fichiers de plus de 25 Mo attendent le Wi-Fi »). Un dossier où il
+  ne reste que des fichiers retenus est « à jour », pas « en synchronisation », des deux côtés :
+  rien n'y bouge (défaut vu sur l'émulateur, où l'état restait en synchronisation sur données
+  mobiles). Le pair qui attend ces fichiers garde le téléphone dans sa liste « en attente de ». Il part au retour d'un réseau non facturé ou dès que la limite est
+  relevée.
+- Un bloc déjà présent localement (même contenu ailleurs dans le dossier) est copié sans rien
+  demander : le fichier passe alors, sans données mobiles.
+- Un nœud non fiable applique la limite à la taille chiffrée de l'entrée, un peu supérieure : un
+  fichier juste sous la limite peut attendre le Wi-Fi.
+- Dossier de l'appareil photo, et tout nouveau dossier : `any` avec 25 Mo par défaut (D29 imposait
+  le Wi-Fi faute de cette limite). Une photo part en 4G, une vidéo attend le Wi-Fi.
+
+## D33 — Plafond mensuel de données mobiles (phase 6)
+
+- Le téléphone compte les octets de ses connexions (TLS compris, dans les deux sens) tant que le
+  réseau est facturé, par mois civil à l'heure locale ; le compte est gardé dans `state.json`
+  (toutes les 30 s s'il a changé, et à chaque changement de réseau : le processus peut être tué
+  à tout moment).
+- Plafond atteint : tous les dossiers sont retenus comme s'ils étaient `wifi-only`, et le
+  problème `mobile-data-cap` s'affiche tant que le réseau est facturé. Le mois suivant ou un
+  réseau non facturé lèvent la retenue.
+- Le plafond est dépassé de ce qui était en cours de transfert à ce moment (quelques blocs de
+  1 Mio au plus) : il protège d'un forfait épuisé, pas à l'octet près. Il ne compte que ce que
+  fait l'application, pas ce que mesure l'opérateur (en-têtes IP, retransmissions).
+
+## D34 — Réception sur le téléphone : réveil périodique (phase 6)
+
+- Deux déclencheurs, toutes les 15 minutes, contrainte « réseau non facturé » si tous les
+  dossiers actifs sont `wifi-only`, « connecté » sinon :
+  - une **alarme** autorisée en veille (`setExactAndAllowWhileIdle`), réarmée à chaque
+    déclenchement et au début de chaque synchronisation, qui met en file une synchronisation
+    immédiate ;
+  - la tâche périodique de WorkManager (15 min, le minimum), qui survit au redémarrage, où les
+    alarmes sont perdues : sa première exécution réarme l'alarme.
+  Une synchronisation périodique moins de 5 minutes après une autre est sautée.
+- Pourquoi l'alarme : la recette sur émulateur, en veille profonde forcée, n'a rien reçu en 25
+  minutes avec la seule tâche périodique. WorkManager attend la fin de son délai par une alarme
+  qui n'est pas autorisée en veille : Android la reporte à la fenêtre de maintenance suivante (1 h
+  après l'entrée en veille profonde, puis jusqu'à 6 h), **même pour une application exemptée de
+  l'optimisation de batterie**. Un téléphone posé la nuit aurait reçu au mieux une fois par heure.
+- L'exemption d'optimisation de batterie reste nécessaire : elle donne le réseau à l'application
+  pendant la veille, et le droit aux alarmes exactes sans autre permission (Android l'indique par
+  `exactAllowReason=allow-listed`). Sans elle, l'alarme est inexacte (10 minutes, jusqu'à 3/4 de
+  retard) et Android peut couper le réseau : le délai de réception n'est plus garanti. L'écran
+  Réglages la propose.
+- La notification de transfert (service au premier plan) ne s'affiche que si des fichiers
+  circulent : le cœur l'indique (`Transferring`) dès qu'il y a quelque chose à recevoir d'un
+  appareil joint ou à lui faire parvenir. Un réveil qui ne trouve rien à faire reste invisible.
+- Une synchronisation en arrière-plan s'arrête si rien n'a bougé depuis 60 s (aucun message
+  d'index ni bloc échangé) : un appareil qui ne prend jamais un fichier (dossier suspendu, fichier
+  en erreur chez lui) ne la fait plus durer neuf minutes tous les quarts d'heure. Elle ignore
+  aussi ce que personne ne prendra : fichiers retenus par une limite, pairs en envoi seul,
+  changements locaux d'un dossier en réception seule.
+
+## D35 — Écrans de conflits et d'erreurs (phase 6)
+
+- Un conflit se règle depuis le détail du dossier : le fichier et sa copie de conflit, avec
+  taille, date et auteur, et trois choix (garder le fichier, garder la copie, garder les deux),
+  ceux de `POST /conflicts/resolve` ; ce qui est écarté va dans la corbeille.
+- L'auteur de la copie est lu dans son nom, qui porte l'appareil de la version perdante : son
+  entrée d'index est celle de l'appareil qui a indexé la copie le premier, pas forcément l'auteur
+  (défaut trouvé par un test instable).
+- Les fichiers en erreur, les suppressions massives à confirmer et les changements locaux d'un
+  dossier en réception seule s'affichent dans le même écran ; un problème de l'écran d'état qui a
+  une action sur un dossier y mène.
+- Un nom que le stockage partagé d'Android refuse (`" * : < > ? \ |`, permis sous Linux) est
+  signalé en erreur dès la décision, avec ce motif, sans télécharger le fichier : sur
+  l'émulateur, il était téléchargé en entier puis refusé au renommage (« operation not
+  permitted »), en données mobiles le cas échéant.
+- Accepter un dossier proposé ouvre un formulaire : emplacement (racine du stockage partagé
+  suivie du libellé, modifiable), sens (envoi et réception par défaut), politique réseau.

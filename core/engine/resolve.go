@@ -4,9 +4,11 @@ import (
 	"fmt"
 	"path"
 	"strings"
+	"time"
 
 	"hlekkr/core/brand"
 	"hlekkr/core/fsys"
+	"hlekkr/core/identity"
 )
 
 // Choices for ResolveConflict.
@@ -106,4 +108,47 @@ func (f *Folder) rename(from, to string) error {
 		return f.fs.SyncDir(parentOf(from))
 	}
 	return nil
+}
+
+// ConflictInfo describes a conflict copy and the file it conflicts with, as
+// the local index knows them. The authors are short device IDs as in
+// conflict names (DeviceID.Short): the copy's comes from its name, since its
+// index entry is by whichever device indexed the copy first.
+type ConflictInfo struct {
+	Name             string    `json:"name"`
+	Original         string    `json:"original"`
+	Size             int64     `json:"size"`
+	Modified         time.Time `json:"modified"`
+	Author           string    `json:"-"`
+	OriginalExists   bool      `json:"originalExists"`
+	OriginalSize     int64     `json:"originalSize,omitempty"`
+	OriginalModified time.Time `json:"originalModified,omitzero"`
+	OriginalAuthor   string    `json:"-"`
+}
+
+// Conflict describes a conflict copy for the user's choice.
+func (f *Folder) Conflict(name string) (ConflictInfo, error) {
+	original, _, err := splitConflictName(name)
+	if err != nil {
+		return ConflictInfo{}, err
+	}
+	ci := ConflictInfo{Name: name, Original: original}
+	fi, err := f.db.Local(name)
+	if err != nil {
+		return ConflictInfo{}, err
+	}
+	if fi == nil || fi.Deleted {
+		return ConflictInfo{}, fmt.Errorf("conflict copy %s: not in the index", name)
+	}
+	base := path.Base(name)
+	i := strings.LastIndex(base, brand.ConflictMarker) + len(brand.ConflictMarker)
+	ci.Size, ci.Modified, ci.Author = fi.Size, time.Unix(0, fi.ModifiedNs), base[i:i+7]
+	if of, err := f.db.Local(original); err == nil && of != nil && !of.Deleted {
+		ci.OriginalExists = true
+		ci.OriginalSize, ci.OriginalModified = of.Size, time.Unix(0, of.ModifiedNs)
+		if of.ModifiedBy != 0 {
+			ci.OriginalAuthor = identity.ShortString(of.ModifiedBy)
+		}
+	}
+	return ci, nil
 }

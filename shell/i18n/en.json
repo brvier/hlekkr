@@ -34,6 +34,7 @@
   "problem.vault-key-retired": "Folder key refused by an untrusted node",
   "problem.vault-unreadable": "Entries from an untrusted node unreadable here",
   "problem.restore-pending": "Restoration waiting for a node",
+  "problem.mobile-data-cap": "Monthly mobile data cap reached",
   "action.confirmDeletions": "Confirm the deletions",
   "action.rescan": "Rescan",
   "action.rotateKey": "Renew the folder key",

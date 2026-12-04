@@ -24,6 +24,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -38,6 +39,8 @@ import fr.rvier.hlekkr.api
 import fr.rvier.hlekkr.core.mobile.Core
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.time.YearMonth
+import java.time.format.DateTimeFormatter
 import java.io.File
 
 @Composable
@@ -75,9 +78,36 @@ fun SettingsScreen(core: Core) {
                 OutlinedButton(onClick = { notify.launch(Manifest.permission.POST_NOTIFICATIONS) }) { Text(stringResource(R.string.grant)) }
             }
         }
+        MobileData(core) { error = it }
         RecoverySheet(core) { error = it }
         Restore(core) { error = it }
         ErrorText(error)
+    }
+}
+
+/** This month's mobile data and the monthly cap (SPEC.md §10). */
+@Composable
+private fun MobileData(core: Core, onError: (String?) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var tick by remember { mutableIntStateOf(0) }
+    val md = polled(tick, every = 5000) { JSONObject(core.api("GET", "/status")).optJSONObject("mobileData") } ?: return
+    Section(stringResource(R.string.mobile_data)) {
+        val month = runCatching {
+            YearMonth.parse(md.optString("month")).format(DateTimeFormatter.ofPattern("MMMM yyyy"))
+        }.getOrDefault(md.optString("month"))
+        Text(stringResource(R.string.mobile_data_used, size(md.optLong("used")), month))
+        if (md.optBoolean("capReached")) Text(stringResource(R.string.mobile_data_reached), color = MaterialTheme.colorScheme.error)
+        Text(stringResource(R.string.mobile_data_cap_title), style = MaterialTheme.typography.labelMedium)
+        Text(stringResource(R.string.mobile_data_cap_text), style = MaterialTheme.typography.bodySmall)
+        val cap = md.optLong("cap")
+        val options = (listOf(0L, 500 * MB, 1000 * MB, 2000 * MB, 5000 * MB, 10000 * MB) + cap).distinct().sortedBy { if (it == 0L) -1 else it }
+        Choices(options.map { it to if (it == 0L) stringResource(R.string.mobile_data_no_cap) else size(it) }, cap) { v ->
+            scope.launch {
+                runCatching { core.api("POST", "/mobile-data", JSONObject().put("cap", v)) }
+                    .onSuccess { onError(null) }.onFailure { onError(it.message) }
+                tick++
+            }
+        }
     }
 }
 

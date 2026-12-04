@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -204,4 +205,96 @@ func splitPort(t *testing.T, addr string) (string, int) {
 		t.Fatal(err)
 	}
 	return addr[:i], port
+}
+
+// TestSyncOnceEndsWithoutProgress: a device that never takes a file (its
+// folder is paused) does not keep a background synchronization running
+// until its timeout; while the file is due, the app sees a transfer.
+func TestSyncOnceEndsWithoutProgress(t *testing.T) {
+	oldGrace, oldIdle := connectGrace, idleExit
+	connectGrace, idleExit = 2*time.Second, 3*time.Second
+	t.Cleanup(func() { connectGrace, idleExit = oldGrace, oldIdle })
+	phone, dir := start(t, "phone", ":0", nil)
+	desktop, ddir := start(t, "desktop", "127.0.0.1:0", nil)
+	var st, dst struct {
+		DeviceID string
+		Listen   []string
+	}
+	call(t, phone, "GET", "/status", nil, &st)
+	call(t, desktop, "GET", "/status", nil, &dst)
+	call(t, phone, "POST", "/devices", map[string]any{"id": dst.DeviceID, "name": "desktop", "addresses": dst.Listen}, nil)
+	call(t, desktop, "POST", "/devices", map[string]any{"id": st.DeviceID, "name": "phone"}, nil)
+	docs := filepath.Join(dir, "docs")
+	call(t, phone, "POST", "/folders", map[string]any{"id": "docs", "path": docs, "devices": []string{dst.DeviceID}}, nil)
+	call(t, desktop, "POST", "/folders", map[string]any{"id": "docs", "path": filepath.Join(ddir, "docs"),
+		"devices": []string{st.DeviceID}}, nil)
+	call(t, desktop, "POST", "/folders/docs/pause", nil, nil)
+	os.WriteFile(filepath.Join(docs, "note.txt"), []byte("never taken"), 0o644)
+
+	var seen sync.WaitGroup
+	stop := make(chan struct{})
+	var transfer atomic.Bool
+	seen.Go(func() {
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(100 * time.Millisecond):
+				if phone.Transferring() {
+					transfer.Store(true)
+				}
+			}
+		}
+	})
+	t0 := time.Now()
+	var res syncResult
+	json.Unmarshal([]byte(phone.SyncOnce(60)), &res)
+	close(stop)
+	seen.Wait()
+	if res.Done || !strings.HasPrefix(res.Reason, "no progress") || time.Since(t0) > 20*time.Second {
+		t.Fatalf("sync %+v after %s", res, time.Since(t0))
+	}
+	if !transfer.Load() || phone.Transferring() {
+		t.Fatalf("transfer seen %v, after the run %v", transfer.Load(), phone.Transferring())
+	}
+}
+
+// TestMobileSettings: the mobile data cap and a folder's size limit through
+// the API, the policy left unchanged.
+func TestMobileSettings(t *testing.T) {
+	phone, dir := start(t, "phone", ":0", nil)
+	if err := phone.SetNetwork("metered", ""); err != nil {
+		t.Fatal(err)
+	}
+	var md struct {
+		Cap  int64
+		Used int64
+	}
+	call(t, phone, "POST", "/mobile-data", map[string]any{"cap": 1 << 30}, &md)
+	if md.Cap != 1<<30 {
+		t.Fatalf("cap %+v", md)
+	}
+	call(t, phone, "POST", "/folders", map[string]any{"id": "docs", "path": filepath.Join(dir, "docs"),
+		"network": "wifi-only", "mobileMaxFileSize": 1 << 20}, nil)
+	call(t, phone, "POST", "/folders/docs/network", map[string]any{"mobileMaxFileSize": 5 << 20}, nil)
+	var f struct {
+		Network           string
+		MobileMaxFileSize int64
+	}
+	call(t, phone, "GET", "/folders/docs", nil, &f)
+	if f.Network != "wifi-only" || f.MobileMaxFileSize != 5<<20 {
+		t.Fatalf("folder %+v", f)
+	}
+	var s struct {
+		MobileData struct{ Cap int64 }
+	}
+	call(t, phone, "GET", "/status", nil, &s)
+	if s.MobileData.Cap != 1<<30 {
+		t.Fatalf("status %+v", s)
+	}
+	var conflicts []any
+	call(t, phone, "GET", "/folders/docs/conflicts", nil, &conflicts)
+	if conflicts == nil || len(conflicts) != 0 {
+		t.Fatalf("conflicts %v", conflicts)
+	}
 }

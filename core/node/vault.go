@@ -66,6 +66,7 @@ func (n *Node) openVault(fc config.Folder) (*runner, error) {
 	}
 	folder := fc.ID
 	r.vf = vault.NewFolder(st, n.now, func(e vault.Event) { n.vaultEvent(folder, e) })
+	r.vf.SetSourceFilter(n.model.VaultSourceFilter(folder))
 	n.model.AddVault(model.FolderSpec{Engine: engine.Config{ID: fc.ID, Label: fc.Label, Type: engine.Vault}, Devices: devs}, r.vf)
 	return r, nil
 }
@@ -91,7 +92,7 @@ func (r *runner) runVault() {
 	backoff := retryMin
 	pull := func() {
 		st, err := r.vf.Pull(r.ctx, r.n.model)
-		r.recordPull(engine.PullStats{Applied: st.Applied, Deferred: st.Deferred, Failed: st.Failed})
+		r.recordPull(engine.PullStats{Applied: st.Applied, Deferred: st.Deferred, Failed: st.Failed, Held: st.Held})
 		if err != nil || st.Deferred+st.Failed > 0 {
 			if err != nil && r.ctx.Err() == nil {
 				r.n.log.Warn("vault pull failed", "folder", r.cfg.ID, "err", err)

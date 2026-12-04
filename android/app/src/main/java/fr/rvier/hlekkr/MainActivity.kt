@@ -32,9 +32,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
-import androidx.work.ExistingWorkPolicy
+
 import fr.rvier.hlekkr.core.mobile.Core
 import fr.rvier.hlekkr.ui.DevicesScreen
+import fr.rvier.hlekkr.ui.FolderForm
 import fr.rvier.hlekkr.ui.FolderScreen
 import fr.rvier.hlekkr.ui.FoldersScreen
 import fr.rvier.hlekkr.ui.PairingScreen
@@ -59,7 +60,7 @@ class MainActivity : ComponentActivity() {
             runCatching {
                 withContext(Dispatchers.IO) {
                     val c = CoreHolder.get(this@MainActivity)
-                    Scheduler.armMedia(this@MainActivity, c, ExistingWorkPolicy.KEEP)
+                    Scheduler.armAll(this@MainActivity, c)
                     c
                 }
             }.onSuccess { c ->
@@ -123,11 +124,14 @@ private fun Root(core: Core, link: MutableState<String?>) {
     var tab by rememberSaveable { mutableStateOf(Tab.STATUS) }
     var folder by rememberSaveable { mutableStateOf<String?>(null) }
     var pairing by rememberSaveable { mutableStateOf(false) }
+    // A folder form: "" for a new folder, else the ID of an offered one.
+    var form by rememberSaveable { mutableStateOf<String?>(null) }
     val payload = link.value
-    BackHandler(enabled = folder != null || pairing || payload != null) {
+    BackHandler(enabled = folder != null || pairing || payload != null || form != null) {
         when {
             payload != null -> link.value = null
             pairing -> pairing = false
+            form != null -> form = null
             else -> folder = null
         }
     }
@@ -135,8 +139,8 @@ private fun Root(core: Core, link: MutableState<String?>) {
         NavigationBar {
             Tab.entries.forEach { t ->
                 NavigationBarItem(
-                    selected = tab == t && folder == null && !pairing && payload == null,
-                    onClick = { tab = t; folder = null; pairing = false; link.value = null },
+                    selected = tab == t && folder == null && !pairing && payload == null && form == null,
+                    onClick = { tab = t; folder = null; pairing = false; form = null; link.value = null },
                     icon = { Text(t.glyph) },
                     label = { Text(stringResource(t.label)) },
                 )
@@ -146,9 +150,10 @@ private fun Root(core: Core, link: MutableState<String?>) {
         Box(Modifier.padding(padding).fillMaxSize()) {
             when {
                 payload != null || pairing -> PairingScreen(core, payload) { pairing = false; link.value = null }
+                form != null -> FolderForm(core, form!!.ifEmpty { null }) { id -> form = null; if (id != null) folder = id }
                 folder != null -> FolderScreen(core, folder!!) { folder = null }
-                tab == Tab.STATUS -> StatusScreen(core, onPair = { pairing = true })
-                tab == Tab.FOLDERS -> FoldersScreen(core) { folder = it }
+                tab == Tab.STATUS -> StatusScreen(core, onPair = { pairing = true }, onOpenFolder = { folder = it }, onAccept = { form = it })
+                tab == Tab.FOLDERS -> FoldersScreen(core, onOpen = { folder = it }, onNew = { form = "" }, onAccept = { form = it })
                 tab == Tab.DEVICES -> DevicesScreen(core, onPair = { pairing = true })
                 else -> SettingsScreen(core)
             }

@@ -51,6 +51,7 @@
     <string name="problem_vault_unreadable">Entrées d\'un nœud non fiable illisibles ici</string>
     <string name="problem_no_recovery_sheet">Fiche de secours à imprimer</string>
     <string name="problem_restore_pending">Restauration en attente d\'un nœud</string>
+    <string name="problem_mobile_data_cap">Plafond mensuel de données mobiles atteint</string>
 
     <string name="connected_devices">%1$d appareil(s) connecté(s) sur %2$d</string>
     <string name="sync_now">Synchroniser maintenant</string>
@@ -126,4 +127,50 @@
     <string name="restore_dir">Dossier de destination</string>
     <string name="restore_start">Restaurer</string>
     <string name="restore_started">Restauration commencée : les fichiers arrivent à mesure que le nœud les envoie.</string>
+
+    <string name="open_folder">Ouvrir le dossier</string>
+    <string name="folder_new">Nouveau dossier</string>
+    <string name="folder_accept_title">Accepter « %1$s »</string>
+    <string name="folder_accept_text">Proposé par %1$s. Choisissez où le ranger et comment le synchroniser.</string>
+    <string name="folder_label">Nom</string>
+    <string name="folder_path">Dossier sur ce téléphone</string>
+    <string name="folder_type">Sens</string>
+    <string name="folder_type_sendreceive">Envoi et réception : les changements vont dans les deux sens.</string>
+    <string name="folder_type_receiveonly">Réception seule : ce téléphone reçoit, ses propres changements ne partent pas.</string>
+    <string name="folder_type_sendonly">Envoi seul : ce téléphone envoie, rien n\'est reçu ni supprimé ici.</string>
+    <string name="folder_devices">Partagé avec</string>
+    <string name="folder_create">Ajouter le dossier</string>
+    <string name="folder_pause">Suspendre</string>
+    <string name="folder_resume">Reprendre</string>
+    <string name="folder_paused">Suspendu</string>
+    <string name="folder_remove">Arrêter la synchronisation</string>
+    <string name="folder_remove_confirm">Confirmer : le dossier n\'est plus synchronisé, ses fichiers restent sur le téléphone</string>
+    <string name="folder_local_changes">%1$d changement(s) local(aux) non envoyé(s) (réception seule)</string>
+    <string name="folder_deletions">%1$d suppression(s) attendent votre confirmation : un appareil a supprimé beaucoup de fichiers d\'un coup.</string>
+    <string name="folder_deletions_confirm">Appliquer les suppressions (les fichiers vont dans la corbeille)</string>
+
+    <string name="network_title">Réseau</string>
+    <string name="mobile_max">Taille maximale par fichier en données mobiles</string>
+    <string name="mobile_max_none">Sans limite</string>
+    <string name="held_files">%1$d fichier(s) de plus de %2$s attendent le Wi-Fi</string>
+    <string name="held_files_peer">%1$d fichier(s) attendent que l\'appareil qui les a passe en Wi-Fi</string>
+
+    <string name="conflicts_title">Conflits</string>
+    <string name="conflict_text">« %1$s » a été modifié à deux endroits à la fois. Les deux versions sont gardées ; choisissez.</string>
+    <string name="conflict_original">Le fichier : %1$s, %2$s, par %3$s</string>
+    <string name="conflict_original_gone">Le fichier : supprimé depuis</string>
+    <string name="conflict_copy">La copie de conflit : %1$s, %2$s, par %3$s</string>
+    <string name="keep_original">Garder le fichier</string>
+    <string name="keep_conflict">Garder la copie</string>
+    <string name="keep_both">Garder les deux</string>
+    <string name="kept">Gardé : %1$s (l\'autre version est dans la corbeille)</string>
+    <string name="errors_title">Fichiers en erreur</string>
+    <string name="unknown_device">appareil inconnu</string>
+
+    <string name="mobile_data">Données mobiles</string>
+    <string name="mobile_data_used">%1$s utilisés en %2$s</string>
+    <string name="mobile_data_cap_title">Plafond mensuel</string>
+    <string name="mobile_data_cap_text">Au-delà, plus rien ne s\'échange en données mobiles jusqu\'au mois suivant ; le Wi-Fi n\'est pas compté.</string>
+    <string name="mobile_data_no_cap">Aucun</string>
+    <string name="mobile_data_reached">Plafond atteint.</string>
 </resources>

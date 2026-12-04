@@ -16,14 +16,15 @@ ce qui est construit et ce qui n'est pas garanti.
 
 ## État
 
-En cours de développement, phase par phase (`SPEC.md` §12). Phase 5 : application Android qui
-sauvegarde les photos du téléphone vers vos autres appareils dès qu'elles sont prises, sans être
-ouverte, en Wi-Fi seulement ou sur tout réseau, et indique pour chaque photo sur combien
-d'appareils elle est sauvegardée. Déjà là : nœud non fiable qui garde des copies chiffrées
-(fiche de secours, restauration), nœud pivot joignable depuis l'extérieur (Raspberry Pi,
-`linux/arm64`), appairage par QR code ou par chaîne, groupe d'appareils avec annonces et
+Toutes les phases de `SPEC.md` §12 sont construites ; le projet reste **non audité**, et la
+recette Android n'a tourné que sur émulateur (`docs/RECETTE.md`). Phase 6 : le téléphone reçoit
+aussi (dossiers en envoi et réception ou en réception seule, réveil toutes les 15 minutes, écran
+éteint), règle les conflits et montre les fichiers en erreur, et limite les données mobiles
+(taille maximale par fichier, plafond mensuel). Déjà là : sauvegarde des photos dès qu'elles
+sont prises avec le compte des appareils qui les gardent, nœud non fiable qui garde des copies
+chiffrées (fiche de secours, restauration), nœud pivot joignable depuis l'extérieur (Raspberry
+Pi, `linux/arm64`), appairage par QR code ou par chaîne, groupe d'appareils avec annonces et
 révocations signées, découverte sur le réseau local, panneau Omarchy, notifications de bureau.
-La réception de fichiers sur le téléphone (phase 6) vient ensuite.
 
 ## Construire
 
@@ -115,8 +116,10 @@ omarchy plugin enable fr.rvier.hlekkr
   (`docs/API.md`).
 - Un nœud non fiable ne voit ni les noms ni les contenus ; tout ce qu'il renvoie est vérifié
   avant d'être utilisé.
-- Un conflit se résout par `hlekkrctl resolve <dossier> <copie> --keep original|conflict|both` ;
-  ce qui est écarté va dans la corbeille.
+- `hlekkrctl conflicts <dossier>` montre les deux versions de chaque conflit (taille, date,
+  appareil) ; un conflit se résout par `hlekkrctl resolve <dossier> <copie> --keep
+  original|conflict|both`, ou dans l'application Android ; ce qui est écarté va dans la
+  corbeille.
 
 ## Fichiers
 

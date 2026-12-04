@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"hlekkr/core/identity"
@@ -43,12 +44,29 @@ type Folder struct {
 	mu     sync.Mutex
 	last   PullStats
 	lastAt time.Time
+
+	sources atomic.Pointer[SourceFilter]
 }
 
-// PullStats summarizes a pull.
+// PullStats summarizes a pull. Held: entries whose devices exchange nothing
+// that large for now (a phone on mobile data).
 type PullStats struct {
-	Applied, Deferred, Failed int
-	LastError                 string
+	Applied, Deferred, Failed, Held int
+	LastError                       string
+}
+
+// SourceFilter tells whether a device may be asked now for the blocks of an
+// entry of this encrypted size.
+type SourceFilter func(d identity.DeviceID, size int64) bool
+
+// SetSourceFilter limits the devices asked for blocks by entry size; nil
+// lifts the limit.
+func (f *Folder) SetSourceFilter(fn SourceFilter) {
+	if fn == nil {
+		f.sources.Store(nil)
+		return
+	}
+	f.sources.Store(&fn)
 }
 
 // NewFolder wraps a store.
@@ -110,18 +128,41 @@ func (f *Folder) Pull(ctx context.Context, src Source) (PullStats, error) {
 }
 
 func (f *Folder) pullOne(n Need, src Source, st *PullStats) {
+	filter := f.sources.Load()
+	allowed := func(d identity.DeviceID, env *pb.Envelope) bool {
+		if filter == nil {
+			return true
+		}
+		var size int64
+		for _, b := range env.Blocks {
+			size += int64(b.Size)
+		}
+		return (*filter)(d, size)
+	}
 	var devices []identity.DeviceID
+	limited := false
 	for _, c := range n.Candidates {
+		if !allowed(c.Device, c.Envelope) {
+			limited = true
+			continue
+		}
 		if !slices.Contains(devices, c.Device) {
 			devices = append(devices, c.Device)
 		}
 	}
+	if len(devices) == 0 && limited {
+		st.Held++
+		return
+	}
 	var lastErr error
 	for _, c := range n.Candidates {
+		if !slices.Contains(devices, c.Device) {
+			continue
+		}
 		// Devices announcing this very entry first, then the others.
 		order := []identity.DeviceID{c.Device}
 		for _, o := range n.Candidates {
-			if o.Device != c.Device && bytes.Equal(o.File.Envelope, c.File.Envelope) {
+			if o.Device != c.Device && slices.Contains(devices, o.Device) && bytes.Equal(o.File.Envelope, c.File.Envelope) {
 				order = append(order, o.Device)
 			}
 		}

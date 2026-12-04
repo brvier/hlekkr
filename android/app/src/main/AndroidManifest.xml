@@ -40,6 +40,11 @@
             </intent-filter>
         </activity>
 
+        <!-- The periodic wake, allowed in deep Doze (D34). -->
+        <receiver
+            android:name=".WakeReceiver"
+            android:exported="false" />
+
         <!-- WorkManager's foreground service, used only while a transfer runs. -->
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"

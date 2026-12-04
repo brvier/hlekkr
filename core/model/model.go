@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -65,6 +66,8 @@ type FolderSpec struct {
 	Devices []identity.DeviceID
 	// Held: registered without exchanging anything (see SetHeld).
 	Held bool
+	// Limit: file size limit from the start (see SetSizeLimit).
+	Limit int64
 }
 
 // PeerConn is an authenticated connection to a device.
@@ -137,6 +140,9 @@ type folder struct {
 	// held: not exchanged with anyone for now (network policy, SPEC.md
 	// §10); peers keep what they know and resume where they stopped.
 	held bool
+	// limit: files larger than this are neither pulled nor served for now
+	// (0: no limit, limits.go).
+	limit int64
 }
 
 type peer struct {
@@ -173,6 +179,8 @@ type Model struct {
 	// corrupt: stored encrypted blocks already reported corrupt (folder,
 	// block ID).
 	corrupt map[string]bool
+
+	activity atomic.Uint64
 }
 
 // OfferedFolder is a folder a peer shares with us that is not configured.
@@ -382,7 +390,7 @@ func (m *Model) LastSeen(id identity.DeviceID) time.Time {
 
 // AddFolder registers a folder whose engine is ready (Init done).
 func (m *Model) AddFolder(spec FolderSpec, eng *engine.Folder) {
-	m.addFolder(&folder{spec: spec, eng: eng, held: spec.Held})
+	m.addFolder(&folder{spec: spec, eng: eng, held: spec.Held, limit: spec.Limit})
 }
 
 // AddVault registers a folder kept as a vault by this untrusted node. The
@@ -741,6 +749,7 @@ func (m *Model) clusterFolder(to identity.DeviceID, id string, f *folder) (*pb.C
 	cf.PeerIndexId, cf.PeerMaxSequence = peerIdx, peerSeq
 	m.mu.Lock()
 	lk := m.linkOf(f, to)
+	cf.MaxFileSize = uint64(max(f.limit, 0))
 	m.mu.Unlock()
 	if lk == linkSealed {
 		cf.IndexId = m.sealedIndexID(f)
@@ -785,8 +794,10 @@ func (m *Model) OnMessage(c PeerConn, msg *pb.Message) error {
 	case *pb.Message_ClusterConfig:
 		return m.handleClusterConfig(c, b.ClusterConfig)
 	case *pb.Message_IndexUpdate:
+		m.activity.Add(1)
 		return m.handleIndexUpdate(c, b.IndexUpdate)
 	case *pb.Message_SealedIndexUpdate:
+		m.activity.Add(1)
 		return m.handleSealedIndexUpdate(c, b.SealedIndexUpdate)
 	case *pb.Message_VaultPurge:
 		return m.handleVaultPurge(c, b.VaultPurge)
@@ -839,6 +850,7 @@ func (m *Model) processClusterConfig(c PeerConn, cc *pb.ClusterConfig, replay bo
 	var received []keys
 	var drops []func() error
 	var offers []string
+	var relaxed []string // started folders whose size limit was lifted or raised
 	peerTrusted := m.devices[id] != nil && m.devices[id].Trust == Trusted
 	remoteFolders := map[string]bool{}
 	for _, cf := range cc.Folders {
@@ -870,6 +882,9 @@ func (m *Model) processClusterConfig(c PeerConn, cc *pb.ClusterConfig, replay bo
 			m.vaultPeer(cf.Id, id).Retired = slices.Clone(cf.RetiredKeys)
 		}
 		if _, started := p.sent[cf.Id]; started && !cf.Resend {
+			if old := m.peerLimitLocked(id, cf.Id); old > 0 && (cf.MaxFileSize == 0 || int64(min(cf.MaxFileSize, 1<<62)) > old) {
+				relaxed = append(relaxed, cf.Id)
+			}
 			continue
 		}
 		// The peer reset its index: forget what it announced before.
@@ -921,6 +936,9 @@ func (m *Model) processClusterConfig(c PeerConn, cc *pb.ClusterConfig, replay bo
 		for _, fid := range offers {
 			m.hooks.FolderOffered(id, fid)
 		}
+	}
+	for _, fid := range relaxed {
+		m.hooks.FolderNeedsPull(fid)
 	}
 	for _, s := range starts {
 		folderID := s.folder
@@ -992,6 +1010,7 @@ func (m *Model) sendIndex(p *peer, folderID string) {
 		if err := p.conn.Send(msg); err != nil {
 			return
 		}
+		m.activity.Add(1)
 		m.mu.Lock()
 		if p.sent[folderID] == from {
 			p.sent[folderID] = files[len(files)-1].Sequence
@@ -1037,6 +1056,7 @@ func (m *Model) HandleBlockRequest(from identity.DeviceID, req *pb.BlockRequest)
 			resp.Error = pb.BlockError_BLOCK_NOT_FOUND
 			return resp
 		}
+		m.activity.Add(1)
 		resp.Data = data
 		return resp
 	}
@@ -1044,11 +1064,20 @@ func (m *Model) HandleBlockRequest(from identity.DeviceID, req *pb.BlockRequest)
 		resp.Error = pb.BlockError_BLOCK_NOT_SHARED
 		return resp
 	}
+	// A file over this device's size limit is not served for now: peers
+	// learnt the limit and do not ask, this covers one that just changed.
+	if limit := m.SizeLimit(req.Folder); limit > 0 {
+		if fi, err := f.eng.DB().Local(req.Name); err == nil && fi != nil && fi.Size > limit {
+			resp.Error = pb.BlockError_BLOCK_BUSY
+			return resp
+		}
+	}
 	data, err := f.eng.ReadBlock(req.Name, req.Offset, req.Size, req.Hash)
 	if err != nil {
 		resp.Error = pb.BlockError_BLOCK_NOT_FOUND
 		return resp
 	}
+	m.activity.Add(1)
 	resp.Data = data
 	return resp
 }
@@ -1117,6 +1146,7 @@ func (m *Model) Fetch(devices []identity.DeviceID, folder, name string, off int6
 	}
 	m.mu.Unlock()
 	if data, ok := fetchRetrying(append(trusted, nodes...)); ok {
+		m.activity.Add(1)
 		return data, nil
 	}
 	return nil, engine.ErrNoSource
@@ -1164,12 +1194,17 @@ func (m *Model) NeedSources(folderID string) (waiting map[identity.DeviceID]int,
 	m.mu.Lock()
 	f, ok := m.folders[folderID]
 	var absent []identity.DeviceID
+	// limited: connected devices that exchange files only up to a size
+	// for now (a phone on mobile data): absent for the larger ones.
+	limited := map[identity.DeviceID]int64{}
 	if ok {
 		// A connected device that does not share the folder for now
 		// (network policy) is as absent as a disconnected one.
 		for _, d := range f.spec.Devices {
 			if !m.sharingLocked(d, folderID) {
 				absent = append(absent, d)
+			} else if l := m.peerLimitLocked(d, folderID); l > 0 {
+				absent, limited[d] = append(absent, d), l
 			}
 		}
 	}
@@ -1187,6 +1222,9 @@ func (m *Model) NeedSources(folderID string) (waiting map[identity.DeviceID]int,
 	}
 	for _, n := range needed {
 		for _, r := range n.Remotes {
+			if l, ok := limited[r.Device]; ok && r.File.Size <= l {
+				continue
+			}
 			if n.Local == nil {
 				waiting[r.Device]++
 				continue

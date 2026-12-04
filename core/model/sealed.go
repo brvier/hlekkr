@@ -180,6 +180,7 @@ func (m *Model) sendSealedIndex(p *peer, folderID string) {
 			if err := p.conn.Send(msg); err != nil {
 				return
 			}
+			m.activity.Add(1)
 		}
 		now := m.hooks.Keyring(folderID).Current()
 		m.mu.Lock()
@@ -253,6 +254,7 @@ func (m *Model) sendVaultIndex(p *peer, folderID string) {
 		if err := p.conn.Send(msg); err != nil {
 			return
 		}
+		m.activity.Add(1)
 		m.mu.Lock()
 		if p.sent[folderID] == from {
 			p.sent[folderID] = files[len(files)-1].Sequence
@@ -476,8 +478,10 @@ func (m *Model) FetchSealed(devices []identity.DeviceID, folder string, id []byt
 	var order []identity.DeviceID
 	if f != nil {
 		order = slices.Clone(devices)
+		// Other trusted devices may have the block too, except those that
+		// limit the size of what they exchange: the caller left them out.
 		for _, d := range f.spec.Devices {
-			if !slices.Contains(order, d) {
+			if !slices.Contains(order, d) && m.peerLimitLocked(d, folder) == 0 {
 				order = append(order, d)
 			}
 		}
@@ -505,6 +509,7 @@ func (m *Model) FetchSealed(devices []identity.DeviceID, folder string, id []byt
 	}
 	m.mu.Unlock()
 	if data, ok := fetchRetrying(sources); ok {
+		m.activity.Add(1)
 		return data, nil
 	}
 	return nil, vault.ErrNoSource

@@ -121,6 +121,12 @@ type Node struct {
 	hubKick chan struct{}
 	// refused counts connections closed by the limiter.
 	refused atomic.Uint64
+
+	// metered: the network is metered (mobile data, mobiledata.go);
+	// mobile counts its use this month, mobileCap is the monthly cap.
+	metered   atomic.Bool
+	mobile    mobileData
+	mobileCap atomic.Int64
 }
 
 // New loads the configuration and identity. Nothing runs before Start.
@@ -168,6 +174,7 @@ func New(opts Options) (*Node, error) {
 		hubKick:     make(chan struct{}, 1),
 	}
 	n.tokens = pairing.NewTokens(n.now)
+	n.mobileCap.Store(cfg.Device.MobileDataCap)
 	if created {
 		n.log.Info("new device identity created", "id", id.ID.String())
 	}
@@ -265,8 +272,9 @@ func (n *Node) Start(ctx context.Context) error {
 			n.startDialer(id)
 		}
 	}
-	n.wg.Add(1)
+	n.wg.Add(2)
 	go n.housekeeping()
+	go n.mobileLoop()
 	n.wg.Add(2)
 	go n.hubLoop()
 	go n.ddnsLoop()
@@ -660,6 +668,8 @@ type persisted struct {
 	Advertised map[string][]string `json:"advertised,omitempty"`
 	// Recovery: public keys of the recovery sheets (docs/CRYPTO.md §6.7).
 	Recovery [][]byte `json:"recovery,omitempty"`
+	// MobileData: bytes exchanged on metered networks this month.
+	MobileData *MobileData `json:"mobileData,omitempty"`
 }
 
 func (n *Node) statePath() string { return filepath.Join(n.paths.StateDir, "state.json") }
@@ -702,6 +712,9 @@ func (n *Node) loadState() {
 			n.learned[id] = a
 		}
 	}
+	if md := p.MobileData; md != nil {
+		n.mobile.month, n.mobile.used = md.Month, md.Used
+	}
 }
 
 func (n *Node) saveState() {
@@ -735,6 +748,9 @@ func (n *Node) saveState() {
 		p.Advertised[id.String()] = slices.Clone(a)
 	}
 	n.mu.Unlock()
+	if month, used := n.mobile.get(n.now()); used > 0 {
+		p.MobileData = &MobileData{Month: month, Used: used}
+	}
 	b, _ := json.MarshalIndent(p, "", "  ")
 	tmp := n.statePath() + ".tmp"
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
@@ -803,4 +819,46 @@ func (n *Node) ResolveConflict(folder, name, keep string) (string, error) {
 	}
 	r.requestScan()
 	return kept, nil
+}
+
+// Conflict is a conflict copy with the file it conflicts with and the names
+// of the devices that wrote each.
+type Conflict struct {
+	engine.ConflictInfo
+	By         string `json:"by,omitempty"`
+	OriginalBy string `json:"originalBy,omitempty"`
+}
+
+// Conflicts describes a folder's conflict copies.
+func (n *Node) Conflicts(folder string) ([]Conflict, error) {
+	r, err := n.runner(folder)
+	if err != nil {
+		return nil, err
+	}
+	if r.eng == nil {
+		return nil, errVault
+	}
+	st, err := r.eng.Status()
+	if err != nil {
+		return nil, err
+	}
+	names := map[string]string{n.id.ID.Short(): n.Config().Device.Name}
+	for _, d := range n.model.Devices() {
+		names[d.ID.Short()] = d.Name
+	}
+	who := func(short string) string {
+		if s, ok := names[short]; ok && s != "" {
+			return s
+		}
+		return short
+	}
+	out := []Conflict{}
+	for _, name := range st.Conflicts {
+		ci, err := r.eng.Conflict(name)
+		if err != nil {
+			continue // resolved meanwhile
+		}
+		out = append(out, Conflict{ConflictInfo: ci, By: who(ci.Author), OriginalBy: who(ci.OriginalAuthor)})
+	}
+	return out, nil
 }

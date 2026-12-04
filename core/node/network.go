@@ -50,9 +50,9 @@ func (n *Node) SetNetwork(kind string, addrs []string) error {
 		return nil
 	}
 	n.log.Info("network changed", "from", previous, "to", kind)
-	for _, f := range n.Config().Folders {
-		n.model.SetHeld(f.ID, n.heldByNetwork(f))
-	}
+	n.metered.Store(kind == NetworkMetered)
+	n.applyNetwork()
+	n.saveState() // the process may be killed at any time
 	if previous != "" {
 		n.closeSessions("network changed")
 	}
@@ -77,9 +77,17 @@ func (n *Node) hostAddresses() []net.IP {
 	return n.hostIPs
 }
 
-// heldByNetwork reports whether the current network forbids a folder.
-func (n *Node) heldByNetwork(f config.Folder) bool {
-	return f.WiFiOnly() && n.Network() == NetworkMetered
+// networkPolicy tells whether the current network forbids a folder, and
+// otherwise up to what size it exchanges files (0: no limit), see
+// applyNetwork.
+func (n *Node) networkPolicy(f config.Folder) (held bool, limit int64) {
+	if n.Network() != NetworkMetered {
+		return false, 0
+	}
+	if f.WiFiOnly() || n.MobileData().CapReached {
+		return true, 0
+	}
+	return false, f.MobileMaxFileSize
 }
 
 // SetFolderNetwork changes a folder's network policy.
@@ -108,8 +116,44 @@ func (n *Node) SetFolderNetwork(folder, policy string) error {
 	if err != nil {
 		return err
 	}
-	n.model.SetHeld(folder, n.heldByNetwork(fc))
+	held, limit := n.networkPolicy(fc)
+	n.model.SetSizeLimit(folder, limit)
+	n.model.SetHeld(folder, held)
 	n.publish(model.Event{Type: "folder-network", Folder: folder, Message: policy})
+	return nil
+}
+
+// SetFolderMobileLimit sets the size above which a folder's files wait for
+// an unmetered network (0: no limit).
+func (n *Node) SetFolderMobileLimit(folder string, size int64) error {
+	if size < 0 {
+		return errors.New("the size must not be negative")
+	}
+	n.cfgMu.Lock()
+	defer n.cfgMu.Unlock()
+	var fc config.Folder
+	_, err := n.updateConfig(func(c *config.Config) error {
+		f, ok := c.Folder(folder)
+		if !ok {
+			return fmt.Errorf("%w: folder %s", ErrNotFound, folder)
+		}
+		if f.MobileMaxFileSize == size {
+			return errNoChange
+		}
+		f.MobileMaxFileSize = size
+		fc = *f
+		return nil
+	})
+	if errors.Is(err, errNoChange) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	held, limit := n.networkPolicy(fc)
+	n.model.SetSizeLimit(folder, limit)
+	n.model.SetHeld(folder, held)
+	n.publish(model.Event{Type: "folder-network", Folder: folder, Message: fmt.Sprint(size)})
 	return nil
 }
 

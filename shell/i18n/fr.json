@@ -34,6 +34,7 @@
   "problem.vault-key-retired": "Clé de dossier refusée par un nœud non fiable",
   "problem.vault-unreadable": "Entrées d'un nœud non fiable illisibles ici",
   "problem.restore-pending": "Restauration en attente d'un nœud",
+  "problem.mobile-data-cap": "Plafond mensuel de données mobiles atteint",
   "action.confirmDeletions": "Confirmer les suppressions",
   "action.rescan": "Rescanner",
   "action.rotateKey": "Renouveler la clé du dossier",

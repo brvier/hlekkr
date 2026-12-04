@@ -59,8 +59,10 @@ type Status struct {
 	// because their source exceeded its limit (docs/CRYPTO.md §2).
 	RefusedConnections uint64 `json:"refusedConnections"`
 	// Network is the current network as a phone reports it (unmetered,
-	// metered, none); empty elsewhere.
-	Network string `json:"network,omitempty"`
+	// metered, none); empty elsewhere. MobileData is this month's use of
+	// metered networks, on a device that reports its network.
+	Network    string      `json:"network,omitempty"`
+	MobileData *MobileData `json:"mobileData,omitempty"`
 }
 
 // FolderStatus is a folder's state with its configuration.
@@ -72,6 +74,13 @@ type FolderStatus struct {
 	// set while the current network does not allow it.
 	Network        string `json:"network"`
 	WaitingNetwork bool   `json:"waitingNetwork,omitempty"`
+	// MobileMaxFileSize is the folder's limit on metered networks (0:
+	// none); SizeLimit is the limit in force now here; HeldFiles counts
+	// the files the last pull left for another network, because of this
+	// limit or of the one of the device that has them.
+	MobileMaxFileSize int64 `json:"mobileMaxFileSize,omitempty"`
+	SizeLimit         int64 `json:"sizeLimit,omitempty"`
+	HeldFiles         int   `json:"heldFiles,omitempty"`
 	// KeyGeneration is the current folder key generation (0: none yet).
 	KeyGeneration uint32 `json:"keyGeneration"`
 	// LastProgress is the last time a pull applied something (or found
@@ -182,13 +191,23 @@ func (n *Node) Folder(id string) (FolderStatus, error) {
 	// The policy changes without restarting the folder: read the current
 	// configuration, not the runner's copy.
 	fs.Network = config.NetworkAny
-	if fc, ok := n.Config().Folder(id); ok && fc.Network != "" {
-		fs.Network = fc.Network
+	if fc, ok := n.Config().Folder(id); ok {
+		if fc.Network != "" {
+			fs.Network = fc.Network
+		}
+		fs.MobileMaxFileSize = fc.MobileMaxFileSize
 	}
 	fs.WaitingNetwork = n.model.Held(id)
+	fs.SizeLimit = n.model.SizeLimit(id)
 	var ps engine.PullStats
 	fs.LastProgress, fs.LastPull, ps = r.progress()
 	fs.LastPullApplied, fs.LastPullDeferred, fs.LastPullFailed = ps.Applied, ps.Deferred, ps.Failed
+	fs.HeldFiles = ps.Held
+	// Only files held by a size limit left: nothing moves until another
+	// network or a higher limit, which the held count tells.
+	if fs.State == engine.StateSyncing && fs.HeldFiles > 0 && fs.NeedFiles+fs.NeedDeletions <= fs.HeldFiles {
+		fs.State = engine.StateIdle
+	}
 	if waiting, err := n.model.NeedSources(id); err == nil && len(waiting) > 0 {
 		fs.Waiting = map[string]int{}
 		for d, c := range waiting {
@@ -223,6 +242,10 @@ func (n *Node) Status() Status {
 		RefusedConnections: n.refused.Load(),
 		Network:            n.Network(),
 	}
+	if st.Network != "" {
+		md := n.MobileData()
+		st.MobileData = &md
+	}
 	if st.Offered == nil {
 		st.Offered = []model.OfferedFolder{}
 	}
@@ -239,6 +262,10 @@ func (n *Node) Status() Status {
 	}
 	add := func(p Problem) { st.Problems = append(st.Problems, p) }
 	syncing := false
+	if md := st.MobileData; md != nil && md.CapReached && st.Network == NetworkMetered {
+		add(Problem{Level: StateWarning, Kind: "mobile-data-cap",
+			Message: fmt.Sprintf("monthly mobile data cap reached (%d of %d bytes): nothing is exchanged on mobile data until next month", md.Used, md.Cap)})
+	}
 
 	for _, f := range n.Folders() {
 		switch {
@@ -285,7 +312,8 @@ func (n *Node) Status() Status {
 					Message: fmt.Sprintf("%d entries kept by %s are sealed with a key this device lacks", vp.Unreadable, names[d])})
 			}
 		}
-		if f.NeedFiles+f.NeedDeletions > 0 && len(f.Waiting) < len(f.Devices) {
+		// Files held back by a size limit wait for a network, not a pull.
+		if f.NeedFiles+f.NeedDeletions > f.HeldFiles && len(f.Waiting) < len(f.Devices) {
 			syncing = true
 			if now.Sub(f.LastProgress) > StallAfter && f.PendingDeletions == 0 {
 				add(Problem{Level: StateWarning, Kind: "stalled", Folder: f.ID, Since: f.LastProgress,

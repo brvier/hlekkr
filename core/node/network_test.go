@@ -65,7 +65,7 @@ func TestNetworkPolicyAndCopies(t *testing.T) {
 	if err != nil || len(page.Files) != 1 || len(page.Files[0].Trusted) != 0 {
 		t.Fatalf("copies before Wi-Fi: %+v %v", page, err)
 	}
-	if done, _ := phone.Exchanged(); !done {
+	if ex := phone.Exchanged(); !ex.Done {
 		t.Fatal("a held folder keeps the phone from settling")
 	}
 	// The policy changes at once, without restarting the folder.
@@ -87,7 +87,7 @@ func TestNetworkPolicyAndCopies(t *testing.T) {
 		p, err := phone.FolderFiles("camera", "", 0)
 		return err == nil && len(p.Files) == 1 && slices.Equal(p.Files[0].Trusted, []string{hub.ID().String()})
 	})
-	waitFor(t, "phone settled", 10*time.Second, func() bool { done, _ := phone.Exchanged(); return done })
+	waitFor(t, "phone settled", 10*time.Second, func() bool { return phone.Exchanged().Done })
 
 	// An untrusted node keeps the camera folder too: counted apart.
 	node := newTestNode(t, "node")

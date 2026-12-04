@@ -176,12 +176,22 @@ func (n *Node) FolderBackup(folder string) (BackupSummary, error) {
 	return s, err
 }
 
-// Exchanged reports whether every folder exchanged now is settled with the
-// devices connected right now: nothing being scanned or pulled, nothing to
-// receive from them, and each of them holds every local file. Phones use it
-// to end a background synchronization (SPEC.md §10). The reason says what
-// is still going on.
-func (n *Node) Exchanged() (bool, string) {
+// Exchange is where a background synchronization stands.
+type Exchange struct {
+	Done   bool   `json:"done"`
+	Reason string `json:"reason,omitempty"`
+	// Transfer: files remain to receive from connected devices or to reach
+	// them (a phone shows its transfer notification then).
+	Transfer bool `json:"transfer,omitempty"`
+}
+
+// Exchanged reports whether everything that can be exchanged with the
+// connected devices is: no folder scanning, nothing left to receive from
+// them, and each has every local file it would take. Left aside: what the
+// current network holds back (folder held, files over a size limit, here
+// or on the peer), what a send-only peer never takes, and local changes of
+// a receive-only folder, which no one takes.
+func (n *Node) Exchanged() Exchange {
 	for _, id := range n.folderIDs() {
 		r, err := n.runner(id)
 		if err != nil || r.db == nil || r.cfg.Paused || n.model.Held(id) {
@@ -193,43 +203,73 @@ func (n *Node) Exchanged() (bool, string) {
 		}
 		st, err := r.eng.Status()
 		if err != nil {
-			return false, id + ": " + err.Error()
+			return Exchange{Reason: id + ": " + err.Error()}
 		}
 		// "syncing" also covers items only absent devices have: what is
 		// pulled from connected ones is checked just below.
 		if st.State == engine.StateScanning {
-			return false, id + ": " + string(st.State)
+			return Exchange{Reason: id + ": " + string(st.State)}
 		}
 		needed, err := r.db.NeededFrom(peers)
 		if err != nil {
-			return false, id + ": " + err.Error()
+			return Exchange{Reason: id + ": " + err.Error()}
 		}
 		for _, e := range needed {
 			for _, rm := range e.Remotes {
+				if !n.model.Allowed(id, rm.Device, rm.File.Size) {
+					continue
+				}
 				if e.Local == nil {
-					return false, id + ": items to receive"
+					return Exchange{Reason: id + ": items to receive", Transfer: true}
 				}
 				if c := index.Compare(rm.File.Version, e.Local.Version); c == index.Greater || c == index.Concurrent {
-					return false, id + ": items to receive"
+					return Exchange{Reason: id + ": items to receive", Transfer: true}
 				}
 			}
 		}
+		// Peers that take our changes: not those that only send.
+		var takers []identity.DeviceID
+		for _, p := range peers {
+			if n.model.PeerFolderType(p, id) != pb.FolderType_SEND_ONLY {
+				takers = append(takers, p)
+			}
+		}
+		if len(takers) == 0 {
+			continue
+		}
+		devices := n.folderDevices(r)
 		lacking := ""
-		err = n.eachCopies(id, "", func(fc FileCopies) bool {
-			for _, p := range peers {
-				if !slices.Contains(fc.Trusted, p.String()) && !slices.Contains(fc.Untrusted, p.String()) {
-					lacking = fc.Name
-					return false
+		for after := ""; ; {
+			page, err := r.db.LocalPage(after, filesPageMax)
+			if err != nil {
+				return Exchange{Reason: id + ": " + err.Error()}
+			}
+			for _, e := range page {
+				if e.Local.Invalid {
+					continue
+				}
+				fc, ok := copiesOf(e, devices)
+				if !ok {
+					continue
+				}
+				for _, p := range takers {
+					if n.model.Allowed(id, p, fc.Size) && !slices.Contains(fc.Trusted, p.String()) && !slices.Contains(fc.Untrusted, p.String()) {
+						lacking = fc.Name
+						break
+					}
+				}
+				if lacking != "" {
+					break
 				}
 			}
-			return true
-		})
-		if err != nil {
-			return false, id + ": " + err.Error()
+			if lacking != "" || len(page) < filesPageMax {
+				break
+			}
+			after = page[len(page)-1].Local.Name
 		}
 		if lacking != "" {
-			return false, id + ": not yet on every connected device (" + lacking + ")"
+			return Exchange{Reason: id + ": not yet on every connected device (" + lacking + ")", Transfer: true}
 		}
 	}
-	return true, ""
+	return Exchange{Done: true}
 }

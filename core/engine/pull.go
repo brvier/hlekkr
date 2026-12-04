@@ -29,6 +29,9 @@ type PullStats struct {
 	Applied  int // names brought in sync
 	Deferred int // waiting for a device, a rescan or a confirmation
 	Failed   int // visible per-file errors
+	// Held: waiting for another network, because of their size (ErrHeld);
+	// neither an error nor a lack of progress.
+	Held int
 }
 
 // errDeferred means the name must be retried later; not a user-visible error.
@@ -105,6 +108,8 @@ func (f *Folder) Pull(ctx context.Context, src BlockSource) (PullStats, error) {
 		switch {
 		case err == nil:
 			stats.Applied++
+		case errors.Is(err, ErrHeld):
+			stats.Held++
 		case errors.Is(err, errDeferred), errors.Is(err, ErrNoSource), errors.Is(err, context.Canceled):
 			stats.Deferred++
 		default:
@@ -120,7 +125,7 @@ func (f *Folder) Pull(ctx context.Context, src BlockSource) (PullStats, error) {
 	if err := p.flush(); err != nil {
 		return stats, err
 	}
-	if stats.Failed == 0 && stats.Deferred == 0 {
+	if stats.Failed == 0 && stats.Deferred == 0 && stats.Held == 0 {
 		f.stMu.Lock()
 		f.lastSync = f.now()
 		f.stMu.Unlock()
@@ -365,6 +370,11 @@ func (p *puller) applyGlobal(name string, local *pb.FileInfo, g candidate, versi
 		return nil
 	}
 
+	if !fi.Deleted && !ds.exists {
+		if err := refusedName(name); err != nil {
+			return err
+		}
+	}
 	switch {
 	case fi.Deleted:
 		if ds.exists {
@@ -702,8 +712,16 @@ func (p *puller) download(name string, fi *pb.FileInfo, devices []identity.Devic
 		jobs = append(jobs, job{i, off, b})
 	}
 
+	// Devices that have this version but exchange nothing that large for
+	// now (or this device does not) are not asked; if that leaves none, the
+	// file waits for another network rather than for a device.
+	allowed := p.f.allowedSources(devices, fi.Size)
+	held := len(allowed) == 0 && len(devices) > 0
 	fetchOne := func(j job) error {
-		data, err := p.blockData(fi.Name, j.off, j.b, devices)
+		data, err := p.blockData(fi.Name, j.off, j.b, allowed)
+		if errors.Is(err, ErrNoSource) && held {
+			return ErrHeld
+		}
 		if err != nil {
 			return err
 		}

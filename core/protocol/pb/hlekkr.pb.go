@@ -1247,7 +1247,11 @@ type ClusterFolder struct {
 	RetiredKeys [][]byte `protobuf:"bytes,10,rep,name=retired_keys,json=retiredKeys,proto3" json:"retired_keys,omitempty"`
 	// The sender asks for the recipient's whole index again, from
 	// peer_max_sequence (it can now read entries it could not, §6.6).
-	Resend        bool `protobuf:"varint,11,opt,name=resend,proto3" json:"resend,omitempty"`
+	Resend bool `protobuf:"varint,11,opt,name=resend,proto3" json:"resend,omitempty"`
+	// For now the sender neither serves nor requests files larger than this
+	// (a phone on mobile data, SPEC.md §10); 0: no limit. The recipient does
+	// not request them from the sender, and counts it as absent for them.
+	MaxFileSize   uint64 `protobuf:"varint,12,opt,name=max_file_size,json=maxFileSize,proto3" json:"max_file_size,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1357,6 +1361,13 @@ func (x *ClusterFolder) GetResend() bool {
 		return x.Resend
 	}
 	return false
+}
+
+func (x *ClusterFolder) GetMaxFileSize() uint64 {
+	if x != nil {
+		return x.MaxFileSize
+	}
+	return 0
 }
 
 type ClusterConfig struct {
@@ -2727,7 +2738,7 @@ const file_core_protocol_pb_hlekkr_proto_rawDesc = "" +
 	"\n" +
 	"generation\x18\x01 \x01(\rR\n" +
 	"generation\x12\x10\n" +
-	"\x03key\x18\x02 \x01(\fR\x03key\"\xf1\x02\n" +
+	"\x03key\x18\x02 \x01(\fR\x03key\"\x95\x03\n" +
 	"\rClusterFolder\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
 	"\x05label\x18\x02 \x01(\tR\x05label\x12)\n" +
@@ -2740,7 +2751,8 @@ const file_core_protocol_pb_hlekkr_proto_rawDesc = "" +
 	"\x0ekey_generation\x18\t \x01(\rR\rkeyGeneration\x12!\n" +
 	"\fretired_keys\x18\n" +
 	" \x03(\fR\vretiredKeys\x12\x16\n" +
-	"\x06resend\x18\v \x01(\bR\x06resend\"\x87\x02\n" +
+	"\x06resend\x18\v \x01(\bR\x06resend\x12\"\n" +
+	"\rmax_file_size\x18\f \x01(\x04R\vmaxFileSize\"\x87\x02\n" +
 	"\rClusterConfig\x12\x1f\n" +
 	"\vdevice_name\x18\x01 \x01(\tR\n" +
 	"deviceName\x122\n" +

@@ -530,3 +530,34 @@ func TestEqualVersionsDifferentContentConverge(t *testing.T) {
 		t.Fatal("c must get the edit back")
 	}
 }
+
+// TestRefusedNameFailsBeforeDownload: on a platform whose storage refuses
+// some characters (Android), such a file is reported at once, with a clear
+// message, and none of its blocks is fetched.
+func TestRefusedNameFailsBeforeDownload(t *testing.T) {
+	old := refusedChars
+	refusedChars = `"*:<>?\|`
+	t.Cleanup(func() { refusedChars = old })
+	clock := &testClock{t: time.Unix(1700000000, 0)}
+	a := newNode(t, "a", clock, Config{})
+	b := newNode(t, "b", clock, Config{})
+	a.write("notes: v2.txt", "draft")
+	a.write("ok.txt", "fine")
+	a.scan()
+	send(t, a, b)
+	src := newSource(a)
+	st := b.pull(src)
+	if b.read("ok.txt") != "fine" || b.exists("notes: v2.txt") {
+		t.Fatal("wrong files pulled")
+	}
+	if st.Failed != 1 || src.calls != 1 {
+		t.Fatalf("failed %d, block fetches %d: want 1 and 1 (ok.txt only)", st.Failed, src.calls)
+	}
+	status, err := b.f.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(status.Errors) != 1 || status.Errors[0].Name != "notes: v2.txt" || !strings.Contains(status.Errors[0].Message, `":" is refused`) {
+		t.Fatalf("errors: %+v", status.Errors)
+	}
+}

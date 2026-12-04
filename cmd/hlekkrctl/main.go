@@ -41,6 +41,7 @@ Commandes :
   folder share|unshare ID APPAREIL
   rescan ID                       rescanne un dossier maintenant
   confirm-deletions ID            confirme une suppression massive en attente
+  conflicts ID                    copies de conflit d'un dossier, avec les deux versions
   resolve ID NOM --keep original|conflict|both
                                   résout un conflit (NOM : la copie en conflit)
   rotate-key ID                   renouvelle la clé d'un dossier
@@ -161,6 +162,11 @@ func run(args []string, out io.Writer) error {
 			return errors.New("confirm-deletions ID")
 		}
 		return c.simple(ctx, "POST", "/folders/"+rest[0]+"/confirm-deletions", "Suppressions confirmées.")
+	case "conflicts":
+		if len(rest) != 1 {
+			return errors.New("conflicts ID")
+		}
+		return c.conflicts(ctx, rest[0])
 	case "resolve":
 		return c.resolve(ctx, rest)
 	case "rotate-key":
@@ -605,6 +611,32 @@ func (c *cli) resolveDevice(ctx context.Context, s string) (string, error) {
 		return match[0], nil
 	}
 	return "", fmt.Errorf("%q désigne plusieurs appareils", s)
+}
+
+func (c *cli) conflicts(ctx context.Context, folder string) error {
+	var list []node.Conflict
+	if err := c.c.Do(ctx, "GET", "/folders/"+folder+"/conflicts", nil, &list); err != nil {
+		return err
+	}
+	if c.json {
+		return c.print(list)
+	}
+	if len(list) == 0 {
+		fmt.Fprintln(c.out, "Aucun conflit.")
+		return nil
+	}
+	when := func(t time.Time) string { return t.Local().Format("2006-01-02 15:04:05") }
+	for _, k := range list {
+		fmt.Fprintf(c.out, "%s\n", k.Original)
+		if k.OriginalExists {
+			fmt.Fprintf(c.out, "  fichier : %s, %s, par %s\n", humanBytes(k.OriginalSize), when(k.OriginalModified), k.OriginalBy)
+		} else {
+			fmt.Fprintln(c.out, "  fichier : supprimé depuis")
+		}
+		fmt.Fprintf(c.out, "  copie   : %s, %s, par %s\n", humanBytes(k.Size), when(k.Modified), k.By)
+		fmt.Fprintf(c.out, "  %s resolve %s '%s' --keep original|conflict|both\n", brand.CLIName, folder, k.Name)
+	}
+	return nil
 }
 
 func (c *cli) resolve(ctx context.Context, args []string) error {

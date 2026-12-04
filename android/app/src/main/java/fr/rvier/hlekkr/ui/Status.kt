@@ -1,6 +1,5 @@
 package fr.rvier.hlekkr.ui
 
-import android.os.Environment
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyColumn
@@ -29,10 +28,9 @@ import fr.rvier.hlekkr.core.mobile.Core
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
 
 @Composable
-fun StatusScreen(core: Core, onPair: () -> Unit) {
+fun StatusScreen(core: Core, onPair: () -> Unit, onOpenFolder: (String) -> Unit, onAccept: (String) -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var error by remember { mutableStateOf<String?>(null) }
@@ -62,6 +60,10 @@ fun StatusScreen(core: Core, onPair: () -> Unit) {
                 val place = listOf(p.optString("folder"), p.optString("name")).filter { it.isNotEmpty() }.joinToString(" · ")
                 if (place.isNotEmpty()) Text(place, style = MaterialTheme.typography.labelMedium)
                 Text(p.optString("message"), style = MaterialTheme.typography.bodySmall)
+                val folder = p.optString("folder")
+                if (folder.isNotEmpty() && p.optString("action") in setOf("rescan", "confirm-deletions", "resolve-conflict")) {
+                    OutlinedButton(onClick = { onOpenFolder(folder) }) { Text(stringResource(R.string.open_folder)) }
+                }
                 if (p.optString("action") == "dismiss") {
                     OutlinedButton(onClick = {
                         scope.launch {
@@ -78,15 +80,7 @@ fun StatusScreen(core: Core, onPair: () -> Unit) {
         items(offered) { o ->
             val name = o.optString("label").ifEmpty { o.optString("id") }
             Section(stringResource(R.string.offered_folder, name)) {
-                val path = File(Environment.getExternalStorageDirectory(), name.replace('/', '_')).path
-                Text(stringResource(R.string.offered_path, path), style = MaterialTheme.typography.bodySmall)
-                Button(onClick = {
-                    scope.launch {
-                        runCatching {
-                            core.api("POST", "/folders", JSONObject().put("id", o.optString("id")).put("path", path))
-                        }.onFailure { error = it.message }
-                    }
-                }) { Text(stringResource(R.string.accept)) }
+                Button(onClick = { onAccept(o.optString("id")) }) { Text(stringResource(R.string.accept)) }
             }
         }
         if (st.optInt("devices") == 0) {

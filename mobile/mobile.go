@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"hlekkr/core/api"
@@ -55,10 +56,11 @@ func (s secrets) Save(name string, data []byte) error { return s.s.Save(name, da
 
 // Core is the running device.
 type Core struct {
-	n      *node.Node
-	h      http.Handler
-	cancel func()
-	wg     sync.WaitGroup
+	n        *node.Node
+	h        http.Handler
+	cancel   func()
+	wg       sync.WaitGroup
+	transfer atomic.Bool // set by SyncOnce
 }
 
 // Version returns the core's version.
@@ -164,8 +166,9 @@ func (c *Core) DeviceFound(id, host string, port int) error { return c.n.DeviceF
 
 // SyncOnce is a background synchronization (WorkManager): it dials every
 // device, rescans every folder, and waits until what can be exchanged with
-// the devices reached is settled, or until the timeout. It returns
-// {"done", "reason", "connected", "seconds"}.
+// the devices reached is settled, until nothing moves for idleExit, or
+// until the timeout. It returns {"done", "reason", "connected", "seconds"}.
+// While it runs, Transferring tells whether files are moving.
 func (c *Core) SyncOnce(timeoutSeconds int) string {
 	start := time.Now()
 	deadline := start.Add(time.Duration(timeoutSeconds) * time.Second)
@@ -175,28 +178,41 @@ func (c *Core) SyncOnce(timeoutSeconds int) string {
 			c.n.Rescan(f.ID)
 		}
 	}
+	defer c.transfer.Store(false)
 	res := syncResult{}
 	// Devices dial in parallel; give those not reached yet a moment.
 	connectBy := start.Add(connectGrace)
 	settledOnce := false
+	activity, moved := c.n.Model().Activity(), start
 	for {
 		now := time.Now()
 		res.Connected = c.connected()
-		done, reason := false, "scanning"
+		ex := node.Exchange{Reason: "scanning"}
 		if c.scannedSince(start) {
-			done, reason = c.n.Exchanged()
+			ex = c.n.Exchanged()
 		}
-		if done && c.unreached() > 0 && now.Before(connectBy) {
-			done, reason = false, "connecting"
+		c.transfer.Store(ex.Transfer)
+		if ex.Done && c.unreached() > 0 && now.Before(connectBy) {
+			ex = node.Exchange{Reason: "connecting"}
 		}
 		// Settled twice in a row: a change may just have been scanned.
-		res.Done = done && settledOnce
-		settledOnce = done
-		res.Reason = reason
+		res.Done = ex.Done && settledOnce
+		settledOnce = ex.Done
+		res.Reason = ex.Reason
+		if a := c.n.Model().Activity(); a != activity || ex.Reason == "scanning" {
+			activity, moved = a, now
+		}
 		if res.Done || now.After(deadline) {
 			if res.Done {
 				res.Reason = ""
 			}
+			break
+		}
+		// Connected, scanned, and nothing exchanged for a while: what is
+		// left will not move now (a device that refuses a file, a file
+		// being written). The next run tries again.
+		if now.After(connectBy) && now.Sub(moved) > idleExit {
+			res.Reason = "no progress: " + res.Reason
 			break
 		}
 		time.Sleep(time.Second)
@@ -206,6 +222,10 @@ func (c *Core) SyncOnce(timeoutSeconds int) string {
 	return string(b)
 }
 
+// Transferring reports whether a running SyncOnce has files to receive or
+// to send to connected devices (the app then shows its notification).
+func (c *Core) Transferring() bool { return c.transfer.Load() }
+
 type syncResult struct {
 	Done      bool   `json:"done"`
 	Reason    string `json:"reason,omitempty"`
@@ -213,8 +233,12 @@ type syncResult struct {
 	Seconds   int    `json:"seconds"`
 }
 
-// connectGrace is how long SyncOnce waits for devices not reached yet.
-const connectGrace = 15 * time.Second
+// connectGrace is how long SyncOnce waits for devices not reached yet;
+// idleExit, how long it waits once nothing moves (variables for tests).
+var (
+	connectGrace = 15 * time.Second
+	idleExit     = 60 * time.Second
+)
 
 // unreached counts the devices sharing an active folder that are not
 // connected.

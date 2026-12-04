@@ -6,17 +6,24 @@ import android.text.format.Formatter
 import android.util.Log
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.produceState
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import fr.rvier.hlekkr.R
 import fr.rvier.hlekkr.TAG
 import kotlinx.coroutines.delay
 import org.json.JSONArray
@@ -78,4 +85,50 @@ fun Section(title: String, onClick: (() -> Unit)? = null, content: @Composable (
 @Composable
 fun ErrorText(error: String?) {
     if (error != null) Text(error, color = MaterialTheme.colorScheme.error)
+}
+
+/** One choice among a few, as radio buttons. */
+@Composable
+fun <T> Choices(options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit) {
+    Column {
+        options.forEach { (value, text) ->
+            Row(
+                Modifier.fillMaxWidth().selectable(selected = value == selected, role = Role.RadioButton) { onSelect(value) },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(selected = value == selected, onClick = null)
+                Text(text, Modifier.padding(start = 8.dp, top = 6.dp, bottom = 6.dp))
+            }
+        }
+    }
+}
+
+/** Sizes in decimal units, as operators bill data and as Android shows sizes. */
+const val MB = 1_000_000L
+
+/** Size limits per file on mobile data (SPEC.md §10); 0: none. */
+val mobileMaxOptions = listOf(0L, 5 * MB, 25 * MB, 100 * MB)
+
+/** The default: photos go out on mobile data, videos wait for Wi-Fi. */
+const val DEFAULT_MOBILE_MAX = 25 * MB
+
+/**
+ * A folder's network policy: Wi-Fi only, or any network with a size limit
+ * per file on mobile data.
+ */
+@Composable
+fun NetworkPolicy(wifiOnly: Boolean, maxSize: Long, onChange: (wifiOnly: Boolean, maxSize: Long) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Switch(checked = wifiOnly, onCheckedChange = { onChange(it, maxSize) })
+        Text("  " + stringResource(R.string.wifi_only))
+    }
+    if (!wifiOnly) {
+        Text(stringResource(R.string.mobile_max), style = MaterialTheme.typography.labelMedium)
+        // A value set elsewhere (configuration file) is shown as well.
+        val options = (mobileMaxOptions + maxSize).distinct().sortedBy { if (it == 0L) -1 else it }
+        Choices(
+            options.map { it to if (it == 0L) stringResource(R.string.mobile_max_none) else size(it) },
+            maxSize,
+        ) { onChange(false, it) }
+    }
 }

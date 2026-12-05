@@ -237,7 +237,7 @@ func mustRevoke(t testing.TB, issuer *identity.Identity, subject identity.Device
 func TestQRDecodes(t *testing.T) {
 	id := newID(t)
 	text := Payload{Kind: KindPair, ID: id.ID, Token: bytes.Repeat([]byte{9}, TokenSize),
-		Addresses: []string{"192.168.1.10:22100", "[2a01:e0a:1:2:3:4:5:6]:22100"}}.String()
+		Addresses: []string{"192.168.1.10:22100", "[2001:db8:1:2:3:4:5:6]:22100"}}.String()
 	q, err := EncodeQR(text)
 	if err != nil {
 		t.Fatal(err)

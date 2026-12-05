@@ -45,8 +45,9 @@ func buildQuery() ([]byte, error) {
 }
 
 // buildResponse announces this device: PTR, SRV and TXT records, plus the
-// addresses of the interface the packet leaves from.
-func buildResponse(self identity.DeviceID, port int, ips [][]byte) ([]byte, error) {
+// addresses of the interface the packet leaves from. pairWith, if not zero,
+// is the device whose pairing payload this one is using (TXT "pair=").
+func buildResponse(self identity.DeviceID, port int, ips [][]byte, pairWith identity.DeviceID) ([]byte, error) {
 	inst, err := instanceName(self)
 	if err != nil {
 		return nil, err
@@ -74,6 +75,9 @@ func buildResponse(self identity.DeviceID, port int, ips [][]byte) ([]byte, erro
 		return nil, err
 	}
 	txt := []string{"id=" + idLabel(self), "v=1"}
+	if pairWith != (identity.DeviceID{}) {
+		txt = append(txt, "pair="+idLabel(pairWith))
+	}
 	if err := b.TXTResource(hdr(inst, true), dnsmessage.TXTResource{TXT: txt}); err != nil {
 		return nil, err
 	}
@@ -98,6 +102,8 @@ func buildResponse(self identity.DeviceID, port int, ips [][]byte) ([]byte, erro
 type announcement struct {
 	ID   identity.DeviceID
 	Port int
+	// PairWith: the device whose pairing payload it is using, if any.
+	PairWith identity.DeviceID
 }
 
 // parsed is what a packet means for this service.
@@ -137,6 +143,7 @@ func parsePacket(b []byte) (parsed, error) {
 	// and additional records alike.
 	ports := map[string]int{}
 	ids := map[string]identity.DeviceID{}
+	pairs := map[string]identity.DeviceID{}
 	collect := func(next func() (dnsmessage.ResourceHeader, error), skip func() error,
 		srv func() (dnsmessage.SRVResource, error), txt func() (dnsmessage.TXTResource, error)) error {
 		for {
@@ -172,6 +179,11 @@ func parsePacket(b []byte) (parsed, error) {
 							ids[name] = id
 						}
 					}
+					if v, ok := strings.CutPrefix(kv, "pair="); ok {
+						if id, err := identity.ParseDeviceID(v); err == nil {
+							pairs[name] = id
+						}
+					}
 				}
 			default:
 				if err := skip(); err != nil {
@@ -196,7 +208,7 @@ func parsePacket(b []byte) (parsed, error) {
 			continue
 		}
 		if port, ok := ports[name]; ok && port > 0 {
-			out.Found = append(out.Found, announcement{ID: id, Port: port})
+			out.Found = append(out.Found, announcement{ID: id, Port: port, PairWith: pairs[name]})
 		}
 	}
 	if !out.Query && len(out.Found) == 0 {

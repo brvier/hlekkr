@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"slices"
+	"syscall"
 	"time"
 
 	"hlekkr/core/identity"
@@ -18,7 +19,8 @@ import (
 
 type sessionEntry struct {
 	s *protocol.Session
-	// client is the device that dialed this connection.
+	// client is the connection's TLS client: the device that dialed it, or
+	// the one the preamble chose when both did (simultaneous open).
 	client identity.DeviceID
 	since  time.Time
 }
@@ -66,7 +68,7 @@ func (n *Node) handleIncoming(raw net.Conn, release func()) {
 	defer cancel()
 	opts := n.transportOptions()
 	opts.Timeout = incomingTimeout
-	c, err := transport.Server(ctx, raw, opts, n.acceptPeer)
+	c, err := transport.Accept(ctx, raw, opts, n.acceptPeer)
 	release()
 	if err != nil {
 		n.connectionFailed(raw.RemoteAddr().String(), err)
@@ -78,6 +80,10 @@ func (n *Node) handleIncoming(raw net.Conn, release func()) {
 		return
 	}
 	if !n.model.IsKnown(c.Peer.ID) {
+		if n.redeemerConn(c) {
+			// The creator of the payload this device is using calls back.
+			return
+		}
 		// Accepted only because a pairing token is valid.
 		n.servePairing(c)
 		return
@@ -90,7 +96,7 @@ func (n *Node) handleIncoming(raw net.Conn, release func()) {
 // acceptPeer is called with an authenticated client, before this device
 // reveals anything about itself.
 func (n *Node) acceptPeer(p transport.Peer) error {
-	if n.model.IsKnown(p.ID) || p.ID == n.id.ID {
+	if n.model.IsKnown(p.ID) || p.ID == n.id.ID || n.redeeming(p.ID) {
 		return nil
 	}
 	if len(p.RecoveryProof) > 0 {
@@ -200,6 +206,7 @@ func (n *Node) peerAddresses(id identity.DeviceID) []string {
 // deviceFound is called by local discovery.
 func (n *Node) deviceFound(id identity.DeviceID, addr string) {
 	if !n.model.IsKnown(id) {
+		n.redeemFound(id, addr)
 		return
 	}
 	n.mu.Lock()
@@ -279,12 +286,42 @@ const (
 	dialTimeout = 10 * time.Second
 )
 
+// dialPort is the port of the listener on every interface, from which
+// connections are dialed (simultaneous open, docs/PROTOCOL.md); 0 if none.
+func (n *Node) dialPort() int {
+	if !reusePortSupported {
+		return 0
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, ln := range n.listeners {
+		if a, ok := ln.Addr().(*net.TCPAddr); ok && a.IP.IsUnspecified() {
+			return a.Port
+		}
+	}
+	return 0
+}
+
+// dialTCP connects to addr from the listening port when there is one: two
+// devices behind firewalls that dial each other at once then meet. From any
+// port when that pair of addresses is still taken (TIME_WAIT).
+func (n *Node) dialTCP(ctx context.Context, addr string) (net.Conn, error) {
+	if port := n.dialPort(); port > 0 {
+		d := net.Dialer{LocalAddr: &net.TCPAddr{Port: port}, Control: reusePort}
+		c, err := d.DialContext(ctx, "tcp", addr)
+		if err == nil || !(errors.Is(err, syscall.EADDRINUSE) || errors.Is(err, syscall.EADDRNOTAVAIL)) {
+			return c, err
+		}
+	}
+	return plainDial(ctx, addr)
+}
+
 // dial connects to the first address that answers and authenticates the
 // device there; if that fails, the remaining addresses are tried.
 func (n *Node) dial(ctx context.Context, id identity.DeviceID, addrs []string) *protocol.Session {
 	remaining := slices.Clone(addrs)
 	for len(remaining) > 0 {
-		raw, addr, err := raceDial(ctx, remaining, dialStagger, dialTimeout)
+		raw, addr, err := raceDial(ctx, remaining, dialStagger, dialTimeout, n.dialTCP)
 		if err != nil {
 			n.log.Debug("dial", "device", id.Short(), "err", err)
 			return nil
@@ -292,13 +329,13 @@ func (n *Node) dial(ctx context.Context, id identity.DeviceID, addrs []string) *
 		remaining = slices.DeleteFunc(remaining, func(a string) bool { return a == addr })
 		raw = meteredConn{raw, n}
 		hctx, cancel := context.WithTimeout(ctx, transport.DefaultTimeout)
-		c, err := transport.Client(hctx, raw, n.dialOptions(id), id)
+		c, err := transport.Connect(hctx, raw, n.dialOptions(id), id)
 		cancel()
 		if err != nil {
 			n.connectionFailed(addr, err)
 			continue
 		}
-		return n.startSession(c, true)
+		return n.startSession(c, c.IsClient())
 	}
 	return nil
 }
@@ -324,9 +361,10 @@ var errDuplicate = errors.New("duplicate connection")
 // are devices that dialed each other at the same time.
 const raceWindow = 10 * time.Second
 
-// startSession registers an authenticated connection. When both devices
-// dialed each other at the same time, both keep the connection dialed by
-// the device with the smaller ID, so they agree without talking. Otherwise
+// startSession registers an authenticated connection; outgoing: this device
+// is its TLS client. When both devices dialed each other at the same time
+// and got two connections, both keep the one whose TLS client has the
+// smaller ID, so they agree without talking. Otherwise
 // a new connection replaces the session already there: the peer dialed
 // because it no longer has it (a phone that changed networks: its end of
 // the old connection is gone, but no close reached this side).

@@ -6,15 +6,49 @@ dit pas. La cryptographie est décrite dans `docs/CRYPTO.md`.
 
 ## Couches
 
-1. **TCP**, port 22100 par défaut.
-2. **TLS 1.3**, échange de clés `X25519MLKEM768` uniquement, certificats Ed25519 auto-signés des
+1. **TCP**, port 22100 par défaut. Un appareil qui écoute sur toutes les interfaces appelle
+   depuis son port d'écoute (traversée des pare-feu, ci-dessous).
+2. **Préambule** : 32 octets de chaque côté, qui disent qui sera le client TLS (`CRYPTO.md` §2).
+   Celui qui accepte une connexion n'envoie le sien qu'après avoir vérifié celui de l'appelant.
+3. **TLS 1.3**, échange de clés `X25519MLKEM768` uniquement, certificats Ed25519 auto-signés des
    deux côtés (`CRYPTO.md` §2). Aucune ALPN.
-3. **Trames** : longueur sur 4 octets gros-boutiste, puis un message protobuf `Message`. Taille
+4. **Trames** : longueur sur 4 octets gros-boutiste, puis un message protobuf `Message`. Taille
    maximale 16 Mio (`protocol.MaxMessageSize`) ; la taille annoncée est vérifiée avant toute
    allocation. Pendant l'authentification la limite est de 16 Kio. Un `Message` sans corps connu est
    une erreur de protocole.
-4. **Session** : authentification, puis échange des configurations et des index, puis requêtes de
+5. **Session** : authentification, puis échange des configurations et des index, puis requêtes de
    blocs à la demande.
+
+## Traversée des pare-feu
+
+Un pare-feu qui refuse les connexions entrantes (ufw sur Omarchy) laisse passer les réponses aux
+connexions sortantes. Deux appareils qui s'appellent au même moment, chacun depuis son port
+d'écoute vers le port d'écoute de l'autre, passent donc tous les deux : les demandes de connexion
+(SYN) se croisent, chaque pare-feu prend celle de l'autre pour la réponse à la sienne, et TCP
+établit une seule connexion, ouverte des deux côtés à la fois (ouverture simultanée, RFC 9293
+§3.5). Aucune règle de pare-feu n'est alors nécessaire.
+
+- Un appareil qui écoute sur toutes les interfaces appelle depuis son port d'écoute
+  (`SO_REUSEPORT`). Si ce couple d'adresses est encore occupé (connexion précédente en
+  `TIME_WAIT`, une minute), l'appel part d'un port quelconque.
+- Pour que les appels se croisent, chaque appareil appelle dès qu'il voit l'autre : une annonce
+  mDNS d'un appareil connu et non connecté relance aussitôt l'appel. Un tour de découverte (une
+  question et une annonce, au démarrage puis toutes les minutes) fait donc appeler les deux
+  côtés à la fois. Un appel attend 10 s, pendant lesquelles TCP renvoie sa demande (après 1 s,
+  3 s, 7 s) : l'autre a le temps d'appeler à son tour.
+- TCP ne désigne plus de serveur quand les deux côtés ont appelé : le préambule le décide.
+- Limites : chaque côté doit connaître l'adresse de l'autre, donc être sur le même réseau local
+  (mDNS) ; un pare-feu qui refuse activement (RST, ICMP) au lieu d'ignorer fait échouer l'appel
+  aussitôt. Un téléphone n'écoute pas et ne s'annonce pas : il ne joint un appareil derrière un
+  pare-feu que si le port de celui-ci est ouvert, ou par le pivot. Hors du réseau local, le
+  pivot reste le point de rencontre.
+- Pour ces cas, le paquet Arch installe un profil ufw : `sudo ufw allow hlekkr` ouvre le port.
+
+Pendant un appairage, seul l'utilisateur de la charge utile connaît l'autre. Il s'annonce donc
+sur le réseau local avec le `DeviceID` du créateur (enregistrement TXT `pair=`), et le créateur,
+tant qu'un jeton est valide, le rappelle (`CRYPTO.md` §5). L'utilisateur de la charge utile
+appelle toutes les adresses du créateur à la fois, renouvelle son annonce toutes les 3 s, et
+accepte aussi une connexion entrante du créateur, pendant 30 s au plus.
 
 ## Version
 
@@ -41,10 +75,11 @@ client                                    serveur
 
 Délai total pour la poignée de main TLS et l'échange `Auth` : 20 s.
 
-Si deux appareils s'appellent en même temps (deux connexions de sens opposés enregistrées à moins
-de 10 s d'écart), chacun garde la connexion ouverte par l'appareil dont le `DeviceID` est le plus
-petit (ordre des octets) et ferme l'autre avec la raison `duplicate connection`. Les deux côtés
-appliquent la même règle sans se concerter.
+Si deux appareils s'appellent en même temps et obtiennent deux connexions (deux connexions de
+sens opposés, c'est-à-dire de clients TLS différents, enregistrées à moins de 10 s d'écart),
+chacun garde celle dont le client TLS a le `DeviceID` le plus petit (ordre des octets) et ferme
+l'autre avec la raison `duplicate connection`. Les deux côtés appliquent la même règle sans se
+concerter : ils s'accordent sur le client TLS de chaque connexion, même ouverte des deux côtés.
 
 Dans tous les autres cas, une nouvelle connexion authentifiée remplace la session déjà ouverte
 avec le même appareil (fermée avec la même raison) : s'il appelle, c'est qu'il ne l'a plus. C'est

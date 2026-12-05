@@ -37,10 +37,11 @@ func clientHello(t testing.TB) []byte {
 	return r.buf.Bytes()
 }
 
-// FuzzServerRawBytes feeds arbitrary bytes to a server before any TLS: the
-// public port's first contact (SPEC.md phase 3). The server must fail
-// without panicking, and whatever it sends must name neither the device
-// nor the software, nor carry the device's ML-DSA key.
+// FuzzServerRawBytes feeds arbitrary bytes to a listener's side before any
+// TLS: the public port's first contact (SPEC.md phase 3). The server must
+// fail without panicking. Without a valid preamble it sends nothing at all;
+// with one, whatever it sends must name neither the device nor the
+// software, nor carry the device's ML-DSA key.
 func FuzzServerRawBytes(f *testing.F) {
 	srv := newID(f)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -55,6 +56,9 @@ func FuzzServerRawBytes(f *testing.F) {
 	f.Add([]byte("SSH-2.0-OpenSSH_9.9\r\n"))
 	f.Add([]byte{0x16, 0x03, 0x01, 0xff, 0xff})
 	f.Add([]byte{})
+	valid := preamble(roleDial, srv.ID, make([]byte, nonceSize))
+	f.Add(append(valid, hello...))
+	f.Add(valid)
 	secrets := [][]byte{[]byte("pivot-secret-name"), []byte(brand.Name), srv.MLPublic()}
 	f.Fuzz(func(t *testing.T, data []byte) {
 		errc := make(chan error, 1)
@@ -64,7 +68,7 @@ func FuzzServerRawBytes(f *testing.F) {
 				errc <- err
 				return
 			}
-			_, err = Server(context.Background(), raw,
+			_, err = Accept(context.Background(), raw,
 				Options{Identity: srv, Name: "pivot-secret-name", Timeout: 2 * time.Second},
 				func(Peer) error { return nil })
 			errc <- err
@@ -80,6 +84,9 @@ func FuzzServerRawBytes(f *testing.F) {
 		got, _ := io.ReadAll(c)
 		if err := <-errc; err == nil {
 			t.Fatal("server completed with raw bytes")
+		}
+		if len(got) > 0 && (len(data) < preambleSize || !validPreamble(data[:preambleSize], roleDial, srv.ID)) {
+			t.Fatalf("server answered %d bytes without a valid preamble", len(got))
 		}
 		for _, s := range secrets {
 			if len(s) > 0 && bytes.Contains(got, s) {

@@ -68,15 +68,50 @@ Implémentation : `identity.SignDual`, `identity.VerifyDual`.
   (`InsecureSkipVerify`) : seule compte la vérification d'identité ci-dessous, faite avant tout
   message applicatif. Le certificat doit porter une clé Ed25519, sinon la connexion est fermée.
 - Le certificat a un sujet vide et un numéro de série aléatoire : il ne nomme ni le logiciel ni
-  l'appareil. Un client TLS quelconque qui propose le bon groupe obtient la clé publique Ed25519
-  du serveur (ce qu'impose TLS 1.3), pas son `DeviceID` (qui dépend aussi de la clé ML-DSA), ni son
-  nom, ni sa version : le nom n'est échangé qu'après la vérification d'identité (§3).
-- Aucune ALPN ni extension propre au projet : un client TLS quelconque n'apprend rien au-delà de
-  la poignée de main (`SPEC.md` phase 3).
+  l'appareil. Un client qui passe le préambule (ci-dessous) et propose le bon groupe obtient la
+  clé publique Ed25519 du serveur (ce qu'impose TLS 1.3), pas son `DeviceID` (qui dépend aussi de
+  la clé ML-DSA), ni son nom, ni sa version : le nom n'est échangé qu'après la vérification
+  d'identité (§3).
+- Aucune ALPN ni extension propre au projet : un client TLS quelconque n'apprend rien, pas même
+  la poignée de main, puisqu'il ne connaît pas le préambule (`SPEC.md` phase 3).
 - Avant toute poignée de main, chaque adresse source (adresse IPv4, préfixe /64 en IPv6) a un
   crédit de connexions (10, renouvelé d'une connexion toutes les 2 s) et au plus 4 poignées de
   main simultanées ; le serveur en mène au plus 128 à la fois. Au-delà, la connexion TCP est
   fermée sans un octet envoyé.
+
+### Préambule
+
+Avant TLS, chaque côté d'une connexion TCP envoie 32 octets :
+
+```
+préambule(rôle, id) = nonce ‖ SHA-256("hlekkr-preamble-v1" ‖ 0x00 ‖ rôle ‖ 0x00 ‖ id ‖ nonce)[0:16]
+nonce : 16 octets aléatoires        rôle ∈ {"dial", "accept"}
+```
+
+- Celui qui appelle l'appareil `B` envoie aussitôt `préambule("dial", DeviceID de B)`.
+- Celui qui accepte une connexion lit d'abord 32 octets et vérifie l'étiquette avec son propre
+  `DeviceID`. Si elle est fausse, il ferme sans avoir rien envoyé. Sinon il répond
+  `préambule("accept", son propre DeviceID)` et sera le serveur TLS ; l'appelant, qui vérifie
+  cette réponse avec le `DeviceID` qu'il a appelé, sera le client.
+- Deux appareils qui s'appellent au même moment peuvent obtenir une seule connexion TCP, ouverte
+  des deux côtés à la fois (`PROTOCOL.md`, traversée des pare-feu). Chacun reçoit alors un
+  préambule `dial` portant son propre `DeviceID` ; le client TLS est celui dont le nonce est le
+  plus grand (ordre des octets). Nonces égaux : fermeture.
+
+Le préambule n'est pas authentifié et n'a pas à l'être : il ne choisit que les rôles TLS. Un
+intermédiaire qui le modifie ne peut que faire échouer la connexion, ce qu'il peut déjà, ou
+intervertir les rôles, que l'`Auth` signe ensuite avec le canal (§3). Il ne contient pas de
+secret : le `DeviceID` n'en est pas un, et qui le connaît peut reconnaître une connexion vers cet
+appareil. Il apporte trois choses :
+
+1. les rôles TLS, que TCP ne donne plus quand les deux côtés ont appelé ;
+2. un client qui ignore le `DeviceID` de l'appareil (un balayage d'Internet contre le pivot)
+   n'obtient rien, pas même la poignée de main TLS ;
+3. aucune chaîne constante sur le réseau : pour qui ignore le `DeviceID`, le préambule est
+   aléatoire.
+
+Un appareil qui répond à une adresse à la place de l'appareil appelé (adresse périmée) ferme sans
+répondre : l'appel échoue comme vers une adresse injoignable.
 
 ## 3. Authentification de session
 
@@ -204,8 +239,9 @@ pairs connectés (`DeviceAnnounce`, `DeviceRevoke`) et liste complète dans chaq
 
 ### Fenêtre d'appairage
 
-Tant qu'un jeton est valide, le créateur accepte en serveur un client authentifié (§3) mais
-inconnu. Une telle session ne peut porter qu'un seul message, `PairRequest`, dans le délai de 20 s ;
+Tant qu'un jeton est valide, le créateur accepte un appareil authentifié (§3) mais inconnu : en
+serveur quand celui-ci l'appelle, ou en client quand le créateur le rappelle (ci-dessous). Une
+telle session ne peut porter qu'un seul message, `PairRequest`, dans le délai de 20 s ;
 tout autre message ou tout échec ferme la connexion sans détail. Fuite assumée : pendant la
 fenêtre, un client quelconque apprend la clé ML-DSA et le nom du créateur (son `Auth`). Hors
 fenêtre, un client inconnu est rejeté avant que le serveur n'envoie quoi que ce soit (§3).
@@ -233,6 +269,16 @@ Sens `join` (N crée, A utilise) :
 3. N vérifie le jeton, enregistre A comme appareil de confiance, traite les déclarations (§4) et
    répond `PairResponse { accepté, nom, adresses, hub }`.
 4. A enregistre N avec le niveau choisi et diffuse l'annonce.
+
+Rappel par le créateur (traversée des pare-feu, `PROTOCOL.md`) : pendant qu'il utilise une
+charge utile, l'appareil l'annonce sur le réseau local (mDNS, `pair=<DeviceID du créateur>`). Le
+créateur, tant qu'un jeton est valide, appelle en retour l'appareil qui l'annonce, en attendant
+le `DeviceID` annoncé. La connexion obtenue, quel que soit le rôle TLS de chacun, suit les règles
+ci-dessus : l'utilisateur de la charge utile vérifie l'identité du créateur avant d'envoyer le
+jeton, et le créateur n'accepte qu'une `PairRequest`. L'annonce ne donne qu'une adresse à
+appeler : un appareil qui l'annonce faussement obtient au plus l'`Auth` du créateur (la fuite de
+la fenêtre d'appairage, ci-dessus) et rien sans le jeton. Le créateur rappelle chaque appareil
+au plus une fois toutes les 5 s, et quatre au plus à la fois.
 
 Le niveau de confiance accordé au nouvel appareil est toujours fixé par le membre (à la création du
 jeton en sens `pair`, à l'adoption en sens `join`), jamais par le nouvel appareil. Après

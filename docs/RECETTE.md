@@ -532,3 +532,57 @@ tests) ; `make build-arm64` ; `make android-apk` ; plugin validé. Nouveaux test
 `mobile.TestSyncOnceEndsWithoutProgress`, `mobile.TestMobileSettings`, et l'auteur des
 versions dans `TestConcurrentEditKeepsBothVersions`. Nouvelle commande `hlekkrctl conflicts
 ID`.
+
+## Traversée des pare-feu locaux (D37, 2026-12-05)
+
+Constat de départ : ufw est actif sur Omarchy et ignore les connexions entrantes. Deux portables
+ne se joignaient pas sans ouvrir le port 22100, appairage compris.
+
+### Derrière un pare-feu qui ignore toute connexion entrante
+
+`TestFirewallTraversal` fait tourner deux nœuds dans un espace de noms réseau à eux
+(`unshare -rn`, sans droits root), sur une interface factice, derrière une règle nftables qui
+ignore toute nouvelle connexion TCP entrante (`meta l4proto tcp ct state new drop`, l'équivalent
+de la politique d'ufw). Le test vérifie d'abord qu'une connexion ordinaire ne passe pas.
+
+| Étape | Résultat |
+|---|---|
+| Appairage : B utilise le code de A ; A ne peut pas l'accepter, et le rappelle quand B annonce le code qu'il utilise | appairé en 10 ms |
+| Session ordinaire, dossier proposé, accepté, fichier reçu | 2,1 s après l'appairage |
+| Coupure de la session, deux fois, avec le couple d'adresses encore en `TIME_WAIT` | reconnecté en 1,3 s puis 0,8 s |
+
+Défauts trouvés par ce test et corrigés :
+
+- la découverte locale n'ouvrait pas sa socket IPv4 sur une machine sans route par défaut
+  (`net.ListenMulticastUDP` adhère d'abord au groupe sur l'interface par défaut) ;
+- le créateur d'un code rappelait l'adresse IPv6 locale au lien vue par mDNS, quand l'appareil
+  qui utilisait le code appelait les adresses du code : les couples d'adresses ne se
+  correspondaient pas. L'appareil qui utilise un code appelle désormais aussi les adresses où
+  la découverte locale voit le créateur.
+
+### Préambule
+
+`TestPreambleAcceptAndConnect`, `TestPreambleSimultaneousOpen` (16 ouvertures simultanées :
+les deux côtés choisissent toujours des rôles opposés, et chacun est client une partie du
+temps), `TestPreambleOtherDevice` (un préambule pour un autre appareil, ou faux, n'obtient pas
+un octet), `TestPreambleUnexpectedPeerAsServer` (l'appelant que le préambule fait serveur
+refuse un autre appareil que celui qu'il a appelé), `FuzzServerRawBytes` (sans préambule
+valide, le serveur n'envoie rien).
+
+Le pivot vu de l'extérieur (`TestHubExposure`, à comparer au tableau de la phase 3) :
+
+| Sonde | Résultat |
+|---|---|
+| Client TLS 1.3 quelconque, sans préambule | aucun octet ; connexion fermée par le pivot |
+| Client qui connaît le `DeviceID` du pivot (préambule calculé dans le test d'après `docs/CRYPTO.md` §2), avec un certificat quelconque | 32 octets de préambule, puis la poignée de main ; certificat sans nom ; aucun octet ensuite ; déconnecté après 10 s |
+| Le même sans certificat, ou sans le groupe post-quantique | alerte `certificate required`, ou `handshake failure` |
+| Requête HTTP | 0 octet |
+| `nmap -sV --version-all` | `unknown` (auparavant `ssl/unknown`) ; le balayage prend 5 min, chaque sonde attendant une réponse qui ne vient pas |
+| 14 connexions rapides depuis une même adresse | 10 fermées avant toute lecture |
+
+### Autres vérifications
+
+`make check` ; `make e2e` (12 min 41 s, quatorze tests ; `TestHubExposure` passe de quelques
+secondes à 5 min 36 s, le temps du balayage nmap) ; `make build-arm64`, compilation Android et
+darwin ; plugin validé. Le banc `TestFirewallTraversal` tourne avec `make check` quand
+`unshare`, `ip` et `nft` sont là.

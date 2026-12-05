@@ -83,14 +83,14 @@ func TestRaceDial(t *testing.T) {
 	closed := "127.0.0.1:" + strconv.Itoa(freePort(t))
 	ctx := context.Background()
 
-	c, addr, err := raceDial(ctx, []string{a, b}, time.Second, time.Second)
+	c, addr, err := raceDial(ctx, []string{a, b}, time.Second, time.Second, nil)
 	if err != nil || addr != a {
 		t.Fatalf("preferred address not chosen: %s %v", addr, err)
 	}
 	c.Close()
 	// A refused address hands over at once, without waiting the stagger.
 	start := time.Now()
-	c, addr, err = raceDial(ctx, []string{closed, b}, 5*time.Second, time.Second)
+	c, addr, err = raceDial(ctx, []string{closed, b}, 5*time.Second, time.Second, nil)
 	if err != nil || addr != b || time.Since(start) > 2*time.Second {
 		t.Fatalf("after a refusal: %s %v %s", addr, err, time.Since(start))
 	}
@@ -98,15 +98,15 @@ func TestRaceDial(t *testing.T) {
 	// An address that does not answer (TEST-NET-1) does not delay the next
 	// one by its timeout.
 	start = time.Now()
-	c, addr, err = raceDial(ctx, []string{"192.0.2.1:9", b}, 100*time.Millisecond, 10*time.Second)
+	c, addr, err = raceDial(ctx, []string{"192.0.2.1:9", b}, 100*time.Millisecond, 10*time.Second, nil)
 	if err != nil || addr != b || time.Since(start) > 2*time.Second {
 		t.Fatalf("after a silent address: %s %v %s", addr, err, time.Since(start))
 	}
 	c.Close()
-	if _, _, err := raceDial(ctx, []string{closed}, time.Second, time.Second); err == nil || !strings.Contains(err.Error(), closed) {
+	if _, _, err := raceDial(ctx, []string{closed}, time.Second, time.Second, nil); err == nil || !strings.Contains(err.Error(), closed) {
 		t.Fatalf("error does not name the address: %v", err)
 	}
-	if _, _, err := raceDial(ctx, nil, time.Second, time.Second); err == nil {
+	if _, _, err := raceDial(ctx, nil, time.Second, time.Second, nil); err == nil {
 		t.Fatal("no address accepted")
 	}
 }

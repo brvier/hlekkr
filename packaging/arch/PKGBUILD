@@ -3,7 +3,7 @@
 # Construction locale :
 #   make dist && cp dist/hlekkr-*.tar.gz packaging/arch/ && cd packaging/arch && makepkg -si
 pkgname=hlekkr
-pkgver=0.6.0
+pkgver=0.7.0
 pkgrel=1
 pkgdesc="Synchronisation de dossiers pair-à-pair, chiffrée en post-quantique"
 arch=('x86_64' 'aarch64')
@@ -32,6 +32,9 @@ package() {
   install -Dm755 bin/hlekkrd "$pkgdir/usr/bin/hlekkrd"
   install -Dm755 bin/hlekkrctl "$pkgdir/usr/bin/hlekkrctl"
   install -Dm644 packaging/hlekkrd.service "$pkgdir/usr/lib/systemd/user/hlekkrd.service"
+  # Profil ufw : sudo ufw allow hlekkr (inutile sur le réseau local, voir
+  # docs/PROTOCOL.md, traversée des pare-feu).
+  install -Dm644 packaging/ufw/hlekkr "$pkgdir/etc/ufw/applications.d/hlekkr"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 NOTICES "$pkgdir/usr/share/licenses/$pkgname/NOTICES"
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"

@@ -43,6 +43,7 @@ const (
 // Cryptographic labels (docs/CRYPTO.md). Changing any of them breaks
 // compatibility with existing peers, keys and stored data.
 const (
+	PreambleLabel       = Name + "-preamble-v1"
 	AuthExporterLabel   = "EXPORTER-" + Name + "-auth-v1"
 	AuthSignaturePrefix = Name + "-auth-v1"
 	StatementContext    = Name + "-statement-v1"

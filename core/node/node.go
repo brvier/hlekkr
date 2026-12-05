@@ -76,6 +76,7 @@ type Node struct {
 	runners   map[string]*runner
 	openErrs  map[string]string // folders that failed to open
 	listeners []net.Listener
+	unlock    func() // releases the state directory's lock
 	dialers   map[identity.DeviceID]*dialer
 	sessions  map[identity.DeviceID]*sessionEntry
 	// network: the current network as the host reports it (phones);
@@ -114,6 +115,13 @@ type Node struct {
 	records []*pb.RecoveryRecord
 	restore *pendingRestore
 	offerMu sync.Mutex // serializes the acceptance of offered vaults
+
+	// redeem: the pairing payload this device is using, if any;
+	// callbacks: when each pairing candidate address was last dialed back,
+	// callbacksBusy those being dialed back (pair.go).
+	redeem        *redeem
+	callbacks     map[string]time.Time
+	callbacksBusy map[string]bool
 
 	// learned: public addresses that peers advertise for themselves.
 	learned map[identity.DeviceID][]string
@@ -156,22 +164,24 @@ func New(opts Options) (*Node, error) {
 	}
 	n := &Node{
 		paths: opts.Paths, log: opts.Log, opts: opts, id: id, cfg: cfg,
-		bus:         newEventBus(),
-		runners:     map[string]*runner{},
-		openErrs:    map[string]string{},
-		dialers:     map[identity.DeviceID]*dialer{},
-		sessions:    map[identity.DeviceID]*sessionEntry{},
-		incompat:    map[identity.DeviceID]string{},
-		rejected:    map[identity.DeviceID]time.Time{},
-		firstKnown:  map[identity.DeviceID]time.Time{},
-		discovered:  map[identity.DeviceID]map[string]time.Time{},
-		notices:     map[string]Problem{},
-		keyRotation: map[string]rotationNeed{},
-		group:       pairing.NewGroup(pairing.KeysOf(id)),
-		folderKeys:  map[string]*folderKey{},
-		keyrings:    map[string]*vault.Keyring{},
-		learned:     map[identity.DeviceID][]string{},
-		hubKick:     make(chan struct{}, 1),
+		bus:           newEventBus(),
+		runners:       map[string]*runner{},
+		openErrs:      map[string]string{},
+		dialers:       map[identity.DeviceID]*dialer{},
+		sessions:      map[identity.DeviceID]*sessionEntry{},
+		incompat:      map[identity.DeviceID]string{},
+		rejected:      map[identity.DeviceID]time.Time{},
+		firstKnown:    map[identity.DeviceID]time.Time{},
+		discovered:    map[identity.DeviceID]map[string]time.Time{},
+		notices:       map[string]Problem{},
+		keyRotation:   map[string]rotationNeed{},
+		group:         pairing.NewGroup(pairing.KeysOf(id)),
+		folderKeys:    map[string]*folderKey{},
+		keyrings:      map[string]*vault.Keyring{},
+		learned:       map[identity.DeviceID][]string{},
+		callbacks:     map[string]time.Time{},
+		callbacksBusy: map[string]bool{},
+		hubKick:       make(chan struct{}, 1),
 	}
 	n.tokens = pairing.NewTokens(n.now)
 	n.mobileCap.Store(cfg.Device.MobileDataCap)
@@ -248,14 +258,20 @@ func (n *Node) applyPeer(p config.Peer) {
 
 // Start opens the folders and starts listening and dialing.
 func (n *Node) Start(ctx context.Context) error {
+	unlock, err := lockState(n.paths.StateDir)
+	if err != nil {
+		return err
+	}
+	n.unlock = unlock
 	n.ctx, n.cancel = context.WithCancel(ctx)
 	n.started = n.now()
 	cfg := n.Config()
 	for _, fc := range cfg.Folders {
 		n.startFolder(fc)
 	}
+	lc := net.ListenConfig{Control: reusePort}
 	for _, addr := range cfg.Device.Listen {
-		ln, err := net.Listen("tcp", addr)
+		ln, err := lc.Listen(n.ctx, "tcp", addr)
 		if err != nil {
 			n.Stop()
 			return fmt.Errorf("listen %s: %w", addr, err)
@@ -298,8 +314,8 @@ func (n *Node) startDiscovery(cfg *config.Config) {
 			break
 		}
 	}
-	svc := discovery.New(discovery.Config{Self: n.id.ID, Port: port, Found: n.deviceFound, Log: n.log,
-		Interval: n.opts.DiscoveryInterval})
+	svc := discovery.New(discovery.Config{Self: n.id.ID, Port: port, Found: n.deviceFound,
+		PairingFound: n.pairingFound, Log: n.log, Interval: n.opts.DiscoveryInterval})
 	n.mu.Lock()
 	n.disc = svc
 	n.mu.Unlock()
@@ -358,6 +374,7 @@ func (n *Node) Stop() {
 	}
 	n.wg.Wait()
 	n.saveState()
+	n.unlock()
 }
 
 // ListenAddrs returns the actual listening addresses.

@@ -184,11 +184,22 @@ func orderAddresses(known, found, learned []string) []string {
 	return append(out, public...)
 }
 
-// raceDial connects to the first address that answers. Dials start in
-// order, each one stagger after the previous or as soon as it fails, so
-// that an unreachable LAN address (a phone away from home) does not delay
-// the public one by a whole timeout.
-func raceDial(ctx context.Context, addrs []string, stagger, timeout time.Duration) (net.Conn, string, error) {
+// dialFunc opens a TCP connection.
+type dialFunc func(ctx context.Context, addr string) (net.Conn, error)
+
+func plainDial(ctx context.Context, addr string) (net.Conn, error) {
+	var d net.Dialer
+	return d.DialContext(ctx, "tcp", addr)
+}
+
+// raceDial connects to the first address that answers, with dial (nil: from
+// any port). Dials start in order, each one stagger after the previous or
+// as soon as it fails, so that an unreachable LAN address (a phone away
+// from home) does not delay the public one by a whole timeout.
+func raceDial(ctx context.Context, addrs []string, stagger, timeout time.Duration, dial dialFunc) (net.Conn, string, error) {
+	if dial == nil {
+		dial = plainDial
+	}
 	if len(addrs) == 0 {
 		return nil, "", errors.New("no address")
 	}
@@ -208,8 +219,7 @@ func raceDial(ctx context.Context, addrs []string, stagger, timeout time.Duratio
 		go func() {
 			dctx, dcancel := context.WithTimeout(ctx, timeout)
 			defer dcancel()
-			var d net.Dialer
-			c, err := d.DialContext(dctx, "tcp", a)
+			c, err := dial(dctx, a)
 			results <- result{c, a, err}
 		}()
 	}
@@ -288,12 +298,13 @@ func (n *Node) selfTest() {
 	ctx, cancel := context.WithTimeout(n.ctx, transport.DefaultTimeout)
 	defer cancel()
 	err := func() error {
-		var d net.Dialer
-		raw, err := d.DialContext(ctx, "tcp", pub)
+		// From any port: the check is about the listener, not about
+		// meeting a device that dials back.
+		raw, err := plainDial(ctx, pub)
 		if err != nil {
 			return err
 		}
-		c, err := transport.Client(ctx, raw, n.transportOptions(), n.id.ID)
+		c, err := transport.Connect(ctx, raw, n.transportOptions(), n.id.ID)
 		if err != nil {
 			if errors.Is(err, transport.ErrUnexpectedPeer) {
 				return errors.New("another device answers at this address")

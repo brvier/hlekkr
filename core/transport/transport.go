@@ -104,9 +104,10 @@ type AcceptFunc func(Peer) error
 
 // Conn is an authenticated connection.
 type Conn struct {
-	tls  *tls.Conn
-	Peer Peer
-	ekm  []byte
+	tls    *tls.Conn
+	Peer   Peer
+	ekm    []byte
+	client bool
 }
 
 // TLSConfig returns the TLS configuration shared by both sides.
@@ -129,7 +130,7 @@ func TLSConfig(id *identity.Identity) (*tls.Config, error) {
 }
 
 // Client authenticates over raw as the client and checks that the server is
-// the expected device.
+// the expected device. Connect runs it after the preamble.
 func Client(ctx context.Context, raw net.Conn, opts Options, expect identity.DeviceID) (*Conn, error) {
 	cfg, err := TLSConfig(opts.Identity)
 	if err != nil {
@@ -173,11 +174,13 @@ func Client(ctx context.Context, raw net.Conn, opts Options, expect identity.Dev
 	if err := c.negotiate(&peer, opts, a); err != nil {
 		return fail(err)
 	}
+	c.client = true
 	return c.done()
 }
 
 // Server authenticates over raw as the server. accept is called with the
 // verified client identity before the server reveals anything about its own.
+// Accept and Connect run it after the preamble.
 func Server(ctx context.Context, raw net.Conn, opts Options, accept AcceptFunc) (*Conn, error) {
 	cfg, err := TLSConfig(opts.Identity)
 	if err != nil {
@@ -205,7 +208,7 @@ func Server(ctx context.Context, raw net.Conn, opts Options, accept AcceptFunc) 
 	}
 	peer.RecoveryProof, peer.EKM = a.RecoveryProof, bytes.Clone(c.ekm)
 	if err := accept(peer); err != nil {
-		return fail(fmt.Errorf("%w: %s: %v", ErrRejected, peer.ID.Short(), err))
+		return fail(fmt.Errorf("%w: %s: %w", ErrRejected, peer.ID.Short(), err))
 	}
 	own, err := buildAuth(opts, roleServer, c.ekm, nil)
 	if err != nil {
@@ -354,6 +357,10 @@ func (c *Conn) SetReadDeadline(t time.Time) error { return c.tls.SetReadDeadline
 
 // SetWriteDeadline bounds the next writes.
 func (c *Conn) SetWriteDeadline(t time.Time) error { return c.tls.SetWriteDeadline(t) }
+
+// IsClient tells whether this side was the TLS client: the side that sent
+// its Auth first. Both sides agree on it, even when both dialed.
+func (c *Conn) IsClient() bool { return c.client }
 
 // EKM returns the channel's exported keying material.
 func (c *Conn) EKM() []byte { return c.ekm }

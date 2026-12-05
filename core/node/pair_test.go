@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +13,7 @@ import (
 	"hlekkr/core/identity"
 	"hlekkr/core/model"
 	"hlekkr/core/pairing"
+	"hlekkr/core/transport"
 )
 
 func hasProblem(n *tnode, kind string) bool {
@@ -149,11 +149,14 @@ func TestPairingRefusals(t *testing.T) {
 	if b.Model().IsKnown(a.ID()) || a.Model().IsKnown(b.ID()) {
 		t.Fatal("registered after a refusal")
 	}
-	// Another device answering at the payload's address is detected before
-	// the token is sent.
+	// Another device answering at the payload's address does not answer the
+	// preamble (it is for another ID): the token is never sent.
 	spoof := p
 	spoof.ID = x.ID()
-	if _, err := b.UsePairing(ctx, spoof.String(), pairing.Grant{}); err == nil || !strings.Contains(err.Error(), "not the expected device") {
+	sctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	_, err = b.UsePairing(sctx, spoof.String(), pairing.Grant{})
+	cancel()
+	if !errors.Is(err, transport.ErrNoAnswer) {
 		t.Fatalf("wrong identity: %v", err)
 	}
 	// The real token works once.

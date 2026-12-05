@@ -1,12 +1,13 @@
 package e2e
 
 // Phase 3 acceptance (SPEC.md §12): a device outside the LAN syncs through
-// the hub; a port scan and an arbitrary TLS client learn nothing beyond the
-// handshake.
+// the hub; a port scan and an arbitrary TLS client learn nothing, not even
+// the handshake without the hub's ID (docs/CRYPTO.md §2).
 
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -27,6 +28,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"hlekkr/core/brand"
+	"hlekkr/core/identity"
 )
 
 var (
@@ -258,6 +260,41 @@ func selfSigned(t *testing.T, cn string) tls.Certificate {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: priv}
 }
 
+// dialPreamble is what a device dialing id sends before TLS, computed here
+// from docs/CRYPTO.md §2 rather than taken from core/transport.
+func dialPreamble(t *testing.T, id string) []byte {
+	t.Helper()
+	dev, err := identity.ParseDeviceID(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce := make([]byte, 16)
+	rand.Read(nonce)
+	msg := append([]byte(brand.PreambleLabel), 0)
+	msg = append(msg, "dial"...)
+	msg = append(msg, 0)
+	msg = append(msg, dev[:]...)
+	msg = append(msg, nonce...)
+	sum := sha256.Sum256(msg)
+	return append(nonce, sum[:16]...)
+}
+
+// preambled dials addr from src and exchanges the preamble with device id.
+func preambled(t *testing.T, src, addr, id string) net.Conn {
+	t.Helper()
+	raw, err := from(src).Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw.SetDeadline(time.Now().Add(10 * time.Second))
+	raw.Write(dialPreamble(t, id))
+	if _, err := io.ReadFull(raw, make([]byte, 32)); err != nil {
+		t.Fatalf("no answer to a valid preamble: %v", err)
+	}
+	raw.SetDeadline(time.Time{})
+	return raw
+}
+
 // from dials addr from a given loopback source, so that each probe has
 // its own credit with the hub's limiter.
 func from(src string) *net.Dialer {
@@ -287,12 +324,22 @@ func TestHubExposure(t *testing.T) {
 		c.Close()
 	}
 
-	// A TLS client with the right group and some certificate completes the
-	// handshake, then gets nothing and is dropped.
+	// A TLS client with the right group and some certificate does not know
+	// the hub's ID, hence its preamble (docs/CRYPTO.md §2): it gets not a
+	// byte, not even the handshake.
 	cfg := &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13,
 		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768}, Certificates: []tls.Certificate{selfSigned(t, "scanner")}}
-	c, err := tls.DialWithDialer(from("127.0.0.2"), "tcp", addr, cfg)
-	if err != nil {
+	if c, err := tls.DialWithDialer(from("127.0.0.2"), "tcp", addr, cfg); err == nil {
+		c.Close()
+		t.Fatal("handshake without the preamble")
+	} else {
+		t.Logf("TLS client without the preamble: %v", err)
+	}
+
+	// One that knows the ID completes the handshake, then gets nothing and
+	// is dropped.
+	c := tls.Client(preambled(t, "127.0.0.6", addr, h.id), cfg)
+	if err := c.Handshake(); err != nil {
 		t.Fatalf("handshake: %v", err)
 	}
 	cert := c.ConnectionState().PeerCertificates[0]
@@ -307,10 +354,10 @@ func TestHubExposure(t *testing.T) {
 	}
 	t.Logf("TLS client with a certificate: certificate without names, %d bytes, dropped after %s", len(got), took.Round(time.Second))
 
-	// Without a client certificate, or without the hybrid group, the
-	// handshake fails.
+	// Even with the preamble, without a client certificate or without the
+	// hybrid group, the handshake fails.
 	cfg2 := &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{tls.X25519MLKEM768}}
-	if c, err := tls.DialWithDialer(from("127.0.0.3"), "tcp", addr, cfg2); err == nil {
+	if c := tls.Client(preambled(t, "127.0.0.3", addr, h.id), cfg2); c.Handshake() == nil {
 		got, err, _ := readAll(c, 15*time.Second)
 		c.Close()
 		if len(got) != 0 || err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
@@ -320,14 +367,14 @@ func TestHubExposure(t *testing.T) {
 	}
 	cfg3 := &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13,
 		CurvePreferences: []tls.CurveID{tls.X25519}, Certificates: []tls.Certificate{selfSigned(t, "scanner")}}
-	if c, err := tls.DialWithDialer(from("127.0.0.4"), "tcp", addr, cfg3); err == nil {
+	if c := tls.Client(preambled(t, "127.0.0.4", addr, h.id), cfg3); c.Handshake() == nil {
 		c.Close()
 		t.Fatal("handshake without the post-quantum group")
 	} else {
-		t.Logf("TLS client without X25519MLKEM768: %v", err)
+		t.Logf("TLS client without X25519MLKEM768: %v", c.Handshake())
 	}
 
-	// Something else than TLS gets at most a TLS alert.
+	// Something else than TLS gets nothing either.
 	raw, err := from("127.0.0.5").Dial("tcp", addr)
 	if err != nil {
 		t.Fatal(err)
@@ -335,7 +382,7 @@ func TestHubExposure(t *testing.T) {
 	raw.Write([]byte("GET / HTTP/1.1\r\nHost: x\r\n\r\n"))
 	got, _, _ = readAll(raw, 15*time.Second)
 	raw.Close()
-	if len(got) > 7 || (len(got) > 0 && got[0] != 0x15) {
+	if len(got) != 0 {
 		t.Fatalf("answer to HTTP: %q", got)
 	}
 	t.Logf("HTTP request: %d bytes back (%x)", len(got), got)

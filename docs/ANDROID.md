@@ -43,6 +43,12 @@ peut aussi coller la chaîne `hlekkr://pair?…`, ou ouvrir ce lien sur le tél�
 d'appairage s'ouvre avec la chaîne déjà remplie, et « Rejoindre » appaire. Le code vaut
 5 minutes et ne sert qu'une fois.
 
+Le téléphone n'écoute pas : c'est toujours lui qui appelle. Un ordinateur derrière un pare-feu
+(ufw sur Omarchy) ne le laisse entrer que si son port est ouvert, de préférence au seul réseau
+local : `sudo ufw allow from 192.168.1.0/24 to any app hlekkr`. Avec un pivot, rien à ouvrir
+sur les ordinateurs. Entre ordinateurs d'un même réseau, rien à ouvrir non plus
+(`docs/PROTOCOL.md`, traversée des pare-feu).
+
 Pour ajouter un appareil depuis le téléphone, le même écran affiche un code, en choisissant le
 niveau de confiance (de confiance, ou nœud non fiable qui ne voit que du chiffré) et les
 dossiers à partager.

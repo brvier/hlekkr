@@ -31,13 +31,23 @@ func TestPacketRoundTrip(t *testing.T) {
 	if err != nil || !p.Query || len(p.Found) != 0 {
 		t.Fatalf("query: %+v %v", p, err)
 	}
-	r, err := buildResponse(id, 22100, [][]byte{{192, 168, 1, 10}})
+	r, err := buildResponse(id, 22100, [][]byte{{192, 168, 1, 10}}, identity.DeviceID{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	p, err = parsePacket(r)
-	if err != nil || p.Query || len(p.Found) != 1 || p.Found[0].ID != id || p.Found[0].Port != 22100 {
+	if err != nil || p.Query || len(p.Found) != 1 || p.Found[0].ID != id || p.Found[0].Port != 22100 ||
+		p.Found[0].PairWith != (identity.DeviceID{}) {
 		t.Fatalf("response: %+v %v", p, err)
+	}
+	// A device using a pairing payload says whose.
+	creator := newID(t)
+	r, err = buildResponse(id, 22100, nil, creator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err = parsePacket(r); err != nil || len(p.Found) != 1 || p.Found[0].PairWith != creator {
+		t.Fatalf("pairing response: %+v %v", p, err)
 	}
 }
 
@@ -126,7 +136,7 @@ func TestTwoServices(t *testing.T) {
 func FuzzParsePacket(f *testing.F) {
 	id, _ := identity.Generate()
 	q, _ := buildQuery()
-	r, _ := buildResponse(id.ID, 22100, [][]byte{{10, 0, 0, 1}, make([]byte, 16)})
+	r, _ := buildResponse(id.ID, 22100, [][]byte{{10, 0, 0, 1}, make([]byte, 16)}, identity.DeviceID{})
 	f.Add(q)
 	f.Add(r)
 	f.Fuzz(func(t *testing.T, b []byte) {

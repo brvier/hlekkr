@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"slices"
 	"time"
 
@@ -302,31 +301,216 @@ func (n *Node) UsePairing(ctx context.Context, payload string, g pairing.Grant) 
 	return res, nil
 }
 
-// dialPairing connects to the payload's creator, trying its addresses then
-// the hubs', and checks its identity before anything is sent.
+// Meeting a payload's creator: dial rounds of pairRound, for pairDialTime
+// at most.
+const (
+	pairDialTime = 30 * time.Second
+	pairRound    = 4 * time.Second
+)
+
+// redeem is a payload this device is using: connections from its creator
+// are handed to dialPairing.
+type redeem struct {
+	creator identity.DeviceID
+	conns   chan *transport.Conn
+	// found: where local discovery saw the creator.
+	found []string
+}
+
+// redeeming tells whether this device is using a payload made by id.
+func (n *Node) redeeming(id identity.DeviceID) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.redeem != nil && n.redeem.creator == id
+}
+
+// redeemerConn hands an authenticated connection from the creator of the
+// payload in use to dialPairing; false if no payload of that device is.
+func (n *Node) redeemerConn(c *transport.Conn) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	r := n.redeem
+	if r == nil || r.creator != c.Peer.ID {
+		return false
+	}
+	select {
+	case r.conns <- c:
+	default:
+		c.Close()
+	}
+	return true
+}
+
+// redeemFound records an address where local discovery saw the creator of
+// the payload in use. Dialing it meets the creator's dial-back on the same
+// pair of addresses (an IPv6 link-local one, say), which the payload's own
+// addresses may not.
+func (n *Node) redeemFound(id identity.DeviceID, addr string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if r := n.redeem; r != nil && r.creator == id && !slices.Contains(r.found, addr) && len(r.found) < 16 {
+		r.found = append(r.found, addr)
+	}
+}
+
+// redeemAddresses lists the creator's addresses: the payload's, those found
+// on the LAN, then the hubs'.
+func (n *Node) redeemAddresses(p pairing.Payload) []string {
+	n.mu.Lock()
+	var found []string
+	if n.redeem != nil {
+		found = slices.Clone(n.redeem.found)
+	}
+	n.mu.Unlock()
+	return mergeAddresses(mergeAddresses(p.Addresses, found), p.Hubs)
+}
+
+// dialPairing connects to the payload's creator and checks its identity
+// before anything is sent. It dials all the creator's addresses at once,
+// from the listening port, and says on the LAN which payload it uses, so
+// that a creator behind a firewall dials back (docs/PROTOCOL.md): the first
+// authenticated connection, either way, wins.
 func (n *Node) dialPairing(ctx context.Context, p pairing.Payload) (*transport.Conn, error) {
-	var lastErr error = errors.New("no address in the payload")
-	for _, a := range append(slices.Clone(p.Addresses), p.Hubs...) {
-		dctx, cancel := context.WithTimeout(ctx, transport.DefaultTimeout)
-		var d net.Dialer
-		raw, err := d.DialContext(dctx, "tcp", a)
-		if err != nil {
-			cancel()
-			lastErr = err
-			continue
+	ctx, cancel := context.WithTimeout(ctx, pairDialTime)
+	defer cancel()
+	in := make(chan *transport.Conn, 1)
+	n.mu.Lock()
+	n.redeem = &redeem{creator: p.ID, conns: in}
+	disc := n.disc
+	n.mu.Unlock()
+	defer func() {
+		n.mu.Lock()
+		n.redeem = nil
+		n.mu.Unlock()
+		select {
+		case c := <-in:
+			c.Close()
+		default:
 		}
-		c, err := transport.Client(dctx, raw, n.transportOptions(), p.ID)
+	}()
+	announce := func() {}
+	if disc != nil {
+		disc.SetPairing(p.ID)
+		defer disc.SetPairing(identity.DeviceID{})
+		announce = disc.Query
+	}
+
+	type result struct {
+		c   *transport.Conn
+		err error
+	}
+	out := make(chan result, 1)
+	go func() {
+		var lastErr error = errors.New("no address in the payload")
+		var failed []string // answered, but not as the creator
+		for ctx.Err() == nil {
+			announce()
+			addrs := slices.DeleteFunc(n.redeemAddresses(p), func(a string) bool { return slices.Contains(failed, a) })
+			if len(addrs) == 0 {
+				failed = nil
+				addrs = n.redeemAddresses(p)
+			}
+			raw, addr, err := raceDial(ctx, addrs, dialStagger, pairRound, n.dialTCP)
+			if err == nil {
+				var c *transport.Conn
+				c, err = transport.Connect(ctx, meteredConn{raw, n}, n.transportOptions(), p.ID)
+				if err == nil {
+					out <- result{c: c}
+					return
+				}
+				if errors.Is(err, transport.ErrRejected) {
+					out <- result{err: ErrPairingRefused}
+					return
+				}
+				err = fmt.Errorf("%s: %w", addr, err)
+				failed = append(failed, addr)
+			}
+			if ctx.Err() == nil {
+				lastErr = err
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(500 * time.Millisecond):
+			}
+		}
+		out <- result{err: lastErr}
+	}()
+
+	select {
+	case c := <-in:
+		cancel()
+		go func() {
+			if r := <-out; r.c != nil {
+				r.c.Close()
+			}
+		}()
+		return c, nil
+	case r := <-out:
+		if r.err == nil {
+			return r.c, nil
+		}
+		if errors.Is(r.err, ErrPairingRefused) {
+			return nil, r.err
+		}
+		return nil, fmt.Errorf("cannot reach %s: %w", p.ID.Short(), r.err)
+	}
+}
+
+// Dial-back of pairing candidates: one call at a time to an address, at
+// most one every callbackInterval, and maxCallbacks at a time in all.
+const (
+	callbackInterval = 5 * time.Second
+	maxCallbacks     = 4
+)
+
+// pairingFound is called by local discovery when a device says it is using
+// a payload made by this one: while a token is valid, dial it back, so that
+// pairing gets through a firewall on this side (docs/PROTOCOL.md).
+func (n *Node) pairingFound(id identity.DeviceID, addr string) {
+	if n.ctx.Err() != nil || !n.tokens.Active() || n.model.IsKnown(id) {
+		return
+	}
+	key := id.String() + " " + addr
+	now := n.now()
+	n.mu.Lock()
+	if last, ok := n.callbacks[key]; (ok && now.Sub(last) < callbackInterval) || n.callbacksBusy[key] || len(n.callbacksBusy) >= maxCallbacks {
+		n.mu.Unlock()
+		return
+	}
+	if len(n.callbacks) > 64 {
+		clear(n.callbacks)
+	}
+	n.callbacks[key] = now
+	n.callbacksBusy[key] = true
+	n.mu.Unlock()
+	n.wg.Add(1)
+	go func() {
+		defer n.wg.Done()
+		defer func() {
+			n.mu.Lock()
+			delete(n.callbacksBusy, key)
+			n.mu.Unlock()
+		}()
+		dctx, cancel := context.WithTimeout(n.ctx, dialTimeout)
+		raw, err := n.dialTCP(dctx, addr)
 		cancel()
 		if err != nil {
-			if errors.Is(err, transport.ErrRejected) {
-				err = ErrPairingRefused
-			}
-			lastErr = fmt.Errorf("%s: %w", a, err)
-			continue
+			n.log.Debug("pairing dial-back", "device", id.Short(), "addr", addr, "err", err)
+			return
 		}
-		return c, nil
-	}
-	return nil, fmt.Errorf("cannot reach %s: %w", p.ID.Short(), lastErr)
+		hctx, cancel := context.WithTimeout(n.ctx, transport.DefaultTimeout)
+		c, err := transport.Connect(hctx, meteredConn{raw, n}, n.transportOptions(), id)
+		cancel()
+		if err != nil {
+			n.log.Debug("pairing dial-back", "device", id.Short(), "addr", addr, "err", err)
+			return
+		}
+		if n.model.IsKnown(id) {
+			n.startSession(c, c.IsClient())
+			return
+		}
+		n.servePairing(c)
+	}()
 }
 
 // checkGrant validates the folders granted to a new device. An untrusted

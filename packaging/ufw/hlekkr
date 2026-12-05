@@ -1,0 +1,4 @@
+[hlekkr]
+title=Hlekkr
+description=Synchronisation de dossiers pair-à-pair, chiffrée en post-quantique
+ports=22100/tcp

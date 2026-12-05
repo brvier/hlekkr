@@ -26,7 +26,8 @@ aussi (dossiers en envoi et réception ou en réception seule, réveil toutes le
 sont prises avec le compte des appareils qui les gardent, nœud non fiable qui garde des copies
 chiffrées (fiche de secours, restauration), nœud pivot joignable depuis l'extérieur (Raspberry
 Pi, `linux/arm64`), appairage par QR code ou par chaîne, groupe d'appareils avec annonces et
-révocations signées, découverte sur le réseau local, panneau Omarchy, notifications de bureau.
+révocations signées, découverte sur le réseau local, traversée des pare-feu locaux (ufw) sans
+règle à ajouter, panneau Omarchy, notifications de bureau.
 
 ## Construire
 
@@ -55,6 +56,13 @@ journalctl --user -u hlekkrd -f       # journaux structurés
 Sans paquet : `make build`, puis `bin/hlekkrd &`. La configuration est créée dans
 `~/.config/hlekkr/config.toml` ; par défaut le démon écoute sur le port 22100 de toutes les
 interfaces et s'annonce sur le réseau local (mDNS). `listen = []` coupe l'écoute.
+
+Pare-feu : entre ordinateurs d'un même réseau local, aucune règle n'est nécessaire, appairage
+compris. Les deux appareils s'appellent au même moment depuis leur port d'écoute, et chaque
+pare-feu laisse passer l'appel de l'autre comme la réponse au sien (`docs/PROTOCOL.md`). Un
+téléphone, lui, n'écoute pas : pour qu'il joigne un ordinateur derrière un pare-feu sans passer
+par un pivot, le paquet fournit un profil ufw à ouvrir au réseau local, par exemple
+`sudo ufw allow from 192.168.1.0/24 to any app hlekkr`.
 
 ## Appairer deux appareils
 

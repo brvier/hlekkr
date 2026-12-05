@@ -184,6 +184,9 @@ compris non fiable, et sont vérifiées de bout en bout.
 - Ordre d'essai : adresses locales connues, mDNS, adresse publique du pivot. Reconnexion avec
   attente exponentielle plafonnée.
 - Les appareils mobiles n'écoutent jamais ; ils initient.
+- Pare-feu local (ufw) : aucune règle à ajouter entre appareils d'un même réseau local, appairage
+  compris (ouverture simultanée, `docs/PROTOCOL.md`). Un profil ufw est fourni pour les autres
+  cas (téléphone sans pivot).
 
 ### Nœud pivot
 

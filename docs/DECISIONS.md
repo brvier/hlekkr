@@ -549,3 +549,38 @@ Chacun a son test (`core/node/redial_test.go`), qui échoue sans la correction.
   épais. Les tracés sont les mêmes que ceux des SVG, vérifiés dans le lanceur de l'émulateur.
 - Le panneau Omarchy garde ses glyphes d'état : son icône dit l'état de la synchronisation,
   pas le produit, et le manifeste des plugins n'a pas de champ d'icône.
+
+## D37 — Traversée des pare-feu locaux (2026-12-05)
+
+- Constat : ufw est actif sur Omarchy et ignore les connexions entrantes ; deux portables ne se
+  joignaient donc pas sans ouvrir le port 22100, appairage compris. Syncthing passe grâce à
+  QUIC (UDP : deux appels croisés depuis le même port traversent les deux pare-feu) et à ses
+  relais publics, auxquels il reste connecté en permanence.
+- Choix : la même idée en TCP, l'ouverture simultanée (`docs/PROTOCOL.md`, traversée des
+  pare-feu). Un appareil qui écoute sur toutes les interfaces appelle depuis son port
+  d'écoute ; la découverte locale fait appeler les deux côtés au même moment. Le préambule
+  (`docs/CRYPTO.md` §2) décide du client TLS, que TCP ne donne plus. L'appairage passe aussi :
+  l'utilisateur de la charge utile s'annonce avec le `DeviceID` du créateur, qui le rappelle.
+- Le préambule est lié au `DeviceID` appelé plutôt qu'à une chaîne fixe : avec une chaîne fixe,
+  publiée avec le code, un balayage d'Internet reconnaîtrait chaque pivot. Ainsi un client qui
+  ignore le `DeviceID` n'obtient rien du pivot, pas même la poignée de main TLS
+  (`TestHubExposure` le vérifie désormais). Contrepartie : un appareil qui répond à une adresse
+  périmée ferme sans répondre, et l'événement `unexpected-peer` ne se produit plus dans ce cas ;
+  l'appel échoue comme vers une adresse injoignable.
+- Profil ufw dans le paquet (`/etc/ufw/applications.d/hlekkr`) pour ce que l'ouverture
+  simultanée ne couvre pas : un téléphone n'écoute pas et ne s'annonce pas, il ne joint un
+  portable derrière un pare-feu que si son port est ouvert, ou par le pivot.
+- `SO_REUSEPORT` laisserait un second démon du même utilisateur partager le port d'écoute (et
+  avant cela, ses dossiers étaient déjà ouverts : le port occupé n'arrêtait le second démon
+  qu'après). D'où un verrou (`flock`) sur le fichier `lock` du répertoire d'état, pris avant
+  d'ouvrir quoi que ce soit : un second démon sur le même état s'arrête aussitôt.
+- Pas de compatibilité avec les versions précédentes : un appareil sans préambule ne se connecte
+  plus. Aucun n'était déployé ; la version des messages (`protocol.Version`) ne change pas, le
+  préambule porte la sienne dans son libellé.
+- Écartés : QUIC (absent de la bibliothèque standard ; `quic-go` et `x/net/quic` chiffrent les
+  paquets avec leur propre code, contraire à la règle « cryptographie : bibliothèque standard
+  uniquement ») ; relais publics (serveur tiers, que le pivot remplace) ; ouverture du pare-feu
+  par le paquet lui-même (un paquet ne change pas le pare-feu sans qu'on le lui demande).
+- Vérification : `TestFirewallTraversal` fait tourner deux nœuds dans un espace de noms réseau
+  (`unshare -rn`) où nftables ignore toute nouvelle connexion entrante : appairage, puis
+  synchronisation d'un fichier. Ignoré sans `unshare` ni `nft`.

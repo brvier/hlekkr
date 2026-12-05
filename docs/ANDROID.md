@@ -146,6 +146,10 @@ arrêter la synchronisation, avec confirmation) sont dans son menu ⋮.
 
 ## Savoir ce qui est sauvegardé
 
+Le détail du dossier liste, sous **Partagé avec**, les appareils avec qui il est partagé : leur
+niveau de confiance et leur dernière connexion, comme dans l'onglet Appareils. L'application ne
+change pas encore cette liste : sur un ordinateur, `hlekkrctl folder share|unshare ID APPAREIL`.
+
 Le détail du dossier indique pour chaque photo « Sauvegardée sur N appareils », en précisant
 combien sont des nœuds non fiables (ils gardent une copie chiffrée, utile avec la fiche de
 secours). Le résumé **Sauvegarde**, une barre et sa légende, compte les photos :

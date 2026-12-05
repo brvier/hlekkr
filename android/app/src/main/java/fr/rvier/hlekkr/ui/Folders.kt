@@ -256,6 +256,7 @@ fun FolderScreen(core: Core, id: String, nav: Nav) {
     val backup = polled(id, every = 5000) { runCatching { JSONObject(core.api("GET", "/folders/$id/backup")) }.getOrNull() }
     val page = polled(id, limit, every = 5000) { runCatching { JSONObject(core.api("GET", "/folders/$id/files?limit=$limit")) }.getOrNull() }
     val conflicts = polled(id, tick, every = 5000) { JSONArray(core.api("GET", "/folders/$id/conflicts")).objects() }
+    val devices = polled(every = 5000) { JSONArray(core.api("GET", "/devices")).objects() }
     fun act(done: String? = null, block: suspend () -> Unit) {
         scope.launch {
             runCatching { block() }
@@ -316,6 +317,20 @@ fun FolderScreen(core: Core, id: String, nav: Nav) {
                             else pluralStringResource(R.plurals.held_files_peer, held, held),
                             Tone.ATTENTION.color(),
                         )
+                    }
+                }
+            }
+            if (devices != null) {
+                item {
+                    Group(stringResource(R.string.folder_shared_with)) {
+                        val shared = f.optJSONArray("devices").strings()
+                        if (shared.isEmpty()) Note(stringResource(R.string.folder_shared_none))
+                        shared.forEach { sid ->
+                            val d = devices.firstOrNull { it.optString("id") == sid }
+                            if (d != null) DeviceItem(d)
+                            else Item(sid.take(7), stringResource(R.string.unknown_device).replaceFirstChar { it.uppercase() },
+                                icon = { Badge(Glyphs.Devices, Tone.IDLE) })
+                        }
                     }
                 }
             }

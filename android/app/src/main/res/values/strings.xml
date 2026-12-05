@@ -208,6 +208,8 @@
     <string name="folder_type_receiveonly">Réception seule : ce téléphone reçoit, ses propres changements ne partent pas.</string>
     <string name="folder_type_sendonly">Envoi seul : ce téléphone envoie, rien n\'est reçu ni supprimé ici.</string>
     <string name="folder_devices">Partager avec</string>
+    <string name="folder_shared_with">Partagé avec</string>
+    <string name="folder_shared_none">Aucun appareil : ce dossier ne quitte pas ce téléphone.</string>
     <string name="folder_create">Ajouter le dossier</string>
 
     <string name="network_title">Réseau</string>

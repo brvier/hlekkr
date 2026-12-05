@@ -68,8 +68,9 @@ fun DevicesScreen(core: Core, nav: Nav) {
     }
 }
 
+/** A device of the group: its name, trust, and when it was last connected. */
 @Composable
-private fun DeviceItem(d: JSONObject) {
+fun DeviceItem(d: JSONObject) {
     val connected = d.optBoolean("connected")
     val untrusted = d.optString("trust") == "untrusted"
     val kind = listOfNotNull(

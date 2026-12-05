@@ -43,7 +43,7 @@ func (n *Node) SetNetwork(kind string, addrs []string) error {
 	n.mu.Lock()
 	previous := n.network
 	n.network = kind
-	if kind != previous || (addrs != nil && !slices.EqualFunc(ips, n.hostIPs, net.IP.Equal)) {
+	if kind != previous || (addrs != nil && !sameLAN(ips, n.hostIPs)) {
 		n.lanPeer = false // another network: no known device seen there yet
 	}
 	if addrs != nil {
@@ -65,6 +65,27 @@ func (n *Node) SetNetwork(kind string, addrs []string) error {
 	}
 	n.publish(model.Event{Type: "network-changed", Message: kind})
 	return nil
+}
+
+// sameLAN tells whether two lists of this device's addresses are on the
+// same network: the same IPv4 addresses and IPv6 /64 prefixes, in any order.
+// On one network a phone's temporary IPv6 addresses change, its prefix does
+// not, and the host may list the addresses in another order.
+func sameLAN(a, b []net.IP) bool {
+	return slices.Equal(lanKeys(a), lanKeys(b))
+}
+
+func lanKeys(ips []net.IP) []string {
+	var out []string
+	for _, ip := range ips {
+		if v4 := ip.To4(); v4 != nil {
+			out = append(out, v4.String())
+		} else if ip.IsGlobalUnicast() {
+			out = append(out, ip.Mask(net.CIDRMask(64, 128)).String()+"/64")
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // Network returns the network last reported (empty if never).

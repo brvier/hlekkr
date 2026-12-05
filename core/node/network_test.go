@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -134,5 +135,34 @@ func TestNetworkPolicyAndCopies(t *testing.T) {
 	})
 	if err := phone.SetNetwork("satellite", nil); err == nil {
 		t.Fatal("unknown network accepted")
+	}
+}
+
+// TestSameLAN: a phone keeps knowing it is home when its temporary IPv6
+// address changes or its addresses come in another order, not when it
+// joins another network.
+func TestSameLAN(t *testing.T) {
+	ips := func(s ...string) []net.IP {
+		var out []net.IP
+		for _, a := range s {
+			out = append(out, net.ParseIP(a))
+		}
+		return out
+	}
+	home := ips("192.168.1.188", "2001:db8:1:2::a", "fe80::1")
+	for _, c := range []struct {
+		name  string
+		addrs []net.IP
+		same  bool
+	}{
+		{"same", home, true},
+		{"new temporary IPv6 address, another order", ips("fe80::2", "2001:db8:1:2::b", "192.168.1.188"), true},
+		{"another IPv4 address", ips("192.168.1.189", "2001:db8:1:2::a"), false},
+		{"another IPv6 prefix", ips("192.168.1.188", "2001:db8:9:9::a"), false},
+		{"no address", nil, false},
+	} {
+		if got := sameLAN(home, c.addrs); got != c.same {
+			t.Errorf("%s: sameLAN = %v", c.name, got)
+		}
 	}
 }

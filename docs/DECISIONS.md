@@ -666,9 +666,13 @@ Chacun a son test (`core/node/redial_test.go`), qui échoue sans la correction.
   l'application donne au cœur. Rien ne change côté ordinateur : un démon 0.7.0 rappelle déjà
   qui annonce `pair=`, et appelle un appareil connu qui s'annonce.
 - Vie privée : le téléphone ne s'annonce que pendant un appairage, ou sur un réseau où
-  l'application a trouvé un appareil connu ; un changement de réseau efface ce constat. Il ne
-  diffuse donc pas son `DeviceID`, fixe, sur chaque Wi-Fi public ; un balayage de ces réseaux ne
-  trouve pas son port, et sans le `DeviceID` rien n'y répond (préambule, D37).
+  l'application a trouvé un appareil connu ; un changement de réseau efface ce constat (autre
+  type de réseau, autres adresses IPv4 ou autre préfixe IPv6 ; une nouvelle adresse IPv6
+  temporaire n'en est pas un). Il ne diffuse donc pas son `DeviceID`, fixe, sur chaque Wi-Fi
+  public ; un balayage de ces réseaux ne trouve pas son port, et sans le `DeviceID` rien n'y
+  répond (préambule, D37). Ce constat repose sur une annonce que rien n'authentifie : sur un
+  réseau public, qui connaît le `DeviceID` d'un ordinateur du groupe peut l'annoncer et faire
+  s'annoncer le téléphone. Or un ordinateur annonce le sien sur tout réseau où il passe.
 - Écart à `SPEC.md` §9 (« les appareils mobiles n'écoutent jamais ») : le téléphone écoutait
   déjà pendant que l'application tourne ; il est maintenant aussi appelé, sur le réseau local.
   La spec est mise à jour.

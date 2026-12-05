@@ -694,3 +694,27 @@ Non vérifié : la lecture d'un vrai code par la caméra du téléphone. Le prem
 refonte, n'avait rien montré de visible ; il est à refaire sur le Pixel 8.
 
 `make check` ; compilation de l'APK ; textes de l'interface tous définis et tous utilisés.
+
+## Fenêtre de gestion du panneau Omarchy (D41, 2026-12-06)
+
+Chaque vue rendue hors écran par Quickshell (`QT_QPA_PLATFORM=offscreen`), avec les composants
+d'Omarchy et les vraies données du démon de xps (trois appareils, un dossier, deux dossiers
+proposés), puis capturée :
+
+| Vue | Résultat |
+|---|---|
+| Liste | dossiers avec état, dossiers proposés avec l'appareil qui les propose, appareils avec confiance et dernier contact, entrées « Nouveau dossier » et « Ajouter un appareil » |
+| Dossier | chemin, identifiant et type ; Ouvrir, Rescanner, Suspendre, Arrêter la synchronisation ; « Partagé avec » et un bouton par appareil pour retirer le partage |
+| Appareil | adresses connues, identifiant copiable, dossiers partagés avec lui, retrait du groupe expliqué |
+| Dossier proposé | chemin proposé sous le dossier personnel, « Synchroniser ce dossier ici » |
+| Nouveau dossier | avertissement sur les dossiers de même nom, chemin, nom, type, appareils à cocher |
+| Ajouter un appareil | confiance, dossiers accordés, code ; chaîne d'un appareil sans écran |
+
+Tests du modèle : partages d'un dossier et d'un appareil, identifiant à suffixe aléatoire et
+valide, arguments de `hlekkrctl folder add`, une adoption qui n'accepte qu'une chaîne `join`
+(`--socket …`, une chaîne `pair`, du texte en plus : refusés). `omarchy plugin validate`,
+`qmllint` (mêmes avertissements que le panneau, dus aux modules d'Omarchy), `make check`.
+
+Non vérifié : la fenêtre dans le shell en marche, au clic. La session de xps était verrouillée,
+et Omarchy refuse alors de redémarrer le shell, ce qu'il faut pour qu'il voie les nouveaux
+fichiers du plugin.

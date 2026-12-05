@@ -74,14 +74,46 @@ Item {
     actionProcess.running = true
   }
 
-  function pair(untrusted) {
+  // pair shows a code for a new device, with the folders it is given.
+  function pair(untrusted, folderIds) {
     if (pairProcess.running) return
     offer = null
     lastError = ""
-    var args = ["pair"]
-    if (untrusted) args.push("--trust", "untrusted")
-    pairProcess.command = Model.cli(socket, args, true)
+    pairProcess.command = Model.cli(socket, Model.pairArgs(untrusted, folderIds || []), true)
     pairProcess.running = true
+  }
+
+  // adopt takes in a device without a screen from the string it shows;
+  // false if the text is not such a string.
+  function adopt(text, untrusted, folderIds) {
+    var args = Model.adoptArgs(text, untrusted, folderIds || [])
+    if (!args) return false
+    run(args, t("done", "Done"))
+    return true
+  }
+
+  // createFolder returns the new folder's ID.
+  function createFolder(path, label, type, deviceIds) {
+    if (String(path || "").trim() === "") return ""
+    var args = Model.addFolderArgs(path, label, type, deviceIds, Model.randomTail())
+    run(args, t("done", "Done"))
+    return args[2]
+  }
+
+  function share(folderId, deviceId) {
+    run(["folder", "share", folderId, deviceId], t("done", "Done"))
+  }
+
+  function unshare(folderId, deviceId) {
+    run(["folder", "unshare", folderId, deviceId], t("done", "Done"))
+  }
+
+  function removeFolder(folderId) {
+    run(["folder", "remove", folderId], t("done", "Done"))
+  }
+
+  function revoke(deviceId) {
+    run(["device", "remove", deviceId], t("done", "Done"))
   }
 
   function cancelPairing() {
@@ -90,9 +122,7 @@ Item {
   }
 
   function addFolder(path) {
-    var p = String(path || "").trim()
-    if (p === "") return
-    run(["folder", "add", Model.folderIdFromPath(p), p, "--label", p.replace(/\/+$/, "").split("/").pop() || p], t("done", "Done"))
+    createFolder(path, "", "sendreceive", [])
   }
 
   function acceptOffered(folder, path) {

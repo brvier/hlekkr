@@ -8,7 +8,7 @@ import "Model.js" as Model
 
 // Bar icon (state and problem count) and its panel: problems with their
 // actions, folders, offered folders, devices, pairing by QR code and adding
-// a folder.
+// a folder. The rest of the management is in its own window (Manager.qml).
 Panel {
   id: root
   moduleName: "fr.rvier.hlekkr"
@@ -23,6 +23,13 @@ Panel {
   property double now: Date.now()
 
   function tr(key, fallback) { return catalog.t(key) || fallback || key }
+
+  // openManager shows the management window (Manager.qml), on the same
+  // socket as this panel.
+  function openManager() {
+    root.close()
+    if (root.bar && root.bar.shell) root.bar.shell.summon(root.moduleName, JSON.stringify({ socket: sync.socket }))
+  }
   function fmt(v, d) { return Commons.I18n.formatNumber(v, d) }
 
   readonly property string stateText: {
@@ -114,6 +121,7 @@ Panel {
       onTextKey: function(t) {
         if (t === "r" || t === "R") sync.refresh()
         else if (t === "p" || t === "P") sync.pair(false)
+        else if (t === "m" || t === "M") root.openManager()
       }
 
       Flickable {
@@ -157,6 +165,16 @@ Panel {
           Message {
             visible: sync.loaded && !sync.online
             text: root.tr("state.offlineHelp").arg(Model.CLI.replace("ctl", "d"))
+          }
+
+          Button {
+            visible: sync.online
+            width: parent.width
+            text: root.tr("manager.open")
+            iconText: Model.GLYPHS.manage
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            onClicked: root.openManager()
           }
 
           // ---------------------------------------------------- problems
@@ -434,33 +452,10 @@ Panel {
         horizontalAlignment: Text.AlignHCenter
       }
 
-      // One native rectangle per dark module, as in the Wi-Fi QR panel: crisp
-      // at any scale. Mirroring would make it unreadable.
-      Rectangle {
-        id: qrCanvas
-        readonly property int size: sync.offer ? sync.offer.size : 0
-        readonly property int moduleSize: size > 0 ? Math.max(3, Math.floor(Style.space(260) / size)) : 0
+      QrCode {
         anchors.horizontalCenter: parent.horizontalCenter
-        width: size * moduleSize
-        height: width
-        color: "white"
-        radius: Style.cornerRadius
-        opacity: offerView.remaining > 0 ? 1 : 0.15
-
-        Grid {
-          anchors.fill: parent
-          columns: Math.max(1, qrCanvas.size)
-          LayoutMirroring.enabled: false
-          Repeater {
-            model: qrCanvas.size * qrCanvas.size
-            Rectangle {
-              required property int index
-              width: qrCanvas.moduleSize
-              height: qrCanvas.moduleSize
-              color: sync.offer && sync.offer.rows[Math.floor(index / qrCanvas.size)].charAt(index % qrCanvas.size) === "1" ? "#111111" : "transparent"
-            }
-          }
-        }
+        offer: sync.offer
+        faded: offerView.remaining <= 0
       }
 
       TextEdit {

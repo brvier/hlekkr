@@ -114,14 +114,7 @@ test("folder and device lines", () => {
   assert.equal(Model.relativeTime("2026-11-28T13:00:00Z", now, t), "il y a 3 j")
 })
 
-test("folder IDs proposed from paths are valid", () => {
-  const valid = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
-  for (const [p, want] of [["~/Documents", "documents"], ["/home/x/Photos de famille/", "photos-de-famille"],
-    ["/srv/Été 2026", "ete-2026"], ["/", "folder"], ["~/.cache", "cache"], ["/x/" + "a".repeat(80), "a".repeat(64)]]) {
-    const id = Model.folderIdFromPath(p)
-    assert.equal(id, want)
-    assert.match(id, valid)
-  }
+test("an offered folder gets a path under the home folder", () => {
   assert.equal(Model.suggestedPath("Musique", "music"), "~/Musique")
   assert.equal(Model.suggestedPath("", "a/b"), "~/a-b")
 })
@@ -146,4 +139,49 @@ test("commands and errors", () => {
   assert.deepEqual(Model.cli("/run/s.sock", ["overview"], true), [Model.CLI, "--socket", "/run/s.sock", "--json", "overview"])
   assert.equal(Model.errorText("erreur : folder docs: not found\n"), "folder docs: not found")
   assert.equal(Model.errorText("", "boom"), "boom")
+})
+
+test("management: who a folder is shared with, and what can be shared", () => {
+  const devices = [
+    { id: "PHONE", name: "Pixel" },
+    { id: "LAPTOP", name: "x13" },
+    { id: "NODE", name: "vps", trust: "untrusted" }
+  ]
+  const docs = { id: "docs", devices: ["LAPTOP", "GONE"] }
+  const vault = { id: "v", type: "vault", devices: ["LAPTOP"] }
+  const shared = Model.folderDevices(docs, devices)
+  assert.deepEqual(shared.map(s => s.id), ["LAPTOP", "GONE"])
+  assert.equal(shared[0].device.name, "x13")
+  assert.equal(shared[1].device, null)
+  assert.deepEqual(Model.shareCandidates(docs, devices).map(d => d.id), ["PHONE", "NODE"])
+  assert.deepEqual(Model.shareCandidates({ id: "new" }, devices).length, 3)
+  assert.deepEqual(Model.deviceFolders("LAPTOP", [docs, vault]).map(f => f.id), ["docs", "v"])
+  assert.deepEqual(Model.deviceFolders("PHONE", [docs, vault], false).map(f => f.id), ["docs"])
+})
+
+test("management: a new folder gets a valid ID of its own, never just its name", () => {
+  const valid = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+  assert.equal(Model.newFolderId("Été 2026", "ab12c"), "ete-2026-ab12c")
+  assert.equal(Model.newFolderId("", "ab12c"), "folder-ab12c")
+  assert.equal(Model.newFolderId("../x", "ZZ"), "x-zz")
+  assert.match(Model.newFolderId("a".repeat(80), "ab12c"), valid)
+  const tail = Model.randomTail(() => 0.999)
+  assert.match(tail, /^[a-z0-9]{5}$/)
+  assert.notEqual(Model.randomTail(), Model.randomTail(() => 0))
+  assert.equal(Model.labelFromPath("/home/me/Musique/"), "Musique")
+  assert.deepEqual(Model.addFolderArgs(" ~/Musique ", "", "sendonly", ["PHONE"], "ab12c"),
+    ["folder", "add", "musique-ab12c", "~/Musique", "--label", "Musique", "--type", "sendonly", "--device", "PHONE"])
+  assert.deepEqual(Model.addFolderArgs("/srv/a", "Archives", "sendreceive", [], "x"),
+    ["folder", "add", "archives-x", "/srv/a", "--label", "Archives"])
+  assert.deepEqual(Model.addFolderArgs("/srv/a", "A", "--evil", [], "x"), ["folder", "add", "a-x", "/srv/a", "--label", "A"])
+})
+
+test("management: pairing grants and adoption accept only a join string", () => {
+  assert.deepEqual(Model.pairArgs(false, []), ["pair"])
+  assert.deepEqual(Model.pairArgs(true, ["docs", "music"]), ["pair", "--trust", "untrusted", "--folder", "docs", "--folder", "music"])
+  assert.deepEqual(Model.adoptArgs(" x://join?id=AB&k=1 ", false, ["docs"]), ["adopt", "x://join?id=AB&k=1", "--folder", "docs"])
+  assert.equal(Model.adoptArgs("--socket /tmp/s", false, []), null)
+  assert.equal(Model.adoptArgs("x://pair?id=AB", false, []), null)
+  assert.equal(Model.adoptArgs("x://join?id=AB extra", false, []), null)
+  assert.equal(Model.adoptArgs("", false, []), null)
 })

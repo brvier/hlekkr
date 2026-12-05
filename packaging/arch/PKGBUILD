@@ -44,6 +44,6 @@ package() {
   # Plugin Omarchy : omarchy plugin add ne prend qu'un dépôt git ; un lien
   # suffit pour un usage local (voir README).
   install -dm755 "$pkgdir/usr/share/$pkgname/shell/i18n"
-  install -m644 shell/manifest.json shell/Panel.qml shell/Service.qml shell/Model.js "$pkgdir/usr/share/$pkgname/shell/"
+  install -m644 shell/manifest.json shell/*.qml shell/Model.js "$pkgdir/usr/share/$pkgname/shell/"
   install -m644 shell/i18n/*.json "$pkgdir/usr/share/$pkgname/shell/i18n/"
 }

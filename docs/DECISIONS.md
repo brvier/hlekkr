@@ -686,3 +686,30 @@ Chacun a son test (`core/node/redial_test.go`), qui échoue sans la correction.
   mDNS du cœur) : appairage, synchronisation, reconnexion après une coupure. Sans les annonces,
   le même test échoue comme sur le vrai téléphone. `TestAnnouncer` : rien hors appairage tant
   qu'aucun appareil connu n'est vu, une annonce par adresse IPv4.
+
+## D41 — Une fenêtre de gestion dans le plugin Omarchy (2026-12-06)
+
+- Constat : sur un ordinateur, partager un dossier avec un appareil, le lui retirer, arrêter
+  un dossier ou retirer un appareil ne se faisait qu'avec `hlekkrctl`. Un téléphone a ainsi
+  créé un second dossier « Hlekkr » au lieu de recevoir celui de l'ordinateur : rien n'indiquait
+  qu'un dossier se partage depuis l'appareil qui l'a, ni comment.
+- Choix : une fenêtre dans le plugin existant (type `panel` en plus de `bar-widget`,
+  `shell/Manager.qml`), ouverte par le bouton « Gérer les dossiers et les appareils » du panneau
+  (touche `m`) ou par `omarchy-shell shell summon fr.rvier.hlekkr '{"folder": "ID"}'`. À gauche
+  les dossiers, les dossiers proposés et les appareils ; à droite la fiche de l'élément choisi
+  avec ses actions. Même règle que le panneau : aucune logique métier en QML, tout passe par
+  `hlekkrctl` (`Service.qml`), et les fonctions pures sont dans `Model.js`, testées par node.
+- Écartés : une application Qt en C++ (une chaîne de compilation de plus pour la même chose) ;
+  une interface web servie par le démon (hors périmètre, `SPEC.md` §2, et une surface d'attaque
+  à protéger) ; une interface en terminal (dépendance ou code d'affichage en plus). La fenêtre
+  ne sert que dans le shell Omarchy ; ailleurs, `hlekkrctl` reste l'interface.
+- Les actions difficiles à défaire demandent confirmation, « Annuler » présélectionné : arrêter
+  un dossier (ses fichiers restent), retirer un appareil (révocation transmise au groupe).
+  Partager et retirer un partage n'en demandent pas : l'un défait l'autre.
+- Un dossier créé depuis le panneau ou la fenêtre a maintenant un identifiant à suffixe
+  aléatoire (`musique-ab12c`), comme sur Android : deux appareils qui créent « Musique » ne
+  doivent pas obtenir par hasard le même identifiant, donc le même dossier avec deux clés.
+- L'adoption n'accepte qu'une chaîne `…://join?…` : un texte collé ne devient jamais une autre
+  commande ni une option de `hlekkrctl`.
+- Omarchy garde la liste des fichiers d'un plugin vue à son démarrage : après une mise à jour
+  qui ajoute des fichiers au plugin, `omarchy restart shell`.

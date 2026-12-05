@@ -5,12 +5,14 @@
   "version": "0.7.0",
   "author": "Benoît HERVIER",
   "license": "MIT",
-  "description": "État de la synchronisation Hlekkr : problèmes et actions, dossiers, appareils, appairage par QR code.",
+  "description": "État de la synchronisation Hlekkr : problèmes et actions, dossiers, appareils, appairage par QR code, et une fenêtre pour tout gérer.",
   "kinds": [
-    "bar-widget"
+    "bar-widget",
+    "panel"
   ],
   "entryPoints": {
-    "barWidget": "Panel.qml"
+    "barWidget": "Panel.qml",
+    "panel": "Manager.qml"
   },
   "barWidget": {
     "displayName": "Hlekkr",

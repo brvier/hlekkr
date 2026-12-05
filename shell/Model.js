@@ -28,7 +28,10 @@ var GLYPHS = {
   open: "󰝰",
   add: "󰐕",
   pair: "󰐲",
-  cancel: "󰅖"
+  cancel: "󰅖",
+  manage: "󰒓",
+  offered: "󰉍",
+  unshare: "󰍴"
 }
 
 function translator(tr) {
@@ -235,16 +238,6 @@ function deviceMeta(d, nowMs, tr, fmt) {
   return parts.join(" · ")
 }
 
-// folderIdFromPath proposes a valid folder ID (config.ValidFolderID) from a
-// path's last element.
-function folderIdFromPath(path) {
-  var parts = String(path || "").replace(/\/+$/, "").split("/")
-  var base = parts[parts.length - 1] || ""
-  var id = base.normalize ? base.normalize("NFD").replace(/[̀-ͯ]/g, "") : base
-  id = id.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^[^a-z0-9]+/, "").substring(0, 64)
-  return id || "folder"
-}
-
 function suggestedPath(label, id) {
   var name = String(label || id || "").replace(/[\/\0]/g, "-").trim()
   return "~/" + (name || "Sync")
@@ -282,6 +275,101 @@ function formatCountdown(seconds) {
   return m + ":" + (r < 10 ? "0" : "") + r
 }
 
+// ------------------------------------------------------------ management
+
+// FOLDER_TYPES are the types a new folder can have, with their label keys.
+var FOLDER_TYPES = ["sendreceive", "sendonly", "receiveonly"]
+
+function contains(list, value) {
+  return Array.isArray(list) && list.indexOf(value) !== -1
+}
+
+// folderDevices lists the devices a folder is shared with, each with what
+// the daemon knows of it (null for a device no longer in the group).
+function folderDevices(folder, devices) {
+  var out = []
+  var ids = folder && Array.isArray(folder.devices) ? folder.devices : []
+  for (var i = 0; i < ids.length; i++) {
+    var d = null
+    for (var j = 0; j < (devices || []).length; j++)
+      if (devices[j].id === ids[i]) d = devices[j]
+    out.push({ id: ids[i], device: d })
+  }
+  return out
+}
+
+// shareCandidates lists the known devices a folder is not shared with yet.
+function shareCandidates(folder, devices) {
+  var shared = folder && Array.isArray(folder.devices) ? folder.devices : []
+  return (devices || []).filter(function(d) { return !contains(shared, d.id) })
+}
+
+// deviceFolders lists the folders shared with a device; with shared false,
+// those it could be given (a vault, kept here for an untrusted node, is
+// never shared further).
+function deviceFolders(id, folders, shared) {
+  return (folders || []).filter(function(f) {
+    var has = contains(f.devices, id)
+    return shared === false ? !has && f.type !== "vault" : has
+  })
+}
+
+// labelFromPath: the last element of a path, the default name of a folder.
+function labelFromPath(path) {
+  var parts = String(path || "").trim().replace(/\/+$/, "").split("/")
+  return parts[parts.length - 1] || ""
+}
+
+// newFolderId makes a folder ID from its name (config.ValidFolderID), with
+// a random tail so that two devices creating "Documents" do not get the same
+// folder by accident: a folder is shared, never matched by name.
+function newFolderId(label, tail) {
+  var base = String(label || "")
+  base = base.normalize ? base.normalize("NFD").replace(/[̀-ͯ]/g, "") : base
+  base = base.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").substring(0, 40) || "folder"
+  var t = String(tail || "").toLowerCase().replace(/[^a-z0-9]/g, "").substring(0, 8)
+  return t ? base + "-" + t : base
+}
+
+// randomTail: five characters for newFolderId.
+function randomTail(random) {
+  var r = typeof random === "function" ? random : Math.random
+  var chars = "abcdefghijklmnopqrstuvwxyz0123456789"
+  var out = ""
+  for (var i = 0; i < 5; i++) out += chars.charAt(Math.floor(r() * chars.length) % chars.length)
+  return out
+}
+
+// addFolderArgs: the hlekkrctl arguments that create a folder.
+function addFolderArgs(path, label, type, deviceIds, tail) {
+  var p = String(path || "").trim()
+  var name = String(label || "").trim() || labelFromPath(p) || p
+  var args = ["folder", "add", newFolderId(name, tail), p, "--label", name]
+  if (contains(FOLDER_TYPES, type) && type !== "sendreceive") args.push("--type", type)
+  for (var i = 0; i < (deviceIds || []).length; i++) args.push("--device", String(deviceIds[i]))
+  return args
+}
+
+// grantArgs: the trust and folders given by a pairing code or an adoption.
+function grantArgs(untrusted, folderIds) {
+  var args = []
+  if (untrusted) args.push("--trust", "untrusted")
+  for (var i = 0; i < (folderIds || []).length; i++) args.push("--folder", String(folderIds[i]))
+  return args
+}
+
+function pairArgs(untrusted, folderIds) {
+  return ["pair"].concat(grantArgs(untrusted, folderIds))
+}
+
+// adoptArgs: adopting a device without a screen from the string it shows.
+// Only a join string is accepted: anything else would be another command.
+function adoptArgs(text, untrusted, folderIds) {
+  var s = String(text || "").trim()
+  if (!/^[a-z][a-z0-9+.-]*:\/\/join\?\S+$/i.test(s)) return null
+  return ["adopt", s].concat(grantArgs(untrusted, folderIds))
+}
+
 // errorText keeps the useful line of a failed command ("erreur : ...").
 function errorText(stderr, stdout) {
   var text = String(stderr || stdout || "").trim().split(/\r?\n/).filter(function(l) { return l !== "" })
@@ -312,11 +400,20 @@ if (typeof module !== "undefined") {
     folderMeta: folderMeta,
     relativeTime: relativeTime,
     deviceMeta: deviceMeta,
-    folderIdFromPath: folderIdFromPath,
     suggestedPath: suggestedPath,
     parseOffer: parseOffer,
     remainingSeconds: remainingSeconds,
     formatCountdown: formatCountdown,
+    FOLDER_TYPES: FOLDER_TYPES,
+    folderDevices: folderDevices,
+    shareCandidates: shareCandidates,
+    deviceFolders: deviceFolders,
+    labelFromPath: labelFromPath,
+    newFolderId: newFolderId,
+    randomTail: randomTail,
+    addFolderArgs: addFolderArgs,
+    pairArgs: pairArgs,
+    adoptArgs: adoptArgs,
     errorText: errorText
   }
 }

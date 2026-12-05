@@ -358,6 +358,10 @@ téléphone, avec le nom de l'appareil qui signale le problème (`docs/DECISIONS
 - Widget de barre : icône à trois états (à jour, en cours, problème) avec compteur de problèmes.
 - Panneau : dossiers, appareils, liste des problèmes avec action associée, bouton « Appairer »
   affichant le QR code, ajout d'un dossier.
+- Fenêtre de gestion, ouverte depuis le panneau : tout ce que `hlekkrctl` permet sur les
+  dossiers et les appareils (partager un dossier avec un appareil ou le lui retirer, créer un
+  dossier pour des appareils choisis, arrêter un dossier, retirer un appareil, appairer avec
+  des dossiers accordés, adopter un appareil sans écran), sans ligne de commande (D41).
 - Respect du thème Omarchy courant. Aucune logique métier en QML : tout passe par l'API locale.
 - Le plugin interroge l'API locale par l'intermédiaire de `hlekkrctl --json` lancé en sous-processus,
   comme les plugins fournis avec Omarchy (`panels/dropbox`, `panels/tailscale`).

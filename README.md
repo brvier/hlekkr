@@ -101,12 +101,18 @@ Déclarer un appareil à la main reste possible (`hlekkrctl device add ID --addr
 ## Panneau Omarchy
 
 Le dossier `shell/` est un plugin de barre (icône d'état, nombre de problèmes, panneau avec les
-actions, appairage par QR code) :
+actions, appairage par QR code). Son bouton « Gérer les dossiers et les appareils » ouvre une
+fenêtre qui fait le reste sans ligne de commande : partager un dossier avec un appareil ou le lui
+retirer, créer un dossier pour des appareils choisis, retirer un appareil du groupe, adopter un
+appareil sans écran.
 
 ```sh
 ln -s "$PWD/shell" ~/.config/omarchy/plugins/fr.rvier.hlekkr    # ou /usr/share/hlekkr/shell
 omarchy plugin enable fr.rvier.hlekkr
 ```
+
+Après une mise à jour du plugin, `omarchy restart shell` : Omarchy ne voit pas les fichiers
+ajoutés à un plugin avant de redémarrer.
 
 ![Panneau](docs/img/panneau.png)
 

@@ -653,3 +653,32 @@ Chacun a son test (`core/node/redial_test.go`), qui échoue sans la correction.
   langue du système, et donnaient « Vu Yesterday » sur un téléphone en anglais.
 - Sécurité : captures d'écran bloquées pendant l'affichage de la fiche de secours ; lien
   d'appairage copié comme contenu sensible ; code annulé en quittant l'écran qui l'affiche.
+
+## D40 — Le téléphone s'annonce, l'ordinateur derrière un pare-feu l'appelle (2026-12-05)
+
+- Constat : un téléphone ne s'appairait pas avec un portable derrière ufw sans ouvrir le port
+  du portable (« cannot reach … i/o timeout »), alors que deux portables passent depuis D37. Le
+  téléphone écoutait déjà sur son port et appelait depuis lui ; il ne s'annonçait pas : le
+  portable ne pouvait ni le rappeler pendant l'appairage, ni l'appeler ensuite.
+- Choix : le cœur du téléphone envoie ses annonces mDNS lui-même (`discovery.Announcer`), sans
+  chercher ni répondre : Android garde le port 5353 pour son service, et le cœur ne peut pas y
+  lister les interfaces. Elles partent d'un port quelconque, depuis chaque adresse IPv4 que
+  l'application donne au cœur. Rien ne change côté ordinateur : un démon 0.7.0 rappelle déjà
+  qui annonce `pair=`, et appelle un appareil connu qui s'annonce.
+- Vie privée : le téléphone ne s'annonce que pendant un appairage, ou sur un réseau où
+  l'application a trouvé un appareil connu ; un changement de réseau efface ce constat. Il ne
+  diffuse donc pas son `DeviceID`, fixe, sur chaque Wi-Fi public ; un balayage de ces réseaux ne
+  trouve pas son port, et sans le `DeviceID` rien n'y répond (préambule, D37).
+- Écart à `SPEC.md` §9 (« les appareils mobiles n'écoutent jamais ») : le téléphone écoutait
+  déjà pendant que l'application tourne ; il est maintenant aussi appelé, sur le réseau local.
+  La spec est mise à jour.
+- Écarté : l'annonce par `NsdManager`. Le service d'Android annonce tant que l'enregistrement
+  existe, y compris quand l'application est figée en arrière-plan, et ne laisse pas répéter
+  l'annonce d'appairage toutes les 3 s. Le cœur, lui, n'annonce que quand il tourne vraiment.
+- Limites : IPv4 seulement ; un réseau qui ne relaie pas le multicast (Wi-Fi invité) demande
+  encore le profil ufw ou le pivot ; un ordinateur peut appeler en vain, pendant 15 minutes au
+  plus, un téléphone qu'Android a figé.
+- Vérification : `TestFirewallPhone` (pare-feu sur le seul port de l'ordinateur, téléphone sans
+  mDNS du cœur) : appairage, synchronisation, reconnexion après une coupure. Sans les annonces,
+  le même test échoue comme sur le vrai téléphone. `TestAnnouncer` : rien hors appairage tant
+  qu'aucun appareil connu n'est vu, une annonce par adresse IPv4.

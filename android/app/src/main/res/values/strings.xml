@@ -276,7 +276,7 @@
     <!-- Erreurs, dites en mots -->
     <string name="err_pairing_refused">Code refusé : il a expiré (5 minutes), ou il a déjà servi. Affichez-en un nouveau sur l\'autre appareil.</string>
     <string name="err_payload">Ce code n\'est pas un code d\'appairage valide.</string>
-    <string name="err_unreachable">L\'autre appareil ne répond pas. Il doit être allumé et sur le même réseau ; un ordinateur avec un pare-feu doit laisser entrer le téléphone (voir la documentation, port 22100).</string>
+    <string name="err_unreachable">L\'autre appareil ne répond pas. Il doit être allumé, et sur le même réseau Wi-Fi que ce téléphone. Un Wi-Fi invité, qui isole les appareils, ne convient pas.</string>
     <string name="err_permission">Accès refusé : autorisez l\'accès aux fichiers dans les réglages.</string>
     <string name="err_generic">Échec : %1$s</string>
 

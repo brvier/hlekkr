@@ -52,11 +52,15 @@ Le scanner lit aussi un code clair sur fond sombre (`hlekkrctl pair` dans un ter
 le code `hlekkr://join?…` d'un appareil sans écran (`hlekkrctl join`) : le téléphone l'ajoute
 alors au groupe, en choisissant son niveau de confiance et les dossiers à lui confier.
 
-Le téléphone n'écoute pas : c'est toujours lui qui appelle. Un ordinateur derrière un pare-feu
-(ufw sur Omarchy) ne le laisse entrer que si son port est ouvert, de préférence au seul réseau
-local : `sudo ufw allow from 192.168.1.0/24 to any app hlekkr`. Avec un pivot, rien à ouvrir
-sur les ordinateurs. Entre ordinateurs d'un même réseau, rien à ouvrir non plus
-(`docs/PROTOCOL.md`, traversée des pare-feu).
+Rien à ouvrir sur un ordinateur derrière un pare-feu (ufw sur Omarchy), s'il est sur le même
+réseau local : pendant l'appairage, le téléphone s'annonce sur ce réseau, et l'ordinateur le
+rappelle. Ensuite, sur un réseau où il trouve un appareil de son groupe, le téléphone s'annonce
+tant que l'application tourne, et l'ordinateur l'appelle (`docs/PROTOCOL.md`, téléphones).
+Ailleurs, il ne s'annonce pas : son identifiant ne circule pas sur les Wi-Fi publics.
+
+Ouvrir le port (`sudo ufw allow from 192.168.1.0/24 to any app hlekkr`) ne sert plus que sur un
+réseau qui ne relaie pas le multicast (Wi-Fi invité, isolation des clients). Hors du réseau
+local, c'est le pivot qui relie le téléphone aux ordinateurs.
 
 Pour qu'un autre appareil scanne le téléphone, **Ajouter un appareil**, **Montrer un code** :
 choisir le niveau de confiance (de confiance, ou nœud non fiable qui ne voit que du chiffré) et
@@ -171,8 +175,8 @@ qu'elle contient, cœur Go et bibliothèques Android, avec leurs textes.
 
 - Recevoir en direct : un changement fait ailleurs arrive au réveil suivant, pas à la seconde,
   sauf application ouverte (« Synchroniser maintenant »).
-- Annoncer le téléphone sur le réseau local : c'est le téléphone qui appelle les autres ; il
-  trouve ceux du réseau local tant qu'il est ouvert ou qu'il synchronise.
+- Être joint quand il dort : le téléphone trouve les autres et s'annonce tant qu'il est ouvert
+  ou qu'il synchronise, pas entre deux réveils.
 - Les secrets du téléphone (clé d'appareil, clés de dossier) sont chiffrés par une clé du
   Keystore Android, propre à l'application et non exportable (`docs/CRYPTO.md` §1) ; ils sont
   exclus des sauvegardes Android. Désinstaller l'application les efface : l'appareil devra être

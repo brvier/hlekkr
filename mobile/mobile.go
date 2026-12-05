@@ -79,8 +79,9 @@ func Brand() string {
 
 // Start opens the device whose configuration lives in configDir and state
 // in stateDir, creating it on first use with the given name. A phone does
-// not run Go's local discovery (the app uses NsdManager and reports what it
-// finds with DeviceFound).
+// not browse with Go's local discovery (the app uses NsdManager and reports
+// what it finds with DeviceFound), but announces itself, so that a computer
+// behind a firewall dials it (node.Options.Announce).
 func Start(configDir, stateDir, name string, store SecretStore, events EventListener) (*Core, error) {
 	if store == nil {
 		return nil, errors.New("a secret store is required")
@@ -98,7 +99,7 @@ func Start(configDir, stateDir, name string, store SecretStore, events EventList
 		}
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	n, err := node.New(node.Options{Paths: paths, Log: log, Secrets: secrets{store}})
+	n, err := node.New(node.Options{Paths: paths, Log: log, Secrets: secrets{store}, Announce: true})
 	if err != nil {
 		return nil, err
 	}

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 
 	"hlekkr/core/config"
@@ -42,6 +43,9 @@ func (n *Node) SetNetwork(kind string, addrs []string) error {
 	n.mu.Lock()
 	previous := n.network
 	n.network = kind
+	if kind != previous || (addrs != nil && !slices.EqualFunc(ips, n.hostIPs, net.IP.Equal)) {
+		n.lanPeer = false // another network: no known device seen there yet
+	}
 	if addrs != nil {
 		n.hostIPs = ips
 	}
@@ -172,7 +176,15 @@ func (n *Node) closeSessions(reason string) {
 
 // Reconnect asks every dialer to try now (a phone's background
 // synchronization starts with it).
-func (n *Node) Reconnect() { n.kickAll() }
+func (n *Node) Reconnect() {
+	n.kickAll()
+	n.mu.Lock()
+	disc := n.disc
+	n.mu.Unlock()
+	if disc != nil {
+		disc.Query()
+	}
+}
 
 // kickAll asks every dialer to try now.
 func (n *Node) kickAll() {

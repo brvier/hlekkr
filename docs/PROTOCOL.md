@@ -39,9 +39,8 @@ d'écoute vers le port d'écoute de l'autre, passent donc tous les deux : les de
 - TCP ne désigne plus de serveur quand les deux côtés ont appelé : le préambule le décide.
 - Limites : chaque côté doit connaître l'adresse de l'autre, donc être sur le même réseau local
   (mDNS) ; un pare-feu qui refuse activement (RST, ICMP) au lieu d'ignorer fait échouer l'appel
-  aussitôt. Un téléphone n'écoute pas et ne s'annonce pas : il ne joint un appareil derrière un
-  pare-feu que si le port de celui-ci est ouvert, ou par le pivot. Hors du réseau local, le
-  pivot reste le point de rencontre.
+  aussitôt. Un réseau qui ne relaie pas le multicast (Wi-Fi invité, isolation des clients)
+  empêche aussi la découverte. Hors du réseau local, le pivot reste le point de rencontre.
 - Pour ces cas, le paquet Arch installe un profil ufw : `sudo ufw allow hlekkr` ouvre le port.
 
 Pendant un appairage, seul l'utilisateur de la charge utile connaît l'autre. Il s'annonce donc
@@ -49,6 +48,28 @@ sur le réseau local avec le `DeviceID` du créateur (enregistrement TXT `pair=`
 tant qu'un jeton est valide, le rappelle (`CRYPTO.md` §5). L'utilisateur de la charge utile
 appelle toutes les adresses du créateur à la fois, renouvelle son annonce toutes les 3 s, et
 accepte aussi une connexion entrante du créateur, pendant 30 s au plus.
+
+### Téléphones
+
+Un téléphone écoute sur son port pendant que l'application tourne (ouverte, ou pendant une
+synchronisation en arrière-plan), mais ne cherche pas les autres appareils avec le mDNS du cœur :
+Android garde le port 5353 pour son propre service, et le cœur ne peut pas y lister les
+interfaces. L'application cherche avec `NsdManager` et transmet ce qu'elle trouve. Le cœur
+envoie en revanche ses annonces lui-même (`discovery.Announcer`), au format ci-dessus, depuis un
+port quelconque et depuis chaque adresse IPv4 que l'application lui donne (Linux envoie alors
+le paquet par l'interface qui porte cette adresse) ; un appareil qui cherche les accepte comme
+les autres. Il ne répond pas aux questions.
+
+- Pendant un appairage, il s'annonce avec `pair=` comme ci-dessus : le créateur derrière un
+  pare-feu le rappelle.
+- Ensuite, il ne s'annonce que sur un réseau où il a trouvé un appareil connu : dès qu'il en
+  trouve un, puis à chaque minute et à chaque synchronisation tant qu'il tourne. L'ordinateur
+  l'appelle alors, et le téléphone, qui n'a pas de pare-feu, accepte. Un réseau nouveau (type ou
+  adresses) efface ce constat. S'annoncer partout ferait connaître son `DeviceID`, qui ne change
+  pas, à chaque réseau public où il passe.
+- Limites : IPv4 seulement (une adresse IPv6 de lien demande l'interface, qu'Android ne donne
+  pas au cœur) ; un téléphone figé par Android (application en arrière-plan) ne répond plus,
+  et un ordinateur qui l'a vu l'appelle en vain pendant 15 minutes au plus.
 
 ## Version
 

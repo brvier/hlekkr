@@ -61,9 +61,9 @@ interfaces et s'annonce sur le réseau local (mDNS). `listen = []` coupe l'écou
 Pare-feu : entre ordinateurs d'un même réseau local, aucune règle n'est nécessaire, appairage
 compris. Les deux appareils s'appellent au même moment depuis leur port d'écoute, et chaque
 pare-feu laisse passer l'appel de l'autre comme la réponse au sien (`docs/PROTOCOL.md`). Un
-téléphone, lui, n'écoute pas : pour qu'il joigne un ordinateur derrière un pare-feu sans passer
-par un pivot, le paquet fournit un profil ufw à ouvrir au réseau local, par exemple
-`sudo ufw allow from 192.168.1.0/24 to any app hlekkr`.
+téléphone du même réseau s'annonce et l'ordinateur l'appelle : rien à ouvrir non plus. Le
+paquet fournit un profil ufw pour un réseau qui ne relaie pas le multicast (Wi-Fi invité), par
+exemple `sudo ufw allow from 192.168.1.0/24 to any app hlekkr`.
 
 ## Appairer deux appareils
 

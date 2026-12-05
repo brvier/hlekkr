@@ -58,6 +58,20 @@ type Options struct {
 	// ReportInterval is the shortest delay between two lists of this
 	// device's problems for the group (default DefaultReportInterval).
 	ReportInterval time.Duration
+	// Announce, with local discovery off, still announces this device on
+	// the LAN, from the addresses the host reports (phones, see
+	// startDiscovery).
+	Announce bool
+}
+
+// lanDiscovery is local discovery as the node drives it.
+type lanDiscovery interface {
+	// Query starts a round now: ask for the others (if browsing) and
+	// announce this device.
+	Query()
+	// SetPairing says in the announcements which device's pairing payload
+	// this one is using; the zero ID ends it.
+	SetPairing(id identity.DeviceID)
 }
 
 // Node is a running device.
@@ -94,8 +108,12 @@ type Node struct {
 	// discovered: addresses found by local discovery, with the last time
 	// each was seen.
 	discovered map[identity.DeviceID]map[string]time.Time
-	// disc is the local discovery service, nil when disabled.
-	disc *discovery.Service
+	// disc is local discovery, nil when disabled: the mDNS service, or
+	// announcements only (phones).
+	disc lanDiscovery
+	// lanPeer: a known device was found on the current network, which a
+	// phone then announces itself on (startDiscovery).
+	lanPeer bool
 	// notices are problems caused by past events, kept until dismissed.
 	notices map[string]Problem
 	// ignoredStatements are hashes of untrusted statements already
@@ -320,10 +338,13 @@ func (n *Node) Start(ctx context.Context) error {
 // startDiscovery runs mDNS: browsing always, announcing only when this
 // device listens on every interface (an address bound to one host is not
 // reachable through what the LAN sees).
+//
+// With local discovery off, Options.Announce keeps the announcements alone
+// (phones, docs/PROTOCOL.md): the host browses with its own means and
+// reports with DeviceFound. Announcing a stable ID on every network would
+// let anyone there recognize the phone, so it only announces during a
+// pairing, or on a network where it found a known device.
 func (n *Node) startDiscovery(cfg *config.Config) {
-	if cfg.Device.LocalDiscovery != nil && !*cfg.Device.LocalDiscovery {
-		return
-	}
 	port := 0
 	for _, a := range n.ListenAddrs() {
 		host, p, err := net.SplitHostPort(a)
@@ -331,6 +352,27 @@ func (n *Node) startDiscovery(cfg *config.Config) {
 			port, _ = strconv.Atoi(p)
 			break
 		}
+	}
+	if cfg.Device.LocalDiscovery != nil && !*cfg.Device.LocalDiscovery {
+		if !n.opts.Announce || port == 0 {
+			return
+		}
+		a := discovery.NewAnnouncer(discovery.AnnouncerConfig{Self: n.id.ID, Port: port, Log: n.log,
+			Interval: n.opts.DiscoveryInterval, Addresses: n.hostAddresses,
+			Active: func() bool {
+				n.mu.Lock()
+				defer n.mu.Unlock()
+				return n.lanPeer && n.network != NetworkNone
+			}})
+		n.mu.Lock()
+		n.disc = a
+		n.mu.Unlock()
+		n.wg.Add(1)
+		go func() {
+			defer n.wg.Done()
+			a.Run(n.ctx)
+		}()
+		return
 	}
 	svc := discovery.New(discovery.Config{Self: n.id.ID, Port: port, Found: n.deviceFound,
 		PairingFound: n.pairingFound, Log: n.log, Interval: n.opts.DiscoveryInterval})

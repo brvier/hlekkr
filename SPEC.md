@@ -183,10 +183,12 @@ compris non fiable, et sont vérifiées de bout en bout.
 - Hors réseau local : connexion sortante vers l'adresse publique du pivot (nom DNS + port).
 - Ordre d'essai : adresses locales connues, mDNS, adresse publique du pivot. Reconnexion avec
   attente exponentielle plafonnée.
-- Les appareils mobiles n'écoutent jamais ; ils initient.
-- Pare-feu local (ufw) : aucune règle à ajouter entre appareils d'un même réseau local, appairage
-  compris (ouverture simultanée, `docs/PROTOCOL.md`). Un profil ufw est fourni pour les autres
-  cas (téléphone sans pivot).
+- Les appareils mobiles initient. Ils n'écoutent que pendant que l'application tourne, et ne
+  s'annoncent que pendant un appairage ou sur un réseau où ils ont trouvé un appareil connu
+  (D40) : un ordinateur derrière un pare-feu les appelle alors.
+- Pare-feu local (ufw) : aucune règle à ajouter entre appareils d'un même réseau local,
+  téléphones et appairage compris (ouverture simultanée, annonces du téléphone,
+  `docs/PROTOCOL.md`). Un profil ufw est fourni pour les autres cas (réseau sans multicast).
 
 ### Nœud pivot
 

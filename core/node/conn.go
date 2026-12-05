@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"hlekkr/core/discovery"
 	"hlekkr/core/identity"
 	"hlekkr/core/model"
 	"hlekkr/core/protocol"
@@ -217,7 +218,15 @@ func (n *Node) deviceFound(id identity.DeviceID, addr string) {
 	}
 	_, had := m[addr]
 	m[addr] = n.now()
+	firstPeer := !n.lanPeer
+	n.lanPeer = true
+	a, announces := n.disc.(*discovery.Announcer)
 	n.mu.Unlock()
+	if firstPeer && announces {
+		// A phone on a network with a known device: announce now, so that
+		// one behind a firewall dials it (startDiscovery).
+		a.Query()
+	}
 	if !had {
 		n.log.Debug("device found on the local network", "device", id.Short(), "addr", addr)
 	}

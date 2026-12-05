@@ -32,7 +32,8 @@ fun DevicesScreen(core: Core, nav: Nav) {
         fab = {
             ExtendedFloatingActionButton(
                 onClick = { nav.open("add-device") },
-                icon = { Icon(Glyphs.Add, null) },
+                // The extended button hides its text from accessibility: the icon names it.
+                icon = { Icon(Glyphs.Add, stringResource(R.string.add_device)) },
                 text = { Text(stringResource(R.string.add_device)) },
             )
         },

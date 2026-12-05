@@ -106,7 +106,8 @@ fun FoldersScreen(core: Core, nav: Nav) {
         fab = {
             ExtendedFloatingActionButton(
                 onClick = { nav.open("new-folder") },
-                icon = { Icon(Glyphs.Add, null) },
+                // The extended button hides its text from accessibility: the icon names it.
+                icon = { Icon(Glyphs.Add, stringResource(R.string.folder_new)) },
                 text = { Text(stringResource(R.string.folder_new)) },
             )
         },

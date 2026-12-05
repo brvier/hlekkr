@@ -638,3 +638,28 @@ Problèmes (1) :
 ### Autres vérifications
 
 `make check` ; `make e2e` (13 min 29 s, quinze tests) ; compilation Android ; plugin validé.
+
+## Deux portables réels, version 0.7.0 (2026-12-05)
+
+Le paquet Arch 0.7.0 est installé sur deux portables Omarchy du même réseau Wi-Fi, ufw actif sur
+les deux (`systemctl is-active ufw`). Ce sont les deux machines qui ne se joignaient pas en 0.6.0.
+Aucune règle de pare-feu n'a été ajoutée, et le profil ufw du paquet n'est pas activé. Les règles
+d'ufw elles-mêmes n'ont pas été lues : il faut être root.
+
+| Étape | Résultat |
+|---|---|
+| `hlekkrctl pair --folder test` sur le premier, `hlekkrctl pair CHAÎNE` sur le second | appairés ; session ouverte dans la même seconde, des deux côtés, entre les adresses IPv6 globales (port 22100 de chaque côté) |
+| Dossier proposé, accepté par `folder add` | premier fichier reçu quelques secondes après |
+| Ajout, modification, suppression, dans chaque sens | 0,5 à 0,8 s, par sondage toutes les 0,25 s |
+| Fichier aléatoire de 5 Mo dans un sous-dossier | même SHA-256 de l'autre côté |
+| Corbeille | chaque version remplacée ou supprimée par la synchronisation est dans `.hlekkr/trash/<date UTC>/` du côté qui l'a reçue |
+| Fichier illisible (`chmod 000`) sur le second | le premier affiche `[attention] (x13) fichier en erreur : test/illisible.txt — open illisible.txt: permission denied`, puis `signalé par x13 (JAE2-NY)` |
+| Fichier redevenu lisible, dossier rescanné | problème disparu du premier en 4,6 s |
+| Panneau Omarchy activé (`omarchy plugin enable fr.rvier.hlekkr`) | icône « à jour » dans la barre ; aucune erreur QML dans le journal du shell |
+
+Non vérifié : la notification de bureau du problème venu de l'autre machine. Le serveur de
+notifications d'Omarchy ne donne pas d'historique en ligne de commande.
+
+Une seule chose a surpris : la corbeille est horodatée en UTC (`20261205-144723` pour un
+événement de 15 h 47 à Paris), comme les copies de conflit, et la documentation ne le disait pas.
+Le README le précise désormais.

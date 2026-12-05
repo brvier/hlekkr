@@ -113,7 +113,8 @@ omarchy plugin enable fr.rvier.hlekkr
 ## Ce qui est garanti
 
 - Rien n'est jamais écrasé ni supprimé sans passer par la corbeille du dossier
-  (`.hlekkr/trash/`, conservée un an).
+  (`.hlekkr/trash/`, conservée un an). Elle a un sous-dossier par date, en heure UTC, comme
+  les dates des copies de conflit : `20261205-144723` pour 15 h 47 min 23 s à Paris en hiver.
 - Un fichier modifié des deux côtés garde les deux versions : la seconde devient
   `nom.conflict-<appareil>-<date>.ext`, sur tous les appareils.
 - Un dossier dont le disque n'est pas monté ne propage aucune suppression.

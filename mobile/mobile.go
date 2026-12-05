@@ -68,11 +68,11 @@ func Version() string { return brand.Version }
 
 // Brand returns the names the app shows and uses, from core/brand (the only
 // place the project's name is written): {"name", "displayName",
-// "urlScheme", "mdnsService", "port"}.
+// "urlScheme", "mdnsService", "port", "cli"}.
 func Brand() string {
 	b, _ := json.Marshal(map[string]any{
 		"name": brand.Name, "displayName": brand.DisplayName, "urlScheme": brand.URLScheme,
-		"mdnsService": brand.MDNSService, "port": brand.DefaultPort,
+		"mdnsService": brand.MDNSService, "port": brand.DefaultPort, "cli": brand.CLIName,
 	})
 	return string(b)
 }

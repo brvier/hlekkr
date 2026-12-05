@@ -2,16 +2,14 @@ package fr.rvier.hlekkr.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -25,7 +23,7 @@ import kotlinx.coroutines.withContext
  * licenses.txt, written by the Notices task of app/build.gradle.kts.
  */
 @Composable
-fun LicensesScreen(onBack: () -> Unit) {
+fun LicensesScreen(nav: Nav) {
     val ctx = LocalContext.current
     val blocks by produceState<List<String>?>(null) {
         value = withContext(Dispatchers.IO) {
@@ -33,14 +31,14 @@ fun LicensesScreen(onBack: () -> Unit) {
                 .split(Regex("""\n[ \t]*\n""")).filter { it.isNotBlank() }
         }
     }
-    LazyColumn(
-        Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item { OutlinedButton(onClick = onBack) { Text(stringResource(R.string.back)) } }
-        item { Text(stringResource(R.string.licenses_title), style = MaterialTheme.typography.headlineSmall) }
-        items(blocks.orEmpty()) { Block(it) }
+    Page(stringResource(R.string.licenses_title), onBack = nav::back) { padding ->
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            contentPadding = padding.page(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            items(blocks.orEmpty()) { Block(it) }
+        }
     }
 }
 

@@ -1,35 +1,62 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Interface in French (user documentation language). app_name comes from
-     core/brand (build.gradle.kts). Problem labels mirror internal/fr/fr.go:
+     core/brand (build.gradle.kts), and so does every other mention of the
+     project's name (format arguments). Problem labels mirror internal/fr/fr.go:
      mobile/strings_test.go checks that every problem kind has one. -->
 <resources>
-    <string name="loading">Chargement…</string>
+    <string name="loading">Démarrage…</string>
     <string name="channel_sync">Synchronisation</string>
     <string name="notif_sync">Synchronisation en cours</string>
 
+    <!-- Navigation -->
     <string name="tab_status">État</string>
     <string name="tab_folders">Dossiers</string>
     <string name="tab_devices">Appareils</string>
     <string name="tab_settings">Réglages</string>
+    <string name="back">Retour</string>
+    <string name="cancel">Annuler</string>
+    <string name="close">Fermer</string>
+    <string name="done">Terminé</string>
+    <string name="next">Continuer</string>
+    <string name="retry">Réessayer</string>
+    <string name="change">Modifier</string>
+    <string name="options">Options</string>
+    <string name="more">Afficher plus</string>
+    <string name="more_actions">Plus d\'actions</string>
+    <string name="copied">Copié</string>
+    <string name="grant">Autoriser</string>
+    <string name="granted">Autorisé</string>
+    <string name="open_settings">Ouvrir les réglages</string>
 
+    <string name="ago_now">à l\'instant</string>
+    <string name="ago_minutes">il y a %1$d min</string>
+    <string name="ago_hours">il y a %1$d h</string>
+    <string name="ago_yesterday">hier</string>
+    <string name="ago_days">il y a %1$d jours</string>
+    <string name="ago_date">le %1$s</string>
+
+    <!-- Values from the API -->
     <string name="state_ok">À jour</string>
     <string name="state_syncing">Synchronisation en cours</string>
     <string name="state_warning">Attention</string>
     <string name="state_error">Erreur</string>
-    <string name="folder_state_idle">à jour</string>
-    <string name="folder_state_scanning">analyse</string>
-    <string name="folder_state_syncing">synchronisation</string>
-    <string name="folder_state_error">erreur</string>
-    <string name="network_unmetered">Réseau : Wi-Fi (non facturé)</string>
-    <string name="network_metered">Réseau : données mobiles (facturé)</string>
-    <string name="network_none">Réseau : aucun</string>
+    <string name="folder_state_idle">À jour</string>
+    <string name="folder_state_scanning">Analyse en cours</string>
+    <string name="folder_state_syncing">Synchronisation en cours</string>
+    <string name="folder_state_error">En erreur</string>
+    <string name="network_unmetered">Wi-Fi</string>
+    <string name="network_metered">données mobiles</string>
+    <string name="network_none">hors ligne</string>
     <string name="type_sendreceive">envoi et réception</string>
     <string name="type_sendonly">envoi seul</string>
     <string name="type_receiveonly">réception seule</string>
     <string name="type_vault">coffre chiffré</string>
     <string name="trust_trusted">de confiance</string>
     <string name="trust_untrusted">nœud non fiable (ne voit que du chiffré)</string>
+    <string name="trust_trusted_short">De confiance</string>
+    <string name="trust_untrusted_short">Non fiable</string>
     <string name="hub">pivot</string>
+    <string name="internal_storage">Stockage interne</string>
 
     <string name="problem_root_missing">Racine absente (stockage non monté ?)</string>
     <string name="problem_folder_error">Dossier en erreur</string>
@@ -54,128 +81,239 @@
     <string name="problem_mobile_data_cap">Plafond mensuel de données mobiles atteint</string>
     <string name="problem_problems_truncated">Autres problèmes, non transmis</string>
 
-    <string name="connected_devices">%1$d appareil(s) connecté(s) sur %2$d</string>
+    <!-- État -->
+    <string name="hero_ok">Tout est à jour</string>
+    <string name="hero_syncing">Synchronisation en cours</string>
+    <string name="hero_warning">Quelque chose est à vérifier</string>
+    <string name="hero_error">Un problème demande votre attention</string>
+    <string name="hero_alone">Ce téléphone n\'est relié à rien</string>
+    <string name="hero_alone_text">Ajoutez un appareil pour commencer : un ordinateur, un pivot, un autre téléphone.</string>
+    <string name="hero_restore">Restaurer depuis une fiche de secours</string>
+    <string name="hero_offline">Hors ligne</string>
+    <string name="hero_last_contact">Dernier échange %1$s</string>
+    <string name="hero_no_contact">Aucun échange pour l\'instant</string>
+    <plurals name="connected_devices">
+        <item quantity="one">%1$d appareil connecté</item>
+        <item quantity="many">%1$d appareils connectés</item>
+        <item quantity="other">%1$d appareils connectés</item>
+    </plurals>
     <string name="sync_now">Synchroniser maintenant</string>
-    <string name="dismiss">Effacer</string>
-    <string name="reported">Signalé %1$s</string>
-    <string name="offered_folder">Dossier proposé : %1$s</string>
-    <string name="offered_path">Il sera synchronisé dans %1$s.</string>
+    <string name="sync_requested">Synchronisation demandée</string>
+    <string name="setup_title">Pour synchroniser en arrière-plan</string>
+    <string name="offered_title">Dossiers proposés</string>
+    <string name="offered_by">Proposé par %1$s</string>
     <string name="accept">Accepter</string>
-    <string name="no_device">Aucun appareil appairé</string>
-    <string name="add_device">Ajouter un appareil</string>
-    <string name="version">Version %1$s</string>
+    <string name="problems_title">À régler</string>
+    <string name="dismiss">Effacer</string>
+    <string name="reported_by">Signalé par %1$s</string>
+    <string name="reported_by_at">Signalé par %1$s, %2$s</string>
+    <string name="open_folder">Ouvrir le dossier</string>
 
-    <string name="folder_files">%1$d fichiers, %2$s</string>
-    <string name="folder_need">%1$d élément(s) à recevoir</string>
-    <string name="folder_problems">%1$d fichier(s) en erreur, %2$d conflit(s)</string>
+    <!-- Dossiers -->
+    <string name="folders_synced">Synchronisés</string>
+    <string name="folders_empty">Aucun dossier pour l\'instant. Acceptez un dossier proposé par un autre appareil, ou créez-en un.</string>
+    <string name="folder_files_short">%1$d fichiers, %2$s</string>
+    <plurals name="to_receive">
+        <item quantity="one">%1$d élément à recevoir</item>
+        <item quantity="many">%1$d éléments à recevoir</item>
+        <item quantity="other">%1$d éléments à recevoir</item>
+    </plurals>
+    <plurals name="files_in_error">
+        <item quantity="one">%1$d fichier en erreur</item>
+        <item quantity="many">%1$d fichiers en erreur</item>
+        <item quantity="other">%1$d fichiers en erreur</item>
+    </plurals>
+    <plurals name="conflicts">
+        <item quantity="one">%1$d conflit</item>
+        <item quantity="many">%1$d conflits</item>
+        <item quantity="other">%1$d conflits</item>
+    </plurals>
     <string name="waiting_wifi">En attente du Wi-Fi</string>
-    <string name="wifi_only">Wi-Fi seulement</string>
+    <string name="folder_paused">Suspendu</string>
+    <string name="folder_new">Nouveau dossier</string>
     <string name="rescan">Analyser maintenant</string>
-    <string name="back">Retour</string>
-    <string name="more">Afficher plus</string>
-    <string name="camera_title">Sauvegarder les photos</string>
-    <string name="camera_text">Les photos et vidéos de %1$s partent vers les appareils choisis dès qu\'elles sont prises, sans ouvrir l\'application. Rien n\'est reçu ni supprimé sur ce téléphone.</string>
-    <string name="camera_no_device">Appairez d\'abord un appareil.</string>
-    <string name="camera_start">Sauvegarder les photos</string>
-    <string name="camera_label">Photos %1$s</string>
+    <string name="rescan_requested">Analyse demandée</string>
+    <string name="folder_pause">Suspendre</string>
+    <string name="folder_resume">Reprendre</string>
+    <string name="folder_remove">Arrêter la synchronisation</string>
+    <string name="folder_remove_title">Arrêter la synchronisation ?</string>
+    <string name="folder_remove_text">Ce dossier ne sera plus synchronisé. Ses fichiers restent sur le téléphone et sur les autres appareils.</string>
+    <string name="folder_remove_confirm">Arrêter</string>
+    <plurals name="local_changes">
+        <item quantity="one">%1$d changement fait ici n\'est pas envoyé (réception seule)</item>
+        <item quantity="many">%1$d changements faits ici ne sont pas envoyés (réception seule)</item>
+        <item quantity="other">%1$d changements faits ici ne sont pas envoyés (réception seule)</item>
+    </plurals>
+    <plurals name="folder_deletions">
+        <item quantity="one">Un appareil a supprimé %1$d fichier : la suppression attend votre accord.</item>
+        <item quantity="many">Un appareil a supprimé %1$d fichiers d\'un coup : ces suppressions attendent votre accord.</item>
+        <item quantity="other">Un appareil a supprimé %1$d fichiers d\'un coup : ces suppressions attendent votre accord.</item>
+    </plurals>
+    <string name="folder_deletions_confirm">Appliquer (vers la corbeille)</string>
+    <plurals name="held_files">
+        <item quantity="one">%1$d fichier de plus de %2$s attend le Wi-Fi</item>
+        <item quantity="many">%1$d fichiers de plus de %2$s attendent le Wi-Fi</item>
+        <item quantity="other">%1$d fichiers de plus de %2$s attendent le Wi-Fi</item>
+    </plurals>
+    <plurals name="held_files_peer">
+        <item quantity="one">%1$d fichier attend que l\'appareil qui l\'a passe en Wi-Fi</item>
+        <item quantity="many">%1$d fichiers attendent que l\'appareil qui les a passe en Wi-Fi</item>
+        <item quantity="other">%1$d fichiers attendent que l\'appareil qui les a passe en Wi-Fi</item>
+    </plurals>
     <string name="backup_title">Sauvegarde</string>
     <string name="backup_files">%1$d fichiers, %2$s</string>
+    <string name="backup_all">Les %1$d fichiers (%2$s) existent aussi ailleurs</string>
     <string name="backup_trusted">%1$d sur au moins un appareil de confiance</string>
     <string name="backup_nodes_only">%1$d sur des nœuds non fiables seulement</string>
     <string name="backup_nowhere">%1$d nulle part ailleurs (%2$s)</string>
-    <string name="saved_nowhere">Pas encore sauvegardée</string>
+    <string name="files_title">Fichiers</string>
+    <string name="saved_nowhere">Pas encore sauvegardé ailleurs</string>
     <plurals name="saved_on">
-        <item quantity="one">Sauvegardée sur %1$d appareil</item>
-        <item quantity="many">Sauvegardée sur %1$d appareils</item>
-        <item quantity="other">Sauvegardée sur %1$d appareils</item>
+        <item quantity="one">Sauvegardé sur %1$d appareil</item>
+        <item quantity="many">Sauvegardé sur %1$d appareils</item>
+        <item quantity="other">Sauvegardé sur %1$d appareils</item>
     </plurals>
     <plurals name="saved_nodes">
         <item quantity="one">(dont %1$d nœud non fiable)</item>
         <item quantity="many">(dont %1$d nœuds non fiables)</item>
         <item quantity="other">(dont %1$d nœuds non fiables)</item>
     </plurals>
+    <string name="conflicts_title">Conflits</string>
+    <string name="conflict_text">Modifié à deux endroits à la fois : les deux versions sont gardées, choisissez.</string>
+    <string name="conflict_original">Le fichier : %1$s, %2$s, par %3$s</string>
+    <string name="conflict_original_gone">Le fichier : supprimé depuis</string>
+    <string name="conflict_copy">La copie : %1$s, %2$s, par %3$s</string>
+    <string name="keep_original">Le fichier</string>
+    <string name="keep_conflict">La copie</string>
+    <string name="keep_both">Les deux</string>
+    <string name="kept">Gardé : %1$s. L\'autre version est dans la corbeille.</string>
+    <string name="errors_title">Fichiers en erreur</string>
+    <string name="unknown_device">appareil inconnu</string>
 
-    <string name="connected_at">Connecté (%1$s)</string>
-    <string name="last_seen">Vu %1$s</string>
-    <string name="never_seen">Jamais vu</string>
+    <string name="camera_title">Sauvegarder les photos</string>
+    <string name="camera_promo">Vos photos et vidéos partent dès qu\'elles sont prises.</string>
+    <string name="camera_text">Les photos et vidéos de %1$s partent vers les appareils choisis dès qu\'elles sont prises, sans ouvrir l\'application. Rien n\'est reçu ni supprimé sur ce téléphone.</string>
+    <string name="camera_to">Envoyer vers</string>
+    <string name="camera_no_device">Ajoutez d\'abord un appareil.</string>
+    <string name="camera_start">Sauvegarder les photos</string>
+    <string name="camera_label">Photos %1$s</string>
 
-    <string name="pair_join">Rejoindre un groupe</string>
-    <string name="pair_join_text">Scannez le code affiché par un appareil du groupe, ou collez sa chaîne.</string>
-    <string name="pair_paste">Chaîne d\'appairage</string>
-    <string name="pair_use">Rejoindre</string>
-    <string name="pair_done">Appairé avec %1$s</string>
-    <string name="pair_invite">Ajouter un appareil au groupe</string>
-    <string name="pair_show">Afficher le code</string>
-    <string name="pair_expires">Valable jusqu\'à %1$s, une seule fois</string>
-    <string name="scan">Scanner un code</string>
-    <string name="cancel">Annuler</string>
-
-    <string name="all_files">Accès aux fichiers</string>
-    <string name="all_files_text">Nécessaire pour synchroniser des dossiers du téléphone (photos comprises).</string>
-    <string name="battery">Optimisation de la batterie</string>
-    <string name="battery_text">À désactiver pour cette application : sinon Android retarde ou interdit les envois en arrière-plan.</string>
-    <string name="notifications">Notifications</string>
-    <string name="notifications_text">Affichées pendant un transfert en arrière-plan.</string>
-    <string name="granted">Autorisé.</string>
-    <string name="grant">Autoriser</string>
-    <string name="sheet_title">Fiche de secours</string>
-    <string name="sheet_text">Avec cette fiche et un nœud non fiable, un appareil neuf restaure les dossiers que ce nœud garde, même si tous les autres sont perdus.</string>
-    <string name="sheet_create">Créer une fiche</string>
-    <string name="sheet_warning">Qui lit cette fiche peut lire ces dossiers : imprimez-la, rangez-la hors ligne, et ne la gardez pas en capture d\'écran.</string>
-    <string name="sheet_hide">Masquer</string>
-    <string name="restore_title">Restaurer depuis une fiche</string>
-    <string name="restore_text">Chaque dossier de la fiche est restauré dans un sous-dossier vide.</string>
-    <string name="restore_sheet">Texte de la fiche</string>
-    <string name="restore_dir">Dossier de destination</string>
-    <string name="restore_start">Restaurer</string>
-    <string name="restore_started">Restauration commencée : les fichiers arrivent à mesure que le nœud les envoie.</string>
-
-    <string name="licenses_title">Licences</string>
-    <string name="licenses_text">Ce logiciel est distribué sous licence MIT. Il contient des composants tiers, chacun sous sa propre licence : touchez pour les lire.</string>
-
-    <string name="open_folder">Ouvrir le dossier</string>
-    <string name="folder_new">Nouveau dossier</string>
     <string name="folder_accept_title">Accepter « %1$s »</string>
-    <string name="folder_accept_text">Proposé par %1$s. Choisissez où le ranger et comment le synchroniser.</string>
+    <string name="folder_accept_text">Proposé par %1$s. Il sera rangé ici, synchronisé dans les deux sens ; changez-le si vous voulez.</string>
+    <string name="offer_gone">Ce dossier n\'est plus proposé : il a déjà été accepté, ou retiré.</string>
     <string name="folder_label">Nom</string>
-    <string name="folder_path">Dossier sur ce téléphone</string>
+    <string name="folder_path">Emplacement</string>
     <string name="folder_type">Sens</string>
     <string name="folder_type_sendreceive">Envoi et réception : les changements vont dans les deux sens.</string>
     <string name="folder_type_receiveonly">Réception seule : ce téléphone reçoit, ses propres changements ne partent pas.</string>
     <string name="folder_type_sendonly">Envoi seul : ce téléphone envoie, rien n\'est reçu ni supprimé ici.</string>
-    <string name="folder_devices">Partagé avec</string>
+    <string name="folder_devices">Partager avec</string>
     <string name="folder_create">Ajouter le dossier</string>
-    <string name="folder_pause">Suspendre</string>
-    <string name="folder_resume">Reprendre</string>
-    <string name="folder_paused">Suspendu</string>
-    <string name="folder_remove">Arrêter la synchronisation</string>
-    <string name="folder_remove_confirm">Confirmer : le dossier n\'est plus synchronisé, ses fichiers restent sur le téléphone</string>
-    <string name="folder_local_changes">%1$d changement(s) local(aux) non envoyé(s) (réception seule)</string>
-    <string name="folder_deletions">%1$d suppression(s) attendent votre confirmation : un appareil a supprimé beaucoup de fichiers d\'un coup.</string>
-    <string name="folder_deletions_confirm">Appliquer les suppressions (les fichiers vont dans la corbeille)</string>
 
     <string name="network_title">Réseau</string>
-    <string name="mobile_max">Taille maximale par fichier en données mobiles</string>
-    <string name="mobile_max_none">Sans limite</string>
-    <string name="held_files">%1$d fichier(s) de plus de %2$s attendent le Wi-Fi</string>
-    <string name="held_files_peer">%1$d fichier(s) attendent que l\'appareil qui les a passe en Wi-Fi</string>
+    <string name="network_text">Le Wi-Fi n\'est jamais limité. En données mobiles, les fichiers plus gros attendent le Wi-Fi.</string>
+    <string name="net_wifi_only">Wi-Fi seulement</string>
+    <string name="net_any">Wi-Fi et données mobiles, sans limite</string>
+    <string name="net_any_upto">Wi-Fi, et données mobiles jusqu\'à %1$s par fichier</string>
 
-    <string name="conflicts_title">Conflits</string>
-    <string name="conflict_text">« %1$s » a été modifié à deux endroits à la fois. Les deux versions sont gardées ; choisissez.</string>
-    <string name="conflict_original">Le fichier : %1$s, %2$s, par %3$s</string>
-    <string name="conflict_original_gone">Le fichier : supprimé depuis</string>
-    <string name="conflict_copy">La copie de conflit : %1$s, %2$s, par %3$s</string>
-    <string name="keep_original">Garder le fichier</string>
-    <string name="keep_conflict">Garder la copie</string>
-    <string name="keep_both">Garder les deux</string>
-    <string name="kept">Gardé : %1$s (l\'autre version est dans la corbeille)</string>
-    <string name="errors_title">Fichiers en erreur</string>
-    <string name="unknown_device">appareil inconnu</string>
+    <!-- Appareils et appairage -->
+    <string name="this_device">Cet appareil</string>
+    <string name="device_id">Identifiant %1$s</string>
+    <string name="copy_id">Copier l\'identifiant</string>
+    <string name="group_title">Votre groupe</string>
+    <string name="group_empty">Aucun autre appareil pour l\'instant.</string>
+    <string name="connected_now">Connecté</string>
+    <string name="last_seen">Vu %1$s</string>
+    <string name="never_seen">Jamais vu</string>
 
+    <string name="add_device">Ajouter un appareil</string>
+    <string name="add_intro">Les appareils d\'un groupe se font confiance et partagent des dossiers. Comment voulez-vous ajouter le nouveau ?</string>
+    <string name="add_scan">Scanner son code</string>
+    <string name="add_scan_text">L\'autre appareil affiche un code : un ordinateur, un pivot, un autre téléphone.</string>
+    <string name="add_show">Montrer un code</string>
+    <string name="add_show_text">Ce téléphone affiche un code, que l\'autre appareil scanne.</string>
+    <string name="scan_title">Scanner un code</string>
+    <string name="scan_hint">Visez le code d\'appairage %1$s affiché par l\'autre appareil.</string>
+    <string name="scan_not_ours">Ce n\'est pas un code d\'appairage %1$s.</string>
+    <string name="scan_where">Sur un ordinateur : panneau %1$s › Ajouter un appareil, ou %2$s pair dans un terminal.</string>
+    <string name="scan_type">Saisir ou coller le code</string>
+    <string name="scan_again">Scanner un autre code</string>
+    <string name="pair_paste">Code d\'appairage</string>
+    <string name="camera_needed">Caméra nécessaire</string>
+    <string name="camera_needed_text">Pour lire le code. Elle ne sert à rien d\'autre ; vous pouvez aussi saisir le code.</string>
+
+    <string name="join_title">Rejoindre un groupe</string>
+    <string name="join_ask">Rejoindre le groupe de %1$s ?</string>
+    <string name="join_ask_text">Ce téléphone et cet appareil se feront confiance et pourront partager des dossiers.</string>
+    <string name="join">Rejoindre</string>
+    <string name="adopt_title">Ajouter un appareil</string>
+    <string name="adopt_ask">Ajouter %1$s au groupe ?</string>
+    <string name="adopt_ask_text">Cet appareil a demandé à rejoindre votre groupe. Choisissez ce que vous lui confiez.</string>
+    <string name="adopt">Ajouter</string>
+    <string name="joining">Connexion à %1$s…</string>
+    <string name="joining_text">Jusqu\'à 30 secondes si l\'appareil tarde à répondre.</string>
+    <string name="paired_with">Relié à %1$s</string>
+    <string name="paired_text">Ce téléphone est %1$s pour le groupe.</string>
+    <string name="adopted_text">Il est %1$s pour le groupe.</string>
+    <string name="paired_already">Ces deux appareils étaient déjà reliés.</string>
+    <string name="pair_failed">L\'appairage n\'a pas abouti</string>
+
+    <string name="show_intro">Choisissez ce que le nouvel appareil recevra, puis affichez le code.</string>
+    <string name="grant_trust">Le nouvel appareil sera</string>
+    <string name="grant_trusted_text">Il voit les fichiers des dossiers partagés, et peut à son tour ajouter des appareils.</string>
+    <string name="grant_untrusted_text">Un serveur loué, une machine chez un ami : il garde une copie chiffrée des dossiers, sans pouvoir la lire.</string>
+    <string name="grant_folders">Dossiers à partager</string>
+    <string name="pair_show">Afficher le code</string>
+    <string name="code_description">Code d\'appairage à scanner</string>
+    <string name="code_left">Valable encore %1$s, une seule fois</string>
+    <string name="code_expired">Ce code a expiré</string>
+    <string name="code_new">Afficher un nouveau code</string>
+    <string name="code_text">Sur l\'autre appareil : Ajouter un appareil › Scanner son code.</string>
+    <string name="copy_link">Copier le lien</string>
+    <string name="code_used">%1$s a rejoint le groupe</string>
+    <string name="code_used_text">Les dossiers choisis lui sont proposés.</string>
+
+    <!-- Erreurs, dites en mots -->
+    <string name="err_pairing_refused">Code refusé : il a expiré (5 minutes), ou il a déjà servi. Affichez-en un nouveau sur l\'autre appareil.</string>
+    <string name="err_payload">Ce code n\'est pas un code d\'appairage valide.</string>
+    <string name="err_unreachable">L\'autre appareil ne répond pas. Il doit être allumé et sur le même réseau ; un ordinateur avec un pare-feu doit laisser entrer le téléphone (voir la documentation, port 22100).</string>
+    <string name="err_permission">Accès refusé : autorisez l\'accès aux fichiers dans les réglages.</string>
+    <string name="err_generic">Échec : %1$s</string>
+
+    <!-- Réglages -->
+    <string name="permissions_title">Autorisations</string>
+    <string name="all_files">Accès aux fichiers</string>
+    <string name="all_files_text">Pour synchroniser des dossiers du téléphone, photos comprises.</string>
+    <string name="battery">Activité en arrière-plan</string>
+    <string name="battery_text">Sans elle, Android retarde ou interdit les envois quand l\'application est fermée.</string>
+    <string name="notifications">Notifications</string>
+    <string name="notifications_text">Pour voir un transfert en arrière-plan.</string>
     <string name="mobile_data">Données mobiles</string>
     <string name="mobile_data_used">%1$s utilisés en %2$s</string>
+    <string name="mobile_data_cap_is">Plafond mensuel : %1$s</string>
     <string name="mobile_data_cap_title">Plafond mensuel</string>
     <string name="mobile_data_cap_text">Au-delà, plus rien ne s\'échange en données mobiles jusqu\'au mois suivant ; le Wi-Fi n\'est pas compté.</string>
-    <string name="mobile_data_no_cap">Aucun</string>
-    <string name="mobile_data_reached">Plafond atteint.</string>
+    <string name="mobile_data_no_cap">aucun</string>
+    <string name="mobile_data_reached">Plafond atteint : plus rien en données mobiles ce mois-ci.</string>
+    <string name="security_title">Secours</string>
+    <string name="sheet_title">Fiche de secours</string>
+    <string name="sheet_short">Pour tout restaurer si vous perdez vos appareils.</string>
+    <string name="sheet_text">Avec cette fiche et un nœud non fiable, un appareil neuf restaure les dossiers que ce nœud garde, même si tous les autres appareils sont perdus.</string>
+    <string name="sheet_warning_title">Elle se garde comme une clé</string>
+    <string name="sheet_warning">Qui la lit peut lire ces dossiers : imprimez-la et rangez-la hors ligne. Les captures d\'écran sont bloquées sur cet écran.</string>
+    <string name="sheet_create">Créer la fiche</string>
+    <string name="sheet_hide">Masquer</string>
+    <string name="restore_title">Restaurer depuis une fiche</string>
+    <string name="restore_short">Sur un appareil neuf, avec une fiche de secours.</string>
+    <string name="restore_text">Chaque dossier de la fiche est restauré dans un sous-dossier vide, à mesure que le nœud l\'envoie.</string>
+    <string name="restore_scan">Scanner la fiche</string>
+    <string name="restore_sheet">Texte de la fiche</string>
+    <string name="restore_dir">Dossier de destination</string>
+    <string name="restore_start">Restaurer</string>
+    <string name="restore_started_title">Restauration commencée</string>
+    <string name="restore_started">Les fichiers arrivent à mesure que le nœud les envoie. L\'écran État suit la progression.</string>
+    <string name="about_title">À propos</string>
+    <string name="version_title">Version</string>
+    <string name="licenses_title">Licences</string>
+    <string name="licenses_text">Ce logiciel est sous licence MIT, et contient des composants tiers sous leur propre licence.</string>
 </resources>

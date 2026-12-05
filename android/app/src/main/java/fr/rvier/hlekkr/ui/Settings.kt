@@ -7,133 +7,209 @@ import android.os.Build
 import android.os.Environment
 import android.os.PowerManager
 import android.provider.Settings
+import android.view.WindowManager
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationManagerCompat
 import fr.rvier.hlekkr.R
 import fr.rvier.hlekkr.api
 import fr.rvier.hlekkr.core.mobile.Core
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.io.File
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
-import java.io.File
 
+/**
+ * The permissions background sync needs, each with its state and the way to
+ * grant it. [compact]: only the missing ones, nothing if none; [only]: a subset
+ * ("files", "battery", "notifications").
+ */
 @Composable
-fun SettingsScreen(core: Core, onLicenses: () -> Unit) {
+fun Permissions(compact: Boolean, only: Set<String>? = null) {
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var error by remember { mutableStateOf<String?>(null) }
-    // Re-read when the user comes back from the system settings.
-    val allFiles = polled(every = 1500) { Environment.isExternalStorageManager() }
+    // Re-read when the person comes back from the system settings.
+    val files = polled(every = 1500) { Environment.isExternalStorageManager() }
     val battery = polled(every = 1500) {
         ctx.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(ctx.packageName)
     }
-    val notify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text(stringResource(R.string.tab_settings), style = MaterialTheme.typography.headlineSmall)
-        Section(stringResource(R.string.all_files)) {
-            Text(stringResource(if (allFiles == true) R.string.granted else R.string.all_files_text), style = MaterialTheme.typography.bodySmall)
-            if (allFiles == false) Button(onClick = {
-                ctx.startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${ctx.packageName}")))
-            }) { Text(stringResource(R.string.grant)) }
+    val notifications = polled(every = 1500) { NotificationManagerCompat.from(ctx).areNotificationsEnabled() }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    class Row(val key: String, val granted: Boolean?, val title: Int, val text: Int, val grant: () -> Unit)
+    val rows = listOf(
+        Row("files", files, R.string.all_files, R.string.all_files_text) {
+            ctx.startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${ctx.packageName}")))
+        },
+        Row("battery", battery, R.string.battery, R.string.battery_text) {
+            @Suppress("BatteryLife")
+            ctx.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${ctx.packageName}")))
+        },
+        Row("notifications", notifications, R.string.notifications, R.string.notifications_text) {
+            if (Build.VERSION.SDK_INT >= 33) ask.launch(Manifest.permission.POST_NOTIFICATIONS)
+            else ctx.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName))
+        },
+    ).filter { only == null || it.key in only }
+    val shown = if (compact) rows.filter { it.granted == false } else rows
+    if (shown.isEmpty()) return
+    Group(stringResource(if (compact) R.string.setup_title else R.string.permissions_title)) {
+        shown.forEach { r ->
+            val ok = r.granted == true
+            Item(
+                stringResource(r.title),
+                stringResource(if (ok) R.string.granted else r.text),
+                icon = { Badge(if (ok) Glyphs.Check else Glyphs.Warning, if (ok) Tone.GOOD else Tone.ATTENTION) },
+                trailing = if (ok) null else {
+                    { TextButton(onClick = r.grant) { Text(stringResource(R.string.grant)) } }
+                },
+            )
         }
-        Section(stringResource(R.string.battery)) {
-            Text(stringResource(if (battery == true) R.string.granted else R.string.battery_text), style = MaterialTheme.typography.bodySmall)
-            if (battery == false) Button(onClick = {
-                @Suppress("BatteryLife")
-                ctx.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${ctx.packageName}")))
-            }) { Text(stringResource(R.string.grant)) }
-        }
-        if (Build.VERSION.SDK_INT >= 33) {
-            Section(stringResource(R.string.notifications)) {
-                Text(stringResource(R.string.notifications_text), style = MaterialTheme.typography.bodySmall)
-                OutlinedButton(onClick = { notify.launch(Manifest.permission.POST_NOTIFICATIONS) }) { Text(stringResource(R.string.grant)) }
+    }
+}
+
+@Composable
+fun SettingsScreen(core: Core, nav: Nav) {
+    val st = polled(every = 5000) { JSONObject(core.api("GET", "/status")) }
+    Page(stringResource(R.string.tab_settings)) { padding ->
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = padding.page(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item { Permissions(compact = false) }
+            item { MobileData(core) }
+            item {
+                Group(stringResource(R.string.security_title)) {
+                    Item(stringResource(R.string.sheet_title), stringResource(R.string.sheet_short),
+                        icon = { Badge(Glyphs.Sheet, Tone.IDLE) }, onClick = { nav.open("sheet") })
+                    Item(stringResource(R.string.restore_title), stringResource(R.string.restore_short),
+                        icon = { Badge(Glyphs.Restore, Tone.IDLE) }, onClick = { nav.open("restore") })
+                }
+            }
+            item {
+                Group(stringResource(R.string.about_title)) {
+                    Item(stringResource(R.string.version_title), st?.optString("version"), icon = { Badge(Glyphs.Info, Tone.IDLE) })
+                    Item(stringResource(R.string.licenses_title), stringResource(R.string.licenses_text),
+                        icon = { Badge(Glyphs.Sheet, Tone.IDLE) }, onClick = { nav.open("licenses") })
+                }
             }
         }
-        MobileData(core) { error = it }
-        RecoverySheet(core) { error = it }
-        Restore(core) { error = it }
-        Section(stringResource(R.string.licenses_title), onClick = onLicenses) {
-            Text(stringResource(R.string.licenses_text), style = MaterialTheme.typography.bodySmall)
-        }
-        ErrorText(error)
     }
 }
 
 /** This month's mobile data and the monthly cap (SPEC.md §10). */
 @Composable
-private fun MobileData(core: Core, onError: (String?) -> Unit) {
+private fun MobileData(core: Core) {
+    val ctx = LocalContext.current
+    val chrome = LocalChrome.current
     val scope = rememberCoroutineScope()
     var tick by remember { mutableIntStateOf(0) }
+    var open by remember { mutableStateOf(false) }
     val md = polled(tick, every = 5000) { JSONObject(core.api("GET", "/status")).optJSONObject("mobileData") } ?: return
-    Section(stringResource(R.string.mobile_data)) {
-        val month = runCatching {
-            YearMonth.parse(md.optString("month")).format(DateTimeFormatter.ofPattern("MMMM yyyy"))
-        }.getOrDefault(md.optString("month"))
-        Text(stringResource(R.string.mobile_data_used, size(md.optLong("used")), month))
-        if (md.optBoolean("capReached")) Text(stringResource(R.string.mobile_data_reached), color = MaterialTheme.colorScheme.error)
-        Text(stringResource(R.string.mobile_data_cap_title), style = MaterialTheme.typography.labelMedium)
-        Text(stringResource(R.string.mobile_data_cap_text), style = MaterialTheme.typography.bodySmall)
-        val cap = md.optLong("cap")
-        val options = (listOf(0L, 500 * MB, 1000 * MB, 2000 * MB, 5000 * MB, 10000 * MB) + cap).distinct().sortedBy { if (it == 0L) -1 else it }
-        Choices(options.map { it to if (it == 0L) stringResource(R.string.mobile_data_no_cap) else size(it) }, cap) { v ->
-            scope.launch {
-                runCatching { core.api("POST", "/mobile-data", JSONObject().put("cap", v)) }
-                    .onSuccess { onError(null) }.onFailure { onError(it.message) }
-                tick++
-            }
-        }
+    val month = runCatching {
+        YearMonth.parse(md.optString("month")).format(DateTimeFormatter.ofPattern("MMMM yyyy", java.util.Locale.FRENCH))
+    }.getOrDefault(md.optString("month"))
+    val cap = md.optLong("cap")
+    val capText = if (cap == 0L) stringResource(R.string.mobile_data_no_cap) else size(cap)
+    Group(stringResource(R.string.mobile_data)) {
+        Item(
+            stringResource(R.string.mobile_data_used, size(md.optLong("used")), month),
+            if (md.optBoolean("capReached")) stringResource(R.string.mobile_data_reached)
+            else stringResource(R.string.mobile_data_cap_is, capText),
+            supportingColor = if (md.optBoolean("capReached")) MaterialTheme.colorScheme.error
+            else MaterialTheme.colorScheme.onSurfaceVariant,
+            onClick = { open = true },
+        )
+    }
+    if (open) {
+        val options = (listOf(0L, 500 * MB, 1000 * MB, 2000 * MB, 5000 * MB, 10000 * MB) + cap).distinct()
+            .sortedBy { if (it == 0L) -1 else it }
+        AlertDialog(
+            onDismissRequest = { open = false },
+            title = { Text(stringResource(R.string.mobile_data_cap_title)) },
+            text = {
+                Column {
+                    Text(stringResource(R.string.mobile_data_cap_text), style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.size(8.dp))
+                    Choices(options.map { it to if (it == 0L) stringResource(R.string.mobile_data_no_cap) else size(it) }, cap) { v ->
+                        open = false
+                        scope.launch {
+                            runCatching { core.api("POST", "/mobile-data", JSONObject().put("cap", v)) }
+                                .onFailure { chrome.say(friendly(ctx, it)) }
+                            tick++
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { open = false }) { Text(stringResource(R.string.close)) } },
+        )
     }
 }
 
-/** The recovery sheet (SPEC.md §14), shown to be printed. */
+/** The recovery sheet (SPEC.md §14), shown to be printed; no screenshot while it is shown. */
 @Composable
-private fun RecoverySheet(core: Core, onError: (String?) -> Unit) {
+fun RecoverySheetScreen(core: Core, nav: Nav) {
+    val ctx = LocalContext.current
+    val chrome = LocalChrome.current
     val scope = rememberCoroutineScope()
     var sheet by remember { mutableStateOf<JSONObject?>(null) }
-    Section(stringResource(R.string.sheet_title)) {
-        Text(stringResource(R.string.sheet_text), style = MaterialTheme.typography.bodySmall)
-        Button(onClick = {
-            scope.launch {
-                runCatching { JSONObject(core.api("POST", "/recovery-sheet")) }
-                    .onSuccess { sheet = it; onError(null) }.onFailure { onError(it.message) }
+    val activity = LocalActivity.current
+    DisposableEffect(Unit) {
+        activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose { activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+    }
+    Page(stringResource(R.string.sheet_title), onBack = nav::back) { padding ->
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(padding).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Text(stringResource(R.string.sheet_text), style = MaterialTheme.typography.bodyLarge)
+            Group { Item(stringResource(R.string.sheet_warning_title), stringResource(R.string.sheet_warning),
+                icon = { Badge(Glyphs.Lock, Tone.ATTENTION) }) }
+            val s = sheet
+            if (s == null) {
+                Button(onClick = {
+                    scope.launch {
+                        runCatching { JSONObject(core.api("POST", "/recovery-sheet")) }
+                            .onSuccess { sheet = it }.onFailure { chrome.say(friendly(ctx, it)) }
+                    }
+                }, Modifier.fillMaxWidth()) { Text(stringResource(R.string.sheet_create)) }
+            } else {
+                s.optJSONObject("qr")?.optJSONArray("rows")?.let {
+                    QrCode(it, stringResource(R.string.sheet_title), Modifier.fillMaxWidth())
+                }
+                SelectionContainer {
+                    Text(groups(s.optString("text")), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium)
+                }
+                OutlinedButton(onClick = { sheet = null }, Modifier.fillMaxWidth()) { Text(stringResource(R.string.sheet_hide)) }
             }
-        }) { Text(stringResource(R.string.sheet_create)) }
-        sheet?.let { s ->
-            Text(stringResource(R.string.sheet_warning), color = MaterialTheme.colorScheme.error)
-            s.optJSONObject("qr")?.optJSONArray("rows")?.let { QrCode(it, Modifier.fillMaxWidth()) }
-            SelectionContainer {
-                Text(groups(s.optString("text")), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
-            }
-            OutlinedButton(onClick = { sheet = null }) { Text(stringResource(R.string.sheet_hide)) }
         }
     }
 }
@@ -142,27 +218,48 @@ private fun RecoverySheet(core: Core, onError: (String?) -> Unit) {
 private fun groups(text: String): String {
     val prefix = text.substringBefore(':')
     val body = text.substringAfter(':')
-    return "$prefix:\n" + body.chunked(6).chunked(8).joinToString("\n") { it.joinToString(" ") }
+    return "$prefix:\n" + body.chunked(6).chunked(4).joinToString("\n") { it.joinToString(" ") }
 }
 
 /** Restoration from a recovery sheet and an untrusted node. */
 @Composable
-private fun Restore(core: Core, onError: (String?) -> Unit) {
+fun RestoreScreen(core: Core, nav: Nav) {
+    val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var text by remember { mutableStateOf("") }
+    var scanning by remember { mutableStateOf(false) }
     var dir by remember { mutableStateOf(File(Environment.getExternalStorageDirectory(), "Restauration").path) }
     var started by remember { mutableStateOf(false) }
-    Section(stringResource(R.string.restore_title)) {
-        Text(stringResource(R.string.restore_text), style = MaterialTheme.typography.bodySmall)
-        ScanButton { text = it }
-        OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.restore_sheet)) }, minLines = 3)
-        OutlinedTextField(dir, { dir = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.restore_dir)) })
-        Button(enabled = text.isNotBlank(), onClick = {
-            scope.launch {
-                runCatching { core.api("POST", "/restore", JSONObject().put("sheet", text).put("dir", dir)) }
-                    .onSuccess { started = true; onError(null) }.onFailure { onError(it.message) }
+    var error by remember { mutableStateOf<String?>(null) }
+    Page(stringResource(R.string.restore_title), onBack = nav::back) { padding ->
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(padding).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            if (started) {
+                Group { Item(stringResource(R.string.restore_started_title), stringResource(R.string.restore_started),
+                    icon = { Badge(Glyphs.Check, Tone.GOOD) }) }
+                Button(onClick = { nav.home() }, Modifier.fillMaxWidth()) { Text(stringResource(R.string.done)) }
+                return@Column
             }
-        }) { Text(stringResource(R.string.restore_start)) }
-        if (started) Text(stringResource(R.string.restore_started), color = MaterialTheme.colorScheme.primary)
+            Text(stringResource(R.string.restore_text), style = MaterialTheme.typography.bodyLarge)
+            if (scanning) {
+                WithCamera { QrScanner({ text = it; scanning = false }, Modifier.fillMaxWidth()) }
+                TextButton(onClick = { scanning = false }) { Text(stringResource(R.string.cancel)) }
+            } else {
+                OutlinedButton(onClick = { scanning = true }, Modifier.fillMaxWidth()) { Text(stringResource(R.string.restore_scan)) }
+            }
+            OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.restore_sheet)) }, minLines = 3)
+            OutlinedTextField(dir, { dir = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.restore_dir)) })
+            Permissions(compact = true, only = setOf("files"))
+            ErrorText(error)
+            Button(enabled = text.isNotBlank(), modifier = Modifier.fillMaxWidth(), onClick = {
+                scope.launch {
+                    error = null
+                    runCatching { core.api("POST", "/restore", JSONObject().put("sheet", text).put("dir", dir)) }
+                        .onSuccess { started = true }.onFailure { error = friendly(ctx, it) }
+                }
+            }) { Text(stringResource(R.string.restore_start)) }
+        }
     }
 }

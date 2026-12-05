@@ -621,3 +621,35 @@ Chacun a son test (`core/node/redial_test.go`), qui échoue sans la correction.
   de forme invalide (type, appareil) est écarté.
 - Version de protocole 2, pour les deux nouveaux messages. La version 1 n'est plus acceptée :
   elle ne passait déjà plus le préambule (D37).
+
+## D39 — Refonte de l'interface Android (2026-12-05)
+
+- Constat, au premier essai sur un vrai téléphone : « le scan pour ajouter un appareil ne semble
+  pas fonctionner ». Le code était lu, puis plus rien ne se voyait : la caméra se fermait, la
+  connexion durait jusqu'à 30 s sans indicateur, et l'échec (en anglais, technique) s'affichait
+  en bas d'un écran qui mélangeait « rejoindre un groupe » et « ajouter un appareil ». En
+  amont, l'analyse d'image en 640×480 par défaut lit mal un code d'appairage, dense (adresses
+  et jeton), affiché sur un écran.
+- Scanner : analyse en 1600×1200 au plus, décodage insistant, code clair sur fond sombre lu
+  aussi (`hlekkrctl pair` dans un terminal clair) ; un code qui n'est pas de l'application est
+  signalé et le scan continue. Un code lu se suffit à lui-même : la connexion démarre, avec sa
+  progression, puis son résultat ; un lien ouvert d'ailleurs demande confirmation. Le scanner
+  accepte aussi le code `join` d'un appareil sans écran, que le téléphone adopte.
+- Les erreurs du cœur restent en anglais (journaux, CLI) ; l'application traduit celles sur
+  lesquelles on peut agir (code refusé, appareil injoignable, chaîne invalide, droits) et montre
+  le message d'origine en petit, pour un rapport de bogue.
+- Structure : quatre onglets inchangés ; les écrans au-dessus (dossier, appairage, formulaires,
+  fiche) forment une pile, avec barre de titre et flèche de retour, sans la barre d'onglets. Les
+  erreurs d'une action passent par un message en bas de l'écran (snackbar), plus en bas de page.
+- Écran État : une phrase et une couleur pour l'état, le dernier échange plutôt que « 0 appareil
+  connecté » (un téléphone ne se connecte que pour échanger), puis ce qui attend la personne :
+  autorisations manquantes, dossiers proposés, problèmes avec leur action. L'identifiant de
+  l'appareil passe dans Appareils, la version dans Réglages.
+- Une autorisation est demandée là où elle bloque (accès aux fichiers pour accepter un dossier,
+  caméra pour scanner), pas seulement dans Réglages.
+- Icônes dessinées dans l'application (`ui/Icons.kt`), sans bibliothèque d'icônes : pas de
+  dépendance ni de licence de plus. Couleurs dynamiques d'Android ; à défaut, le turquoise du
+  logo. Dates relatives formatées en français par l'application : celles d'Android suivent la
+  langue du système, et donnaient « Vu Yesterday » sur un téléphone en anglais.
+- Sécurité : captures d'écran bloquées pendant l'affichage de la fiche de secours ; lien
+  d'appairage copié comme contenu sensible ; code annulé en quittant l'écran qui l'affiche.

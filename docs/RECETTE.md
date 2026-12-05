@@ -663,3 +663,34 @@ notifications d'Omarchy ne donne pas d'historique en ligne de commande.
 Une seule chose a surpris : la corbeille est horodatée en UTC (`20261205-144723` pour un
 événement de 15 h 47 à Paris), comme les copies de conflit, et la documentation ne le disait pas.
 Le README le précise désormais.
+
+## Nœud non fiable réel, version 0.7.0 (2026-12-05)
+
+Une VM Ubuntu 24.04 x86_64, sur un autre réseau que les portables, jointe par un VPN. Binaires
+0.7.0 identiques à ceux des portables, service utilisateur avec `linger` (`docs/PIVOT.md`).
+Côté VM `hlekkrctl join`, côté portable `hlekkrctl adopt CODE --trust untrusted --folder test`.
+
+| Vérification | Résultat |
+|---|---|
+| Adoption | « adopté, non fiable » ; les deux portables la voient connectée, non fiable |
+| Dossier gardé | coffre chiffré de 10 entrées (3 suppressions) et 9 blocs, « aucune clé ici » |
+| Délai | un fichier créé sur un portable arrive dans le coffre en 1,3 s |
+| Rien en clair | noms de fichiers, textes et libellé du dossier cherchés dans les données de la VM : absents |
+| Fiche de secours | le portable affiche « fiche de secours à imprimer », comme prévu |
+
+## Interface Android refaite (D39, 2026-12-05)
+
+Sur l'émulateur (Android 16, téléphone 1080×2400), chaque écran parcouru avant et après :
+État, Dossiers, détail d'un dossier, Appareils, Ajouter un appareil, Montrer un code, Réglages,
+scanner (caméra simulée, cadre de visée).
+
+| Parcours | Résultat |
+|---|---|
+| Lien d'appairage ouvert depuis ailleurs, vers une adresse qui ne répond pas (192.0.2.1) | demande de confirmation ; « Connexion à JAE2-NY… » pendant l'attente ; au bout de 30 s, « L'appairage n'a pas abouti », la raison en français, le message du cœur en petit, **Réessayer** et **Scanner un autre code** |
+| Montrer un code | code en pleine luminosité, temps restant décompté, lien copiable |
+| Dates relatives sur un émulateur en anglais | « Dernier échange hier », plus « Yesterday » |
+
+Non vérifié : la lecture d'un vrai code par la caméra du téléphone. Le premier essai, avant la
+refonte, n'avait rien montré de visible ; il est à refaire sur le Pixel 8.
+
+`make check` ; compilation de l'APK ; textes de l'interface tous définis et tous utilisés.

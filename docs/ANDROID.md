@@ -21,11 +21,13 @@ adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 Android 11 ou plus récent. Il faut le SDK Android et le NDK (voir `CLAUDE.md`, section
 Environnement).
 
-Au premier lancement, onglet **Réglages** :
+Au premier lancement, l'onglet **État** liste les autorisations qui manquent, chacune avec son
+bouton **Autoriser** ; l'onglet **Réglages** les montre toutes, avec leur état :
 
 - **Accès aux fichiers** : nécessaire pour lire `DCIM/Camera` et tout dossier synchronisé ;
-- **Optimisation de la batterie** : à désactiver pour cette application, sinon Android retarde ou
-  interdit les envois en arrière-plan ;
+  l'application le redemande là où il bloque (accepter un dossier, sauvegarder les photos) ;
+- **Activité en arrière-plan** (exemption d'optimisation de la batterie) : sans elle, Android
+  retarde ou interdit les envois en arrière-plan ;
 - **Notifications** : une notification « Synchronisation en cours » s'affiche pendant un
   transfert en arrière-plan, et seulement pendant celui-ci. Un réveil qui ne trouve rien à
   échanger ne se voit pas.
@@ -38,10 +40,17 @@ Sur l'ordinateur ou le pivot :
 hlekkrctl pair --trust trusted
 ```
 
-Sur le téléphone, onglet **Appareils**, « Ajouter un appareil », puis « Scanner un code ». On
-peut aussi coller la chaîne `hlekkr://pair?…`, ou ouvrir ce lien sur le téléphone : l'écran
-d'appairage s'ouvre avec la chaîne déjà remplie, et « Rejoindre » appaire. Le code vaut
-5 minutes et ne sert qu'une fois.
+Sur le téléphone, onglet **Appareils**, **Ajouter un appareil**, puis **Scanner son code** :
+dès que la caméra lit le code, le téléphone se connecte, et l'écran le montre (« Connexion à
+PD4E-X3… », jusqu'à 30 secondes), puis le résultat : les dossiers que l'ordinateur propose, à
+accepter tout de suite, ou la raison de l'échec en clair (code expiré ou déjà utilisé, appareil
+injoignable) avec **Réessayer**. On peut aussi saisir ou coller la chaîne `hlekkr://pair?…`
+(« Saisir ou coller le code »), ou ouvrir ce lien sur le téléphone : l'application demande alors
+confirmation avant de rejoindre. Le code vaut 5 minutes et ne sert qu'une fois.
+
+Le scanner lit aussi un code clair sur fond sombre (`hlekkrctl pair` dans un terminal clair), et
+le code `hlekkr://join?…` d'un appareil sans écran (`hlekkrctl join`) : le téléphone l'ajoute
+alors au groupe, en choisissant son niveau de confiance et les dossiers à lui confier.
 
 Le téléphone n'écoute pas : c'est toujours lui qui appelle. Un ordinateur derrière un pare-feu
 (ufw sur Omarchy) ne le laisse entrer que si son port est ouvert, de préférence au seul réseau
@@ -49,14 +58,16 @@ local : `sudo ufw allow from 192.168.1.0/24 to any app hlekkr`. Avec un pivot, r
 sur les ordinateurs. Entre ordinateurs d'un même réseau, rien à ouvrir non plus
 (`docs/PROTOCOL.md`, traversée des pare-feu).
 
-Pour ajouter un appareil depuis le téléphone, le même écran affiche un code, en choisissant le
-niveau de confiance (de confiance, ou nœud non fiable qui ne voit que du chiffré) et les
-dossiers à partager.
+Pour qu'un autre appareil scanne le téléphone, **Ajouter un appareil**, **Montrer un code** :
+choisir le niveau de confiance (de confiance, ou nœud non fiable qui ne voit que du chiffré) et
+les dossiers à partager, puis **Afficher le code**. L'écran passe en pleine luminosité tant que
+le code est affiché, avec le temps qui lui reste ; il annonce l'appareil qui l'a utilisé, et
+quitter l'écran annule le code.
 
 ## Sauvegarder les photos
 
-Onglet **Dossiers**, « Sauvegarder les photos » : cochez les appareils qui recevront les photos,
-puis confirmez. Le dossier `DCIM/Camera` est alors envoyé, sans jamais rien recevoir ni
+Onglet **Dossiers**, **Sauvegarder les photos** : les appareils de confiance sont cochés
+d'avance, décochez ceux qui ne doivent pas recevoir les photos, puis confirmez. Le dossier `DCIM/Camera` est alors envoyé, sans jamais rien recevoir ni
 supprimer sur le téléphone (envoi seul).
 
 Sur l'appareil qui reçoit, le dossier apparaît comme proposé (`hlekkrctl status`) ; on l'accepte
@@ -75,37 +86,39 @@ vidéo) attend le Wi-Fi : voir « Données mobiles » ci-dessous.
 ## Recevoir des dossiers
 
 Un dossier partagé avec le téléphone depuis un autre appareil apparaît comme proposé, dans les
-onglets **État** et **Dossiers**. « Accepter » ouvre un formulaire :
+onglets **État** et **Dossiers**. **Accepter** montre ce qui sera fait, et un second
+**Accepter** suffit ; chaque choix se change d'un geste :
 
-- **dossier sur ce téléphone** : par défaut à la racine du stockage partagé, sous le nom du
-  dossier (`/storage/emulated/0/Documents` pour « Documents ») ; s'il existe déjà, son contenu
-  est fusionné avec celui des autres appareils ;
-- **sens** : envoi et réception (par défaut), réception seule (les changements faits sur le
-  téléphone ne partent pas ; ils sont comptés dans le détail du dossier), ou envoi seul ;
-- **réseau** : voir ci-dessous.
+- **emplacement** : par défaut à la racine du stockage partagé, sous le nom du dossier
+  (« Stockage interne › Documents » pour « Documents ») ; **Modifier** permet de saisir un autre
+  chemin ; s'il existe déjà, son contenu est fusionné avec celui des autres appareils ;
+- **options** : le **sens**, envoi et réception (par défaut), réception seule (les changements
+  faits sur le téléphone ne partent pas ; ils sont comptés dans le détail du dossier) ou envoi
+  seul, et le **réseau** (voir ci-dessous).
 
-« Nouveau dossier », en bas de l'onglet Dossiers, partage un dossier du téléphone avec les
-appareils choisis ; ils le voient proposé à leur tour.
+Le bouton flottant **Nouveau dossier** de l'onglet Dossiers partage un dossier du téléphone
+avec les appareils choisis ; ils le voient proposé à leur tour.
 
 Les fichiers arrivent au réveil suivant, au plus 15 minutes après leur modification ailleurs,
-même écran éteint et téléphone en veille profonde, ou tout de suite avec « Synchroniser
-maintenant ». Ce délai suppose l'exemption d'optimisation de la batterie : sans elle, Android
+même écran éteint et téléphone en veille profonde, ou tout de suite avec le bouton de
+synchronisation en haut de l'onglet État. Ce délai suppose l'exemption d'optimisation de la batterie : sans elle, Android
 peut retarder le réveil et couper le réseau en veille.
 
 ## Données mobiles
 
 Un Wi-Fi facturé (partage de connexion d'un autre téléphone) compte comme des données mobiles.
-Dans le détail de chaque dossier, section **Réseau** :
+Dans le détail de chaque dossier, la ligne **Réseau** résume la règle en une phrase ; la
+toucher propose les choix en une seule liste :
 
 - **Wi-Fi seulement** : rien ne s'échange en données mobiles ; le dossier affiche « En attente du
   Wi-Fi » ;
-- sinon, **taille maximale par fichier en données mobiles** (sans limite, 5, 25 ou 100 Mo) : les
-  fichiers plus gros attendent le Wi-Fi, dans les deux sens, et le dossier l'indique (« 1
-  fichier(s) de plus de 25 Mo attendent le Wi-Fi »). Les autres appareils le savent et ne
-  réclament pas ces fichiers au téléphone en attendant.
+- **Wi-Fi, et données mobiles jusqu'à 5, 25 ou 100 Mo par fichier**, ou **sans limite** : les
+  fichiers plus gros attendent le Wi-Fi, dans les deux sens, et le dossier l'indique (« 1 fichier
+  de plus de 25 Mo attend le Wi-Fi »). Les autres appareils le savent et ne réclament pas ces
+  fichiers au téléphone en attendant.
 
 Onglet **Réglages**, **Données mobiles** : ce que l'application a échangé ce mois-ci hors Wi-Fi,
-et un **plafond mensuel** facultatif. Une fois atteint, plus rien ne s'échange en données mobiles
+et le **plafond mensuel** facultatif, à choisir en touchant la ligne. Une fois atteint, plus rien ne s'échange en données mobiles
 jusqu'au mois suivant (« Plafond mensuel de données mobiles atteint » dans l'onglet État) ; le
 Wi-Fi n'est ni compté ni bloqué. Le compte est celui de l'application, pas celui de l'opérateur,
 et le plafond peut être dépassé de ce qui était en cours de transfert (quelques Mo).
@@ -115,21 +128,23 @@ et le plafond peut être dépassé de ce qui était en cours de transfert (quelq
 Quand un fichier a été modifié à deux endroits avant que les appareils ne se parlent, les deux
 versions sont gardées : la plus récente sous le nom du fichier, l'autre en copie de conflit. Le
 détail du dossier montre chaque conflit, avec la taille, la date et l'appareil de chaque
-version, et trois choix : **garder le fichier**, **garder la copie** ou **garder les deux** (la
-copie perd alors son marqueur de conflit). La version écartée va dans la corbeille du dossier
+version, et trois choix : garder **le fichier**, **la copie** ou **les deux** (la copie perd
+alors son marqueur de conflit). La version écartée va dans la corbeille du dossier
 (`.hlekkr/trash/`), jamais supprimée.
 
 Le même écran liste les fichiers en erreur (nom refusé par le téléphone, droits, stockage
 plein…), avec le message et depuis quand. Un nom avec `" * : < > ? \ |`, permis sous Linux, ne
 peut pas exister sur le stockage du téléphone : renommez le fichier sur l'autre appareil.
 L'écran montre aussi les suppressions massives qui attendent votre confirmation. Dans l'onglet
-État, un problème lié à un dossier a un bouton **Ouvrir le dossier**.
+État, un problème lié à un dossier a un bouton **Ouvrir le dossier**, et la fiche de secours à
+imprimer un bouton **Créer la fiche**. Les actions moins courantes du dossier (suspendre,
+arrêter la synchronisation, avec confirmation) sont dans son menu ⋮.
 
 ## Savoir ce qui est sauvegardé
 
 Le détail du dossier indique pour chaque photo « Sauvegardée sur N appareils », en précisant
 combien sont des nœuds non fiables (ils gardent une copie chiffrée, utile avec la fiche de
-secours). Le résumé en tête compte les photos :
+secours). Le résumé **Sauvegarde**, une barre et sa légende, compte les photos :
 
 - sur au moins un appareil de confiance ;
 - sur des nœuds non fiables seulement ;
@@ -140,9 +155,11 @@ transfert ne compte pas encore, et une copie déjà reçue compte même si l'app
 
 ## Fiche de secours
 
-Onglet **Réglages** : « Créer une fiche » affiche la fiche de secours des dossiers gardés par un
-nœud non fiable (texte et QR code), à imprimer et ranger hors ligne. « Restaurer depuis une
-fiche » scanne ou colle une fiche, puis restaure chaque dossier dans un sous-dossier vide.
+Onglet **Réglages**, **Fiche de secours** : **Créer la fiche** affiche la fiche des dossiers
+gardés par un nœud non fiable (texte et QR code), à imprimer et ranger hors ligne ; les captures
+d'écran sont bloquées sur cet écran. **Restaurer depuis une fiche** (aussi proposé sur l'écran
+État d'un téléphone qui n'est encore relié à rien) scanne ou colle une fiche, puis restaure
+chaque dossier dans un sous-dossier vide.
 Voir `docs/NOEUD-NON-FIABLE.md`.
 
 ## Licences

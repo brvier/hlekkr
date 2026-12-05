@@ -584,3 +584,40 @@ Chacun a son test (`core/node/redial_test.go`), qui échoue sans la correction.
 - Vérification : `TestFirewallTraversal` fait tourner deux nœuds dans un espace de noms réseau
   (`unshare -rn`) où nftables ignore toute nouvelle connexion entrante : appairage, puis
   synchronisation d'un fichier. Ignoré sans `unshare` ni `nft`.
+
+## D38 — Problèmes partagés dans le groupe (2026-12-05)
+
+- Demande : voir depuis un portable les erreurs des autres appareils, dont certains (pivot, nœud
+  non fiable) n'ont pas d'écran et ne sont surveillés par personne.
+- Chaque appareil envoie la liste de ses problèmes (`ProblemReport`, `docs/PROTOCOL.md`) à ses
+  appareils de confiance connectés : à l'ouverture de session, puis quand elle change. Elle est
+  recalculée après les événements, au plus toutes les 10 s, et chaque minute sans événement pour
+  les états qui ne dépendent que du temps (appareil absent).
+- Les appareils de confiance gardent la dernière liste de chaque appareil et la relaient : le
+  portable voit les problèmes du téléphone par le pivot, sans jamais joindre le téléphone. Une
+  liste n'est relayée que si elle est nouvelle, ce qui arrête la propagation (comme les
+  déclarations). Seule l'horloge de l'appareil d'origine date sa liste : le décalage d'horloge
+  entre appareils n'a pas d'effet ; une horloge qui recule ne bloque pas les listes suivantes
+  (l'horodatage de la dernière est conservé dans `state.json`).
+- Jamais vers un nœud non fiable : les problèmes nomment des fichiers. Un nœud non fiable envoie
+  les siens (bloc abîmé sur son disque…) ; un appareil de confiance ne les accepte de lui que
+  s'ils sont les siens, et les relaie.
+- Pas de signature par l'appareil d'origine : la session qui apporte la liste l'authentifie, et
+  seul un appareil de confiance peut relayer la liste d'un autre. Un appareil de confiance
+  pourrait inventer les problèmes d'un autre ; il a déjà les fichiers et les clés.
+- Affichage : les problèmes de l'appareil, puis ceux des autres, avec le nom de l'appareil qui
+  les signale et l'heure de sa liste. Sont omis : un problème qui porte sur cet appareil-ci (le
+  pivot le trouve absent, or il est là) ; un problème déjà affiché qui porte sur un autre
+  appareil ou sur ce que tous les appareils d'un dossier partagent (conflit, fiche de secours).
+  Les problèmes des autres comptent dans l'état global et produisent une notification de bureau.
+- La liste d'un appareil absent reste affichée, datée : c'est son dernier état connu, et
+  l'absence elle-même produit `stale-device`.
+- Actions : celles qui agissent sur les fichiers ou les clés restent sur l'appareil concerné.
+  Un avertissement à effacer peut l'être d'un autre appareil (`DismissProblems`, `hlekkrctl
+  dismiss … --source APPAREIL`), directement ou par un appareil de confiance connecté aux deux :
+  sinon un avertissement du pivot resterait affiché partout jusqu'à une connexion ssh.
+- Bornes : 200 problèmes par liste, erreurs d'abord ; au-delà, le dernier
+  (`problems-truncated`) donne le nombre omis. Message 1 Kio, nom de fichier 4 Kio ; un problème
+  de forme invalide (type, appareil) est écarté.
+- Version de protocole 2, pour les deux nouveaux messages. La version 1 n'est plus acceptée :
+  elle ne passait déjà plus le préambule (D37).

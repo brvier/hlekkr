@@ -345,6 +345,10 @@ Chaque condition produit un événement, un état `warning` ou `error`, et une n
 - clé de dossier à renouveler après la révocation d'un appareil de confiance ;
 - aucune fiche de secours produite alors qu'un dossier est confié à un nœud non fiable.
 
+Les problèmes d'un appareil se voient aussi depuis ses appareils de confiance, qui se les
+relaient : un pivot ou un nœud non fiable sans écran est surveillé depuis le portable ou le
+téléphone, avec le nom de l'appareil qui signale le problème (`docs/DECISIONS.md` D38).
+
 ### Plugin Quickshell (Omarchy)
 
 - Plugin du shell Omarchy, installable par dépôt git. **Lire le format réel des plugins sur la

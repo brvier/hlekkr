@@ -55,6 +55,9 @@ type Options struct {
 	HubCheckInterval time.Duration
 	// Limiter bounds incoming handshakes (default transport.NewLimiter).
 	Limiter *transport.Limiter
+	// ReportInterval is the shortest delay between two lists of this
+	// device's problems for the group (default DefaultReportInterval).
+	ReportInterval time.Duration
 }
 
 // Node is a running device.
@@ -99,6 +102,15 @@ type Node struct {
 	// reported, oldest first: a statement relayed again stays quiet.
 	ignoredStatements []string
 	keyRotation       map[string]rotationNeed
+
+	// Problems shared within the group (problems.go): own is this device's
+	// last list (ownKey its encoding, ownGenerated its time, kept across
+	// restarts), remote the last list of each other device.
+	own          *pb.ProblemReport
+	ownKey       []byte
+	ownGenerated int64
+	remote       map[identity.DeviceID]*remoteReport
+	reportKick   chan struct{}
 
 	connMu sync.Mutex // serializes session registration (deduplication)
 
@@ -154,6 +166,9 @@ func New(opts Options) (*Node, error) {
 	if opts.Limiter == nil {
 		opts.Limiter = transport.NewLimiter()
 	}
+	if opts.ReportInterval == 0 {
+		opts.ReportInterval = DefaultReportInterval
+	}
 	cfg, err := config.Load(opts.Paths.ConfigFile)
 	if err != nil {
 		return nil, err
@@ -182,6 +197,8 @@ func New(opts Options) (*Node, error) {
 		callbacks:     map[string]time.Time{},
 		callbacksBusy: map[string]bool{},
 		hubKick:       make(chan struct{}, 1),
+		remote:        map[identity.DeviceID]*remoteReport{},
+		reportKick:    make(chan struct{}, 1),
 	}
 	n.tokens = pairing.NewTokens(n.now)
 	n.mobileCap.Store(cfg.Device.MobileDataCap)
@@ -291,9 +308,10 @@ func (n *Node) Start(ctx context.Context) error {
 	n.wg.Add(2)
 	go n.housekeeping()
 	go n.mobileLoop()
-	n.wg.Add(2)
+	n.wg.Add(3)
 	go n.hubLoop()
 	go n.ddnsLoop()
+	go n.reportLoop()
 	n.startDiscovery(cfg)
 	n.publish(model.Event{Type: "started", Device: n.id.ID.String(), Message: brand.Version})
 	return nil
@@ -687,6 +705,10 @@ type persisted struct {
 	Recovery [][]byte `json:"recovery,omitempty"`
 	// MobileData: bytes exchanged on metered networks this month.
 	MobileData *MobileData `json:"mobileData,omitempty"`
+	// Remote: the last list of problems of each other device;
+	// ReportGenerated: the time of this device's last list (problems.go).
+	Remote          map[string]*remoteReport `json:"remote,omitempty"`
+	ReportGenerated int64                    `json:"reportGenerated,omitempty"`
 }
 
 func (n *Node) statePath() string { return filepath.Join(n.paths.StateDir, "state.json") }
@@ -732,6 +754,12 @@ func (n *Node) loadState() {
 	if md := p.MobileData; md != nil {
 		n.mobile.month, n.mobile.used = md.Month, md.Used
 	}
+	for s, r := range p.Remote {
+		if id, err := identity.ParseDeviceID(s); err == nil && r != nil {
+			n.remote[id] = r
+		}
+	}
+	n.ownGenerated = p.ReportGenerated
 }
 
 func (n *Node) saveState() {
@@ -764,6 +792,15 @@ func (n *Node) saveState() {
 		}
 		p.Advertised[id.String()] = slices.Clone(a)
 	}
+	for id, r := range n.remote {
+		if p.Remote == nil {
+			p.Remote = map[string]*remoteReport{}
+		}
+		c := *r
+		c.Problems = slices.Clone(r.Problems)
+		p.Remote[id.String()] = &c
+	}
+	p.ReportGenerated = n.ownGenerated
 	n.mu.Unlock()
 	if month, used := n.mobile.get(n.now()); used > 0 {
 		p.MobileData = &MobileData{Month: month, Used: used}
@@ -800,6 +837,7 @@ func (n *Node) addNotice(p Problem) {
 	n.notices[noticeKey(p)] = p
 	n.mu.Unlock()
 	n.saveState()
+	signal(n.reportKick)
 }
 
 // Dismiss removes the notices matching kind and, when not empty, folder and
@@ -816,6 +854,7 @@ func (n *Node) Dismiss(kind, folder, device string) int {
 	n.mu.Unlock()
 	if removed > 0 {
 		n.saveState()
+		signal(n.reportKick)
 	}
 	return removed
 }

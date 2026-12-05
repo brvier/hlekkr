@@ -56,12 +56,21 @@ fun StatusScreen(core: Core, onPair: () -> Unit, onOpenFolder: (String) -> Unit,
         }
         val problems = st.optJSONArray("problems")?.objects().orEmpty()
         items(problems) { p ->
-            Section(label("problem_", p.optString("kind"))) {
+            // Another device's problem (a hub without a screen, say): its
+            // name, and when it made its list.
+            val source = p.optString("source")
+            val title = label("problem_", p.optString("kind"))
+            Section(if (source.isNotEmpty()) p.optString("sourceName").ifEmpty { source.take(7) } + " · " + title else title) {
                 val place = listOf(p.optString("folder"), p.optString("name")).filter { it.isNotEmpty() }.joinToString(" · ")
                 if (place.isNotEmpty()) Text(place, style = MaterialTheme.typography.labelMedium)
                 Text(p.optString("message"), style = MaterialTheme.typography.bodySmall)
+                if (source.isNotEmpty()) {
+                    ago(p.optString("reported"))?.let {
+                        Text(stringResource(R.string.reported, it), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
                 val folder = p.optString("folder")
-                if (folder.isNotEmpty() && p.optString("action") in setOf("rescan", "confirm-deletions", "resolve-conflict")) {
+                if (source.isEmpty() && folder.isNotEmpty() && p.optString("action") in setOf("rescan", "confirm-deletions", "resolve-conflict")) {
                     OutlinedButton(onClick = { onOpenFolder(folder) }) { Text(stringResource(R.string.open_folder)) }
                 }
                 if (p.optString("action") == "dismiss") {
@@ -69,7 +78,8 @@ fun StatusScreen(core: Core, onPair: () -> Unit, onOpenFolder: (String) -> Unit,
                         scope.launch {
                             runCatching {
                                 core.api("POST", "/problems/dismiss", JSONObject().put("kind", p.optString("kind"))
-                                    .put("folder", p.optString("folder")).put("device", p.optString("device")))
+                                    .put("folder", p.optString("folder")).put("device", p.optString("device"))
+                                    .put("source", source))
                             }.onFailure { error = it.message }
                         }
                     }) { Text(stringResource(R.string.dismiss)) }

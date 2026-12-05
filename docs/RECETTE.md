@@ -586,3 +586,55 @@ Le pivot vu de l'extérieur (`TestHubExposure`, à comparer au tableau de la pha
 secondes à 5 min 36 s, le temps du balayage nmap) ; `make build-arm64`, compilation Android et
 darwin ; plugin validé. Le banc `TestFirewallTraversal` tourne avec `make check` quand
 `unshare`, `ip` et `nft` sont là.
+
+## Problèmes partagés dans le groupe (D38, 2026-12-05)
+
+Demande : voir depuis le portable les erreurs des appareils que personne ne surveille.
+
+### Avec de vrais démons
+
+`TestHubProblemsSeenElsewhere` : un pivot dont l'adresse publique pointe vers un port fermé, et un
+portable connecté à lui.
+
+| Étape | Résultat |
+|---|---|
+| Le pivot signale `hub-unreachable` ; le portable s'y connecte | le problème apparaît chez le portable sous le nom du pivot, dans `hlekkrctl status --json` (`source`, `sourceName`, `reported`) et en texte |
+| Notification de bureau du portable | « pivot injoignable à son adresse publique (pivot) » |
+| `hlekkrctl dismiss hub-unreachable --source pivot` depuis le portable | 0 avertissement effacé : c'est un état du pivot, pas un avertissement, il reste |
+| Adresse publique corrigée sur le pivot, redémarré | le problème disparaît chez le portable |
+
+Sortie de `hlekkrctl status` sur le portable :
+
+```
+Problèmes (1) :
+  [attention] (pivot) pivot injoignable à son adresse publique — localhost:35297: dial tcp [::1]:35297: connect: connection refused
+      signalé par pivot (VVHQ-2C) le 2026-12-05 01:44:44
+```
+
+### Par les tests du cœur
+
+- `TestProblemsShared` : pivot, portable et téléphone ; le portable et le téléphone se
+  connaissent mais ne se joignent jamais. Le téléphone voit l'erreur du portable par le pivot ;
+  il efface l'avertissement du portable, la demande passe par le pivot, et l'avertissement
+  disparaît partout. Un problème qui porte sur le téléphone n'est pas montré au téléphone. Les
+  listes des autres survivent au redémarrage.
+- `TestProblemsUntrusted` : le nœud non fiable envoie ses problèmes, relayés au second appareil
+  de confiance ; il ne reçoit aucune liste ; une liste qu'il forge pour un autre appareil, et sa
+  demande d'effacement, sont ignorées.
+- `TestReportOrder` (une liste plus ancienne ou de même date ne remplace pas la plus récente),
+  `TestProblemsFromPB` (forme invalide écartée, textes coupés sur une limite de caractère),
+  `TestProblemsToPBTruncates` (erreurs d'abord, 200 au plus, le nombre omis en dernier),
+  `FuzzProblemsFromPB` (1 min, 840 000 listes) ; panneau (`problems reported by another
+  device`), notifications (le même problème sur un autre appareil est une autre notification).
+
+### Défauts trouvés et corrigés
+
+- `hlekkrctl status` faisait suivre l'action « fiche de secours » de `%!(EXTRA …)` : elle n'a pas
+  de paramètre, et elle était formatée comme les autres ;
+- un problème sans dossier ni appareil s'affichait avec un lieu vide (« … :  — message ») ;
+- `docs/PIVOT.md` décrivait encore le pivot d'avant le préambule (D37) : poignée de main offerte
+  à tout client TLS, `ssl/unknown` pour nmap.
+
+### Autres vérifications
+
+`make check` ; `make e2e` (13 min 29 s, quinze tests) ; compilation Android ; plugin validé.

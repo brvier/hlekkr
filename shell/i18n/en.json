@@ -35,6 +35,8 @@
   "problem.vault-unreadable": "Entries from an untrusted node unreadable here",
   "problem.restore-pending": "Restoration waiting for a node",
   "problem.mobile-data-cap": "Monthly mobile data cap reached",
+  "problem.problems-truncated": "More problems, not sent",
+  "problem.reported": "reported %1",
   "action.confirmDeletions": "Confirm the deletions",
   "action.rescan": "Rescan",
   "action.rotateKey": "Renew the folder key",

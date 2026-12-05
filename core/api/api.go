@@ -129,11 +129,13 @@ type ResolveRequest struct {
 	Keep string `json:"keep"`
 }
 
-// DismissRequest is the body of POST /problems/dismiss.
+// DismissRequest is the body of POST /problems/dismiss. Source is the
+// device whose notices these are, when not this one (problems it reported).
 type DismissRequest struct {
 	Kind   string `json:"kind"`
 	Folder string `json:"folder,omitempty"`
 	Device string `json:"device,omitempty"`
+	Source string `json:"source,omitempty"`
 }
 
 // ShareRequest is the body of POST /folders/{id}/devices.
@@ -373,7 +375,12 @@ func Handler(n *node.Node) http.Handler {
 			writeErr(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]int{"removed": n.Dismiss(req.Kind, req.Folder, req.Device)})
+		removed, err := n.DismissAt(req.Source, req.Kind, req.Folder, req.Device)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]int{"removed": removed})
 	})
 	mux.HandleFunc("POST /pairing", func(w http.ResponseWriter, r *http.Request) {
 		var req PairingRequest

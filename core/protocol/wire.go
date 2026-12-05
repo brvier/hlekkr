@@ -16,8 +16,8 @@ import (
 const (
 	// Version is the protocol version this build speaks; MinVersion the
 	// oldest it accepts. Negotiated in Auth (docs/CRYPTO.md §3).
-	Version    = 1
-	MinVersion = 1
+	Version    = 2
+	MinVersion = 2
 
 	// MaxMessageSize bounds a frame. A block response is at most 1 MiB of
 	// data; index updates are split well below this bound.

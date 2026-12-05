@@ -58,6 +58,13 @@ Nœud non fiable (`docs/CRYPTO.md` §6) :
 Chaque problème a `level` (`warning` ou `error`), `kind`, `message`, et selon le cas `folder`,
 `name`, `device`, `since` et `action` (la commande qui le résout).
 
+Les problèmes de cet appareil viennent d'abord, puis ceux que les autres appareils ont signalés
+(`DECISIONS.md` D38). Ces derniers ont en plus `source` (l'appareil qui a le problème),
+`sourceName` et `reported` (l'heure de sa liste) ; ils comptent dans `state`. De leurs actions,
+seule `dismiss` reste : elle passe par `POST /problems/dismiss` avec `source`. Un problème qui
+porte sur cet appareil-ci n'est pas repris, ni un problème déjà présent qui porte sur un appareil
+ou sur un conflit, une fiche de secours.
+
 | `kind` | Signification | `action` |
 |---|---|---|
 | `root-missing` | la racine du dossier n'existe plus (disque non monté ?) ; rien n'est propagé | — (le dossier reprend seul) |
@@ -81,6 +88,7 @@ Chaque problème a `level` (`warning` ou `error`), `kind`, `message`, et selon l
 | `no-recovery-sheet` | un nœud garde ce dossier, mais aucune fiche de secours ne couvre sa clé courante | `recovery-sheet` |
 | `restore-pending` | restauration commencée : ce nœud n'a pas encore accepté cet appareil | — |
 | `mobile-data-cap` | plafond mensuel de données mobiles atteint, sur données mobiles : plus rien ne s'échange avant le mois suivant ou un réseau non facturé | — |
+| `problems-truncated` | seulement chez un autre appareil : sa liste dépassait 200 problèmes ; `message` donne le nombre omis | — |
 
 ## Dossiers
 
@@ -118,7 +126,7 @@ entrées et ses blocs.
 | Route | Corps | Effet |
 |---|---|---|
 | `POST /conflicts/resolve` | `{"folder", "name", "keep"}` | `name` est la copie de conflit ; `keep` vaut `original`, `conflict` ou `both`. Ce qui est écarté va dans la corbeille ; `both` renomme la copie sans le marqueur de conflit. Répond `{"kept"}` |
-| `POST /problems/dismiss` | `{"kind", "folder"?, "device"?}` | efface les avertissements déjà lus de ce type ; répond `{"removed"}` |
+| `POST /problems/dismiss` | `{"kind", "folder"?, "device"?, "source"?}` | efface les avertissements déjà lus de ce type ; répond `{"removed"}`. Avec `source`, ceux de cet appareil-là : la demande lui est transmise, directement ou par un appareil de confiance connecté (erreur si aucun chemin), et ils disparaissent ici aussitôt |
 
 ## Appareils et appairage
 
@@ -168,6 +176,8 @@ Chaque événement a `id` (croissant), `type`, `time`, et selon le cas `folder`,
 - clés : `folder-key-received`, `folder-key-conflict`, `folder-key-rejected`,
   `key-rotation-needed`, `key-rotated` ;
 - pivot : `hub-unreachable`, `ddns-failed` ;
+- groupe : `remote-problems` (`device` : l'appareil dont la liste de problèmes a changé,
+  `message` : leur nombre) ;
 - nœud non fiable, côté appareil de confiance : `vault-tampered`, `vault-unreadable`,
   `vault-purge-requested`, `recovery-sheet-created`, `restore-started`,
   `restore-node-accepted` ;

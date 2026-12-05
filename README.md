@@ -27,7 +27,8 @@ sont prises avec le compte des appareils qui les gardent, nœud non fiable qui g
 chiffrées (fiche de secours, restauration), nœud pivot joignable depuis l'extérieur (Raspberry
 Pi, `linux/arm64`), appairage par QR code ou par chaîne, groupe d'appareils avec annonces et
 révocations signées, découverte sur le réseau local, traversée des pare-feu locaux (ufw) sans
-règle à ajouter, panneau Omarchy, notifications de bureau.
+règle à ajouter, problèmes de chaque appareil visibles depuis les autres (un pivot sans écran
+est surveillé depuis le portable), panneau Omarchy, notifications de bureau.
 
 ## Construire
 

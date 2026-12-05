@@ -52,10 +52,12 @@
     <string name="problem_no_recovery_sheet">Fiche de secours à imprimer</string>
     <string name="problem_restore_pending">Restauration en attente d\'un nœud</string>
     <string name="problem_mobile_data_cap">Plafond mensuel de données mobiles atteint</string>
+    <string name="problem_problems_truncated">Autres problèmes, non transmis</string>
 
     <string name="connected_devices">%1$d appareil(s) connecté(s) sur %2$d</string>
     <string name="sync_now">Synchroniser maintenant</string>
     <string name="dismiss">Effacer</string>
+    <string name="reported">Signalé %1$s</string>
     <string name="offered_folder">Dossier proposé : %1$s</string>
     <string name="offered_path">Il sera synchronisé dans %1$s.</string>
     <string name="accept">Accepter</string>

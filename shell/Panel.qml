@@ -306,8 +306,8 @@ Panel {
     property var problem: ({})
     glyph: problem.level === "error" ? Model.GLYPHS.error : Model.GLYPHS.warning
     glyphColor: problem.level === "error" ? root.urgent : root.foreground
-    title: Model.problemTitle(problem, root.tr) + (Model.problemWhere(problem, root.ov.devices) !== "" ? " — " + Model.problemWhere(problem, root.ov.devices) : "")
-    meta: problem.message || ""
+    title: Model.problemHeading(problem, root.ov.devices, root.tr)
+    meta: Model.problemMeta(problem, root.now, root.tr, root.fmt)
 
     Repeater {
       model: Model.problemActions(problem)

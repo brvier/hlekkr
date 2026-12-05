@@ -37,6 +37,12 @@ type Problem struct {
 	Message string    `json:"message"`
 	Action  string    `json:"action,omitempty"`
 	Since   time.Time `json:"since,omitzero"`
+	// Source is the device that has the problem when it is not this one,
+	// SourceName its name, Reported the time of its list (problems.go).
+	// Of its actions, only dismiss is offered here.
+	Source     string    `json:"source,omitempty"`
+	SourceName string    `json:"sourceName,omitempty"`
+	Reported   time.Time `json:"reported,omitzero"`
 }
 
 // Status is the global state for the API and the panel.
@@ -230,8 +236,28 @@ func (n *Node) Folders() []FolderStatus {
 	return out
 }
 
-// Status computes the global state and the list of problems.
+// Status computes the global state and the list of problems: this
+// device's, then those other devices reported.
 func (n *Node) Status() Status {
+	st, syncing := n.localStatus()
+	st.Problems = append(st.Problems, n.remoteProblems(st.Problems)...)
+	st.State = StateOK
+	if syncing {
+		st.State = StateSyncing
+	}
+	for _, p := range st.Problems {
+		if p.Level == StateError {
+			st.State = StateError
+			break
+		}
+		st.State = StateWarning
+	}
+	return st
+}
+
+// localStatus computes the global state with this device's problems only,
+// and whether a folder is syncing; the state itself is left to Status.
+func (n *Node) localStatus() (Status, bool) {
 	cfg := n.Config()
 	st := Status{
 		DeviceID: n.id.ID.String(), Name: cfg.Device.Name, Version: brand.Version,
@@ -369,19 +395,7 @@ func (n *Node) Status() Status {
 	n.hubProblems(cfg, now, add)
 	slices.SortFunc(notices, func(a, b Problem) int { return a.Since.Compare(b.Since) })
 	st.Problems = append(st.Problems, notices...)
-
-	st.State = StateOK
-	if syncing {
-		st.State = StateSyncing
-	}
-	for _, p := range st.Problems {
-		if p.Level == StateError {
-			st.State = StateError
-			break
-		}
-		st.State = StateWarning
-	}
-	return st
+	return st, syncing
 }
 
 func formatSince(t time.Time) string {

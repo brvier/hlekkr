@@ -417,6 +417,10 @@ plus récent, ou tout effacer. Il voit : identifiants opaques, identifiants de c
 fichiers, tailles, égalité de blocs, vecteurs de versions (donc quels appareils modifient et à quel
 rythme), horaires d'activité, identifiants des dossiers et des appareils.
 
+Il ne reçoit pas les listes de problèmes des appareils de confiance (`ProblemReport`,
+`docs/PROTOCOL.md`), qui nomment des fichiers. Il envoie la sienne ; un appareil de confiance ne
+l'accepte que si elle est la sienne, et refuse ses demandes d'effacement d'avertissements.
+
 ### 6.6 Changement de clé courante, renouvellement, purge
 
 Quand la clé courante d'un appareil de confiance change (renouvellement fait sur place, clé d'une

@@ -69,9 +69,14 @@ func TestNotifierNotifiesNewProblemsOnce(t *testing.T) {
 	nt.check(nil)                            // both gone
 	nt.check([]node.Problem{root})
 	nt.check([]node.Problem{root}) // back: notified again
+	// The same problem on another device is another notification.
+	remote := root
+	remote.Source, remote.SourceName = "PI", "pi"
+	nt.check([]node.Problem{root, remote})
+	nt.check([]node.Problem{root, remote})
 	b, _ := os.ReadFile(out)
 	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
-	if len(lines) != 3 {
+	if len(lines) != 4 || !strings.Contains(lines[3], "racine absente (disque non monté ?) (pi)") {
 		t.Fatalf("%d notifications: %q", len(lines), b)
 	}
 	if !strings.Contains(lines[0], "conflit") || !strings.Contains(lines[0], "docs/a.conflict-X.txt") ||

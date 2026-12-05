@@ -27,7 +27,7 @@ type notifier struct {
 }
 
 func problemKey(p node.Problem) string {
-	return p.Kind + "|" + p.Folder + "|" + p.Device + "|" + p.Name
+	return p.Kind + "|" + p.Folder + "|" + p.Device + "|" + p.Name + "|" + p.Source
 }
 
 func newNotifier(command string, log *slog.Logger) *notifier {
@@ -73,7 +73,12 @@ func (nt *notifier) check(problems []node.Problem) {
 		if p.Level == node.StateError {
 			urgency = "critical"
 		}
-		nt.send(urgency, brand.DisplayName+" : "+fr.Label(fr.Problem, p.Kind), body)
+		title := brand.DisplayName + " : " + fr.Label(fr.Problem, p.Kind)
+		if p.Source != "" {
+			// Reported by another device (a hub without a screen, say).
+			title += " (" + p.SourceName + ")"
+		}
+		nt.send(urgency, title, body)
 	}
 	for k := range nt.shown {
 		if !present[k] {

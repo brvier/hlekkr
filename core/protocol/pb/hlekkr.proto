@@ -25,6 +25,9 @@ message Message {
     Ping ping = 11;
     Close close = 12;
     VaultPurge vault_purge = 13;
+    // Protocol version 2.
+    ProblemReport problem_report = 14;
+    DismissProblems dismiss_problems = 15;
   }
 }
 
@@ -256,6 +259,43 @@ message VaultPurge {
   string folder = 1;
   uint32 generation = 2;
   bytes keep_key_id = 3;
+}
+
+// ---------------------------------------------------------------- problems
+
+// ProblemReport lists the problems a device sees (docs/PROTOCOL.md): sent to
+// trusted devices only, which relay it. The newest list of a device, by its
+// own clock, replaces the others.
+message ProblemReport {
+  // The device whose problems these are (32 bytes).
+  bytes device = 1;
+  // When it listed them, in Unix nanoseconds of its clock.
+  int64 generated = 2;
+  repeated Problem problems = 3;
+}
+
+message Problem {
+  string level = 1; // warning or error
+  string kind = 2;
+  string folder = 3;
+  string device = 4;
+  string name = 5;
+  string message = 6;
+  // Unix nanoseconds, 0 if none.
+  int64 since = 7;
+  // A notice: the device forgets it when asked (DismissProblems).
+  bool dismissable = 8;
+}
+
+// DismissProblems asks target to forget its notices of a kind, and of a
+// folder and a device when not empty. Accepted from a trusted device only;
+// a device that is not target passes it on to target when connected to it.
+message DismissProblems {
+  string kind = 1;
+  string folder = 2;
+  string device = 3;
+  // The device whose notices these are (32 bytes).
+  bytes target = 4;
 }
 
 // ---------------------------------------------------------------- recovery

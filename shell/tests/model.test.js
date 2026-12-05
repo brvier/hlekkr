@@ -83,6 +83,23 @@ test("problem titles and places", () => {
   assert.equal(Model.problemTitle({ kind: "new-kind" }, t), "new-kind")
 })
 
+test("problems reported by another device", () => {
+  const now = Date.parse("2026-12-05T12:00:00Z")
+  const remote = { level: "error", kind: "root-missing", folder: "photos", message: "folder root missing",
+    source: "PI1234567", sourceName: "pi", reported: "2026-12-05T11:55:00Z" }
+  assert.equal(Model.problemHeading(remote, overview.devices, t), "pi · Racine absente (disque non monté ?) — photos")
+  assert.equal(Model.problemMeta(remote, now, t), "folder root missing · signalé il y a 5 min")
+  // Rescanning there is not possible from here.
+  assert.deepEqual(Model.problemActions(remote), [])
+  const notice = { level: "warning", kind: "vault-tampered", folder: "docs", device: "VPS7654321", message: "x",
+    action: "dismiss", source: "PI1234567", sourceName: "pi", reported: "2026-12-05T11:00:00Z" }
+  assert.deepEqual(Model.problemActions(notice)[0].args,
+    ["dismiss", "vault-tampered", "--folder", "docs", "--device", "VPS7654321", "--source", "PI1234567"])
+  const local = overview.status.problems[1]
+  assert.equal(Model.problemHeading(local, overview.devices, t), "Racine absente (disque non monté ?) — photos")
+  assert.equal(Model.problemMeta(local, now, t), "folder root missing")
+})
+
 test("folder and device lines", () => {
   const f = overview.folders[0]
   assert.equal(Model.folderMeta(f, t), "3 à recevoir · 12 fichiers · 3.4 Mo")

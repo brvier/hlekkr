@@ -60,8 +60,9 @@ Appairage :
                                   adopte l'appareil qui a affiché CHAÎNE (join)
   pair cancel                     annule les jetons en cours
 
-  dismiss TYPE [--folder ID] [--device ID]
-                                  efface un avertissement déjà lu
+  dismiss TYPE [--folder ID] [--device APPAREIL] [--source APPAREIL]
+                                  efface un avertissement déjà lu (--source : celui
+                                  d'un autre appareil, qui l'efface chez lui)
   events [--follow] [--since N]   événements (une ligne JSON par événement avec --json)
   version
 
@@ -283,9 +284,25 @@ func (c *cli) status(ctx context.Context) error {
 		if where == "" && p.Device != "" {
 			where = shortID(p.Device)
 		}
-		fmt.Fprintf(c.out, "  [%s] %s : %s — %s\n", label(stateLabel, p.Level), label(problemLabel, p.Kind), where, p.Message)
+		source := ""
+		if p.Source != "" {
+			source = "(" + p.SourceName + ") "
+		}
+		if where != "" {
+			where = " : " + where
+		}
+		fmt.Fprintf(c.out, "  [%s] %s%s%s — %s\n", label(stateLabel, p.Level), source, label(problemLabel, p.Kind), where, p.Message)
+		if p.Source != "" {
+			fmt.Fprintf(c.out, "      signalé par %s (%s) le %s\n", p.SourceName, shortID(p.Source), p.Reported.Local().Format(time.DateTime))
+		}
 		if a, ok := fr.Action[p.Action]; ok {
-			fmt.Fprintf(c.out, "      action : "+a+"\n", p.Folder, p.Name, shortID(p.Device), p.Kind)
+			if strings.Contains(a, "%") {
+				a = fmt.Sprintf(a, p.Folder, p.Name, shortID(p.Device), p.Kind)
+			}
+			if p.Source != "" {
+				a += " --source " + shortID(p.Source)
+			}
+			fmt.Fprintf(c.out, "      action : %s\n", a)
 		}
 	}
 	return nil
@@ -663,7 +680,8 @@ func (c *cli) resolve(ctx context.Context, args []string) error {
 func (c *cli) dismiss(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("dismiss", flag.ContinueOnError)
 	folder := fs.String("folder", "", "dossier")
-	device := fs.String("device", "", "appareil")
+	device := fs.String("device", "", "appareil concerné")
+	source := fs.String("source", "", "appareil qui signale l'avertissement")
 	pos, err := parseInterleaved(fs, args)
 	if err != nil {
 		return err
@@ -671,14 +689,19 @@ func (c *cli) dismiss(ctx context.Context, args []string) error {
 	if len(pos) != 1 {
 		return errors.New("dismiss TYPE")
 	}
-	dev := *device
+	dev, src := *device, *source
 	if dev != "" {
 		if dev, err = c.resolveDevice(ctx, dev); err != nil {
 			return err
 		}
 	}
+	if src != "" {
+		if src, err = c.resolveDevice(ctx, src); err != nil {
+			return err
+		}
+	}
 	var res map[string]int
-	if err := c.c.Do(ctx, "POST", "/problems/dismiss", api.DismissRequest{Kind: pos[0], Folder: *folder, Device: dev}, &res); err != nil {
+	if err := c.c.Do(ctx, "POST", "/problems/dismiss", api.DismissRequest{Kind: pos[0], Folder: *folder, Device: dev, Source: src}, &res); err != nil {
 		return err
 	}
 	if c.json {

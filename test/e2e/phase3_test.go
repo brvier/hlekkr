@@ -248,6 +248,61 @@ func TestHubProblems(t *testing.T) {
 	waitNoProblem(t, h, "ddns-failed", "")
 }
 
+// TestHubProblemsSeenElsewhere: the problems of a hub, which has no screen,
+// show on the devices connected to it, in the status and as a desktop
+// notification naming the hub (docs/DECISIONS.md D38).
+func TestHubProblemsSeenElsewhere(t *testing.T) {
+	base := baseDir(t)
+	port, closed := portOf(t), portOf(t)
+	h := newDaemonWith(t, base, "pivot", hubConfig("pivot", port, "localhost:"+closed, ""), "", "-hub-check-interval", "1s")
+	laptop := newDaemon(t, base, "laptop")
+	waitFor(t, "hub-unreachable on the hub", 60*time.Second, func() bool { _, ok := h.problem("hub-unreachable", ""); return ok })
+
+	laptop.mustCtl("device", "add", h.id, "--name", "pivot", "--addr", "127.0.0.1:"+port)
+	h.mustCtl("device", "add", laptop.id, "--name", "laptop")
+	waitConnected(t, laptop, h)
+	label := "pivot injoignable à son adresse publique"
+	var p problemJSON
+	waitFor(t, "the hub's problem on the laptop", 30*time.Second, func() bool {
+		for _, q := range laptop.status().Problems {
+			if q.Kind == "hub-unreachable" && q.Source == h.id {
+				p = q
+				return true
+			}
+		}
+		return false
+	})
+	if p.SourceName != "pivot" || p.Level != "warning" || !strings.Contains(p.Message, closed) {
+		t.Fatalf("problem on the laptop: %+v", p)
+	}
+	if out := laptop.mustCtl("status"); !strings.Contains(out, "(pivot) "+label) || !strings.Contains(out, "signalé par pivot") {
+		t.Fatalf("laptop status:\n%s", out)
+	}
+	waitFor(t, "a notification on the laptop", 30*time.Second, func() bool {
+		return strings.Contains(laptop.notifications(), label+" (pivot)")
+	})
+	// Only notices are dismissed from afar: this one is a state, which stays.
+	if out := laptop.mustCtl("dismiss", "hub-unreachable", "--source", "pivot"); !strings.Contains(out, "0 avertissement") {
+		t.Fatalf("dismiss: %s", out)
+	}
+	t.Logf("laptop status:\n%s", laptop.mustCtl("status"))
+
+	// Fixed on the hub, gone on the laptop.
+	h.stop()
+	editConfig(t, h, func(cfg map[string]any) {
+		cfg["device"].(map[string]any)["public_address"] = "localhost:" + port
+	})
+	h.start()
+	waitFor(t, "the hub's problem gone on the laptop", 90*time.Second, func() bool {
+		for _, q := range laptop.status().Problems {
+			if q.Source == h.id {
+				return false
+			}
+		}
+		return true
+	})
+}
+
 func selfSigned(t *testing.T, cn string) tls.Certificate {
 	t.Helper()
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)

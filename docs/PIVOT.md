@@ -143,20 +143,29 @@ DNS dynamique : mis à jour (2026-12-03 22:09:58)
 - Pour tester à la main depuis l'extérieur (téléphone en 4G avec un client SSH, machine d'un
   proche) : `nc -vz maison.example.net 22100` doit répondre que le port est ouvert.
 
+Sans écran, le pivot n'est pas surveillé sur place : ses problèmes (celui-ci, un disque absent,
+un fichier en erreur…) s'affichent aussi sur les appareils de confiance connectés, dans
+`hlekkrctl status`, le panneau et le téléphone, sous son nom, avec une notification de bureau.
+Ses avertissements à effacer s'effacent de là : `hlekkrctl dismiss TYPE --source pivot`.
+
 ## Ce que voit quelqu'un d'autre
 
 Le port public est la seule surface exposée. Un inconnu qui s'y connecte :
 
-- n'obtient rien s'il ne parle pas TLS 1.3 avec l'échange de clés hybride post-quantique
-  `X25519MLKEM768` (pas de repli) ;
-- s'il le parle et présente un certificat quelconque, termine la poignée de main, lit un
-  certificat auto-signé sans aucun nom, puis n'obtient plus un octet et est déconnecté au bout de
-  10 s : le pivot attend que le client prouve son identité avant de révéler la sienne ;
-- un balayage de port avec détection de service (`nmap -sV`) voit `ssl/unknown` ;
+- n'obtient pas un octet s'il ne commence pas par le préambule de 32 octets, calculé à partir de
+  l'identifiant du pivot (`docs/CRYPTO.md` §2) : sans cet identifiant, pas même la poignée de
+  main TLS ; la connexion est fermée ;
+- s'il connaît l'identifiant, il doit encore parler TLS 1.3 avec l'échange de clés hybride
+  post-quantique `X25519MLKEM768` (pas de repli) ; avec un certificat quelconque, il termine la
+  poignée de main, lit un certificat auto-signé sans aucun nom, puis n'obtient plus rien et est
+  déconnecté au bout de 10 s : le pivot attend que le client prouve son identité avant de
+  révéler la sienne ;
+- un balayage de port avec détection de service (`nmap -sV`) voit `unknown` ;
 - au-delà de 10 connexions d'une même adresse (renouvelées d'une toutes les 2 s) ou de 4
-  poignées de main simultanées, la connexion est fermée avant la poignée de main. Le nombre de
+  poignées de main simultanées, la connexion est fermée avant toute lecture. Le nombre de
   connexions ainsi refusées apparaît dans `hlekkrctl status`.
 
-Ce qu'il apprend malgré tout : qu'un serveur TLS 1.3 post-quantique écoute sur ce port, et la clé
-publique Ed25519 de son certificat (stable d'un redémarrage à l'autre). Ce n'est pas l'identifiant
-de l'appareil, qui dépend aussi de sa clé ML-DSA, jamais montrée à un inconnu.
+Ce qu'il apprend malgré tout : qu'un port TCP est ouvert. Celui qui connaît l'identifiant du
+pivot (un appareil du groupe, ou qui a vu un code d'appairage) apprend en plus la clé publique
+Ed25519 de son certificat, stable d'un redémarrage à l'autre ; la clé ML-DSA n'est jamais
+montrée avant que le client ait prouvé son identité.

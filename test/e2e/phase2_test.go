@@ -18,6 +18,7 @@ import (
 
 type problemJSON struct {
 	Level, Kind, Folder, Device, Name, Message, Action string
+	Source, SourceName                                 string
 }
 
 type statusJSON struct {

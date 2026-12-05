@@ -34,6 +34,7 @@ var Problem = map[string]string{
 	"no-recovery-sheet":     "fiche de secours à imprimer",
 	"restore-pending":       "restauration en attente d'un nœud",
 	"mobile-data-cap":       "plafond mensuel de données mobiles atteint",
+	"problems-truncated":    "autres problèmes, non transmis",
 }
 
 // Action is the command that resolves a problem; %[1]s is the folder,
@@ -71,6 +72,7 @@ var Event = map[string]string{
 	"recovery-sheet-created": "fiche de secours créée",
 	"restore-started":        "restauration commencée",
 	"device-restored":        "appareil restauré depuis une fiche de secours",
+	"remote-problems":        "problèmes signalés par un autre appareil",
 }
 
 // Label returns m[k], or k itself.

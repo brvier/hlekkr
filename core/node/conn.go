@@ -412,10 +412,14 @@ func (n *Node) startSession(c *transport.Conn, outgoing bool) *protocol.Session 
 	if outgoing {
 		n.restoreAccepted(id)
 	}
-	n.wg.Add(1)
+	n.wg.Add(2)
 	go func() {
 		defer n.wg.Done()
 		n.announceKnown()
+	}()
+	go func() {
+		defer n.wg.Done()
+		n.sendReports(id, s)
 	}()
 	n.wg.Add(1)
 	go func() {
@@ -437,6 +441,14 @@ func (n *Node) startSession(c *transport.Conn, outgoing bool) *protocol.Session 
 type sessionHandler struct{ n *Node }
 
 func (h sessionHandler) OnMessage(s *protocol.Session, m *pb.Message) error {
+	switch b := m.Body.(type) {
+	case *pb.Message_ProblemReport:
+		h.n.receiveReport(s.DeviceID(), b.ProblemReport)
+		return nil
+	case *pb.Message_DismissProblems:
+		h.n.receiveDismiss(s.DeviceID(), b.DismissProblems)
+		return nil
+	}
 	return h.n.model.OnMessage(s, m)
 }
 

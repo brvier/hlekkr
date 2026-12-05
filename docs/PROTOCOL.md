@@ -52,10 +52,13 @@ accepte aussi une connexion entrante du créateur, pendant 30 s au plus.
 
 ## Version
 
-Version courante : **1** (`protocol.Version`). Chaque `Auth` annonce un intervalle
-`[protocol_min, protocol_max]` ; la version retenue est le plus petit des deux maximums. Intervalles
-disjoints : chaque côté ferme et produit l'événement `protocol-incompatible`, visible dans l'état
-global (`CRYPTO.md` §3).
+Version courante : **2** (`protocol.Version`), seule acceptée (`protocol.MinVersion`). Chaque
+`Auth` annonce un intervalle `[protocol_min, protocol_max]` ; la version retenue est le plus petit
+des deux maximums. Intervalles disjoints : chaque côté ferme et produit l'événement
+`protocol-incompatible`, visible dans l'état global (`CRYPTO.md` §3).
+
+La version 2 ajoute les problèmes partagés (`ProblemReport`, `DismissProblems`). La version 1
+n'est plus acceptée : elle ne passait déjà plus le préambule (`DECISIONS.md` D37, D38).
 
 ## Ouverture de session
 
@@ -191,6 +194,28 @@ vérifie à nouveau à la réception. Un bloc faux reçu d'un pair est une erreu
 Le lecteur d'une session ne bloque jamais : les requêtes sont servies dans des fils séparés, et la
 réponse « occupé » est immédiate. Les messages ordonnés (`ClusterConfig`, `IndexUpdate`) sont
 traités dans l'ordre de réception.
+
+## Problèmes : `ProblemReport`, `DismissProblems`
+
+Version 2. Chaque appareil fait connaître la liste de ses problèmes, pour qu'un appareil sans
+écran soit surveillé depuis les autres (`DECISIONS.md` D38).
+
+- `ProblemReport{device, generated, problems}` : la liste des problèmes de `device`, datée par
+  son horloge (nanosecondes Unix). Envoyée aux seuls appareils de confiance connectés : à
+  l'ouverture de session (sa propre liste, puis celles qu'il garde des autres, sauf celle du
+  destinataire), puis à chaque changement.
+- Réception : ignorée si `device` est le destinataire ou un appareil inconnu de lui, si
+  l'expéditeur est non fiable et `device` n'est pas lui, ou si elle n'est pas plus récente que
+  la dernière gardée pour `device`. Sinon elle remplace la précédente et elle est relayée aux
+  appareils de confiance connectés, sauf l'expéditeur et `device`.
+- `Problem{level, kind, folder, device, name, message, since, dismissable}` : `level` vaut
+  `warning` ou `error` (autre valeur : `warning`) ; `kind` suit `[a-z][a-z0-9-]{0,63}` et
+  `device` est vide ou un `DeviceID`, sinon le problème est écarté. Au plus 200 problèmes par
+  liste ; `message` est coupé à 1 Kio, `name` à 4 Kio, `folder` limité à 256 octets.
+- `DismissProblems{kind, folder, device, target}` : demande à `target` d'effacer ses
+  avertissements de ce type (et de ce dossier, de cet appareil quand ils ne sont pas vides).
+  Acceptée d'un appareil de confiance seulement. Un appareil qui n'est pas `target` la transmet à
+  `target` s'il y est connecté, sans aller plus loin.
 
 ## Maintien et fermeture
 

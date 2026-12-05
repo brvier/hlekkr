@@ -112,8 +112,28 @@ function problemWhere(p, devices) {
   return ""
 }
 
+// problemHeading: the device that reported the problem when it is not this
+// one, the problem's title, and what it is about.
+function problemHeading(p, devices, tr) {
+  var where = problemWhere(p, devices)
+  return (p.source ? (p.sourceName || shortId(p.source)) + " · " : "") +
+    problemTitle(p, tr) + (where !== "" ? " — " + where : "")
+}
+
+// problemMeta: the message, and for another device's problem when its list
+// was made.
+function problemMeta(p, nowMs, tr, fmt) {
+  var meta = p.message || ""
+  if (p.source) {
+    var when = translator(tr)("problem.reported", "reported %1").replace("%1", relativeTime(p.reported, nowMs, tr, fmt))
+    meta = meta ? meta + " · " + when : when
+  }
+  return meta
+}
+
 // problemActions lists the commands that resolve a problem, each with the
-// hlekkrctl arguments, a glyph and a tooltip key.
+// hlekkrctl arguments, a glyph and a tooltip key. Another device's problem
+// offers dismiss only (the daemon keeps no other action for it).
 function problemActions(p) {
   var out = []
   switch (p.action) {
@@ -135,10 +155,11 @@ function problemActions(p) {
     var args = ["dismiss", p.kind]
     if (p.folder) args.push("--folder", p.folder)
     if (p.device) args.push("--device", p.device)
+    if (p.source) args.push("--source", p.source)
     out.push({ id: "dismiss", args: args, glyph: GLYPHS.dismiss, tip: "action.dismiss" })
     break
   }
-  if (p.kind === "root-missing" && out.length === 0)
+  if (p.kind === "root-missing" && out.length === 0 && !p.source)
     out.push({ id: "rescan", args: ["rescan", p.folder], glyph: GLYPHS.rescan, tip: "action.rescan" })
   return out
 }
@@ -282,6 +303,8 @@ if (typeof module !== "undefined") {
     deviceName: deviceName,
     problemTitle: problemTitle,
     problemWhere: problemWhere,
+    problemHeading: problemHeading,
+    problemMeta: problemMeta,
     problemActions: problemActions,
     formatBytes: formatBytes,
     folderGlyph: folderGlyph,

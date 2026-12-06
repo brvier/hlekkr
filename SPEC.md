@@ -286,9 +286,11 @@ côté interface.
   MediaStore lance un rescan et un envoi. Indicateur par photo : « sauvegardée sur N appareils »,
   en distinguant appareils de confiance et nœuds non fiables. Un appareil compte quand il a
   annoncé ce contenu exact, dans cette version ou une plus récente (D26).
-- **Arrière-plan** : pas de connexion permanente. WorkManager avec contrainte réseau ; réveil
+- **Arrière-plan** : pas de connexion permanente par défaut. WorkManager avec contrainte réseau ; réveil
   périodique (15 min) pour recevoir, par une alarme autorisée en veille profonde (D34) ; service au premier plan avec notification uniquement pendant
-  un transfert actif. Guider l'utilisateur pour l'exemption d'optimisation de batterie.
+  un transfert actif. Guider l'utilisateur pour l'exemption d'optimisation de batterie. Option
+  « Rester connecté », désactivée par défaut (D46) : service au premier plan permanent, en Wi-Fi
+  ou toujours, à côté du réveil périodique.
 - **Politique réseau par dossier** : `wifi-only`, `any`, ou `any` avec taille maximale par fichier
   en données mobiles, annoncée aux pairs (D32 ; 25 Mo par défaut) ; plafond mensuel optionnel de
   données mobiles (D33). `wifi-only` s'entend « réseau non facturé » ; l'application signale le

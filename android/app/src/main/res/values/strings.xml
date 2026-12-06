@@ -7,6 +7,15 @@
 <resources xmlns:tools="http://schemas.android.com/tools" tools:locale="fr">
     <string name="loading">Démarrage…</string>
     <string name="channel_sync">Synchronisation</string>
+    <string name="channel_connected">Connexion permanente</string>
+    <string name="notif_connected">Connecté à vos appareils</string>
+    <string name="notif_connected_text">Ce qui change sur vos autres appareils arrive tout de suite.</string>
+    <string name="background_title">Arrière-plan</string>
+    <string name="connected_title">Rester connecté</string>
+    <string name="connected_off">Non : réveil toutes les 15 minutes</string>
+    <string name="connected_wifi">En Wi-Fi</string>
+    <string name="connected_always">Toujours, données mobiles comprises</string>
+    <string name="connected_text">Le téléphone reste joignable par vos autres appareils : ce qu\'ils changent arrive tout de suite au lieu du réveil suivant, jusqu\'à 15 minutes plus tard. Une notification discrète le signale. Consomme davantage de batterie, et demande l\'exemption d\'optimisation de batterie. Les dossiers « Wi-Fi seulement » attendent toujours le Wi-Fi.</string>
     <string name="notif_sync">Synchronisation en cours</string>
 
     <!-- Navigation -->

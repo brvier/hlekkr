@@ -113,6 +113,24 @@ même écran éteint et téléphone en veille profonde, ou tout de suite avec le
 synchronisation en haut de l'onglet État. Ce délai suppose l'exemption d'optimisation de la batterie : sans elle, Android
 peut retarder le réveil et couper le réseau en veille.
 
+### Rester connecté
+
+**Réglages › Arrière-plan › Rester connecté** garde le téléphone joignable entre deux réveils :
+ce qui change sur les autres appareils arrive tout de suite, et un ordinateur qui reçoit les
+photos n'attend plus le réveil suivant pour les prendre. Trois choix :
+
+- **Non** (par défaut) : réveil toutes les 15 minutes, comme décrit ci-dessus ;
+- **En Wi-Fi** : connecté tant que le réseau n'est pas facturé ; en données mobiles, la connexion
+  s'arrête et reprend avec le Wi-Fi ;
+- **Toujours** : connecté aussi en données mobiles. Les dossiers « Wi-Fi seulement » attendent
+  toujours le Wi-Fi, et le plafond mensuel s'applique.
+
+Une notification discrète, « Connecté à vos appareils », reste en bas du volet tant que l'option
+agit ; Android l'impose. Le réveil toutes les 15 minutes continue à côté : il rescanne les
+dossiers du téléphone et relance la connexion si Android l'a arrêtée. L'option consomme
+davantage de batterie, et demande l'exemption d'optimisation de la batterie : sans elle,
+Android peut refuser de la relancer en arrière-plan et couper le réseau en veille.
+
 ## Données mobiles
 
 Un Wi-Fi facturé (partage de connexion d'un autre téléphone) compte comme des données mobiles.
@@ -191,10 +209,10 @@ qu'elle contient, cœur Go et bibliothèques Android, avec leurs textes.
 
 ## Ce que l'application ne fait pas
 
-- Recevoir en direct : un changement fait ailleurs arrive au réveil suivant, pas à la seconde,
-  sauf application ouverte (« Synchroniser maintenant »).
-- Être joint quand il dort : le téléphone trouve les autres et s'annonce tant qu'il est ouvert
-  ou qu'il synchronise, pas entre deux réveils.
+- Recevoir en direct, sans l'option « Rester connecté » : un changement fait ailleurs arrive au
+  réveil suivant, pas à la seconde, sauf application ouverte (« Synchroniser maintenant »).
+- Être joint quand il dort, sans cette option : le téléphone trouve les autres et s'annonce tant
+  qu'il est ouvert ou qu'il synchronise, pas entre deux réveils.
 - Les secrets du téléphone (clé d'appareil, clés de dossier) sont chiffrés par une clé du
   Keystore Android, propre à l'application et non exportable (`docs/CRYPTO.md` §1).
   Désinstaller l'application les efface : l'appareil devra être appairé de nouveau.

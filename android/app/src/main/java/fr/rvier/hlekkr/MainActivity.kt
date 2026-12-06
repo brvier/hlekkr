@@ -93,6 +93,7 @@ class MainActivity : ComponentActivity() {
                 withContext(Dispatchers.IO) {
                     val c = CoreHolder.get(this@MainActivity)
                     Scheduler.armAll(this@MainActivity, c)
+                    Connected.ensure(this@MainActivity)
                     c
                 }
             }.onSuccess { c ->

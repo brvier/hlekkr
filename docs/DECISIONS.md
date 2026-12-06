@@ -811,3 +811,28 @@ Chacun a son test (`core/node/redial_test.go`), qui échoue sans la correction.
   configuration a gardé, au lieu d'en créer une nouvelle.
 - `GET /status` donne la liste `ignored`. Pas de « ne plus ignorer » séparé : on n'y revient que
   pour accepter.
+
+## D46. Option « Rester connecté » sur Android (2026-12-06)
+
+- Écart à `SPEC.md` §10 (« pas de connexion permanente »), demandé : entre deux réveils (D34), le
+  téléphone est injoignable ; un changement fait ailleurs attend jusqu'à 15 minutes, et un
+  ordinateur qui reçoit les photos n'avance qu'aux réveils (le 2026-12-06, le xps a signalé
+  « synchronisation bloquée » sur la copie des photos du téléphone, 20 Gio restants, pendant que
+  l'application n'était pas ouverte).
+- Choix : une option, désactivée par défaut : **Non**, **En Wi-Fi**, **Toujours**. Elle lance un
+  service au premier plan qui garde le processus, donc le cœur, en vie et non gelé. Le cœur garde
+  ses sessions (ping toutes les 45 s) et reste joignable sur son port. Notification sur un canal
+  d'importance minimale, imposée par Android pour un service au premier plan.
+- Type `specialUse` et non `dataSync` : depuis Android 15, un service `dataSync` est limité à 6 h
+  par 24 h pour une application qui vise l'API 35 ou plus. `specialUse` n'a pas de limite ; la
+  justification (`PROPERTY_SPECIAL_USE_FGS_SUBTYPE`) ne compte que pour le Play Store.
+- Le service ne transfère rien lui-même : quand un dossier passe en `syncing` (fichiers à
+  recevoir), il lance la synchronisation habituelle, qui tient le téléphone éveillé (verrou de
+  WorkManager) et montre sa notification de transfert jusqu'à la fin.
+- En Wi-Fi : sur un réseau facturé, le service s'arrête et une tâche WorkManager à contrainte
+  « réseau non facturé » le relance. Le réveil périodique et l'ouverture de l'application le
+  relancent aussi s'il manque. Android refuse ce démarrage en arrière-plan sans l'exemption
+  d'optimisation de batterie : il ne reste alors que les réveils, comme sans l'option.
+- Pas de démarrage au boot : la tâche périodique de WorkManager survit au redémarrage et relance
+  le service au premier réveil, dans les 15 minutes.
+- À mesurer : la consommation sur 24 h, option active en Wi-Fi (`SPEC.md` phase 6).

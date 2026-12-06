@@ -43,6 +43,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.net.toUri
+import fr.rvier.hlekkr.Connected
 import fr.rvier.hlekkr.R
 import fr.rvier.hlekkr.api
 import fr.rvier.hlekkr.core.mobile.Core
@@ -104,6 +105,7 @@ fun SettingsScreen(core: Core, nav: Nav) {
     Page(stringResource(R.string.tab_settings)) { padding ->
         LazyColumn(Modifier.fillMaxSize(), contentPadding = padding.page(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item { Permissions(compact = false) }
+            item { StayConnected() }
             item { MobileData(core) }
             item {
                 Group(stringResource(R.string.security_title)) {
@@ -121,6 +123,45 @@ fun SettingsScreen(core: Core, nav: Nav) {
                 }
             }
         }
+    }
+}
+
+/** "Stay connected" (D46): off, on Wi-Fi, or always. */
+@Composable
+private fun StayConnected() {
+    val ctx = LocalContext.current
+    var mode by remember { mutableStateOf(Connected.mode(ctx)) }
+    var open by remember { mutableStateOf(false) }
+    val options = listOf(
+        Connected.OFF to stringResource(R.string.connected_off),
+        Connected.WIFI to stringResource(R.string.connected_wifi),
+        Connected.ALWAYS to stringResource(R.string.connected_always),
+    )
+    Group(stringResource(R.string.background_title)) {
+        Item(
+            stringResource(R.string.connected_title),
+            options.first { it.first == mode }.second,
+            icon = { Badge(Glyphs.Sync, if (mode == Connected.OFF) Tone.IDLE else Tone.GOOD) },
+            onClick = { open = true },
+        )
+    }
+    if (open) {
+        AlertDialog(
+            onDismissRequest = { open = false },
+            title = { Text(stringResource(R.string.connected_title)) },
+            text = {
+                Column {
+                    Text(stringResource(R.string.connected_text), style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.size(8.dp))
+                    Choices(options, mode) { v ->
+                        open = false
+                        mode = v
+                        Connected.set(ctx, v)
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { open = false }) { Text(stringResource(R.string.close)) } },
+        )
     }
 }
 

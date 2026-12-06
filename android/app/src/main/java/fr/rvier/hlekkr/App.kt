@@ -26,10 +26,15 @@ class App : Application() {
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL_SYNC, getString(R.string.channel_sync), NotificationManager.IMPORTANCE_LOW)
         )
+        // "Stay connected" (D46): silent, at the bottom of the shade.
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_CONNECTED, getString(R.string.channel_connected), NotificationManager.IMPORTANCE_MIN)
+        )
     }
 
     companion object {
         const val CHANNEL_SYNC = "sync"
+        const val CHANNEL_CONNECTED = "connected"
     }
 }
 

@@ -52,6 +52,8 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             return Result.success()
         }
         Scheduler.started(applicationContext)
+        // "Stay connected": started again if Android stopped it (D46).
+        Connected.ensure(applicationContext)
         val core = withContext(Dispatchers.IO) { CoreHolder.get(applicationContext) }
         NetworkMonitor.report(applicationContext, core)
         var foreground = false

@@ -100,6 +100,11 @@ onglets **État** et **Dossiers**. **Accepter** montre ce qui sera fait, et un s
   faits sur le téléphone ne partent pas ; ils sont comptés dans le détail du dossier) ou envoi
   seul, et le **réseau** (voir ci-dessous).
 
+Un dossier qu'on ne veut pas sur le téléphone : **Ne pas synchroniser sur ce téléphone**, sous le
+bouton Accepter, puis **Ignorer**. Il n'est plus proposé ; la section **Dossiers ignorés**, en bas
+de l'onglet Dossiers, permet encore de l'accepter. Un dossier que l'autre appareil cesse de
+synchroniser n'est plus proposé non plus.
+
 Le bouton flottant **Nouveau dossier** de l'onglet Dossiers partage un dossier du téléphone
 avec les appareils choisis ; ils le voient proposé à leur tour.
 

@@ -173,7 +173,11 @@ type Model struct {
 	folders map[string]*folder
 	peers   map[identity.DeviceID]*peer
 	seen    map[identity.DeviceID]time.Time
+	// offered: folders peers list that are not configured here, ignored
+	// ones included (kept to accept them later with the right devices).
 	offered map[string]OfferedFolder
+	// ignored: offered folders the person does not want proposed again.
+	ignored map[string]bool
 	// vstats: per folder and untrusted node, what reading it found.
 	vstats map[string]map[identity.DeviceID]*VaultPeer
 	// corrupt: stored encrypted blocks already reported corrupt (folder,
@@ -245,6 +249,7 @@ func New(me identity.DeviceID, name string, now func() time.Time, hooks Hooks, l
 		peers:   map[identity.DeviceID]*peer{},
 		seen:    map[identity.DeviceID]time.Time{},
 		offered: map[string]OfferedFolder{},
+		ignored: map[string]bool{},
 		vstats:  map[string]map[identity.DeviceID]*VaultPeer{},
 	}
 }
@@ -289,6 +294,7 @@ func (m *Model) RemoveDevice(id identity.DeviceID) {
 		}
 		delete(m.vstats[fid], id)
 	}
+	m.withdrawOffersLocked(id, nil)
 	m.mu.Unlock()
 	if p != nil {
 		p.conn.Close("device removed")
@@ -563,16 +569,74 @@ func (m *Model) FolderDevices(id string) []identity.DeviceID {
 	return nil
 }
 
-// Offered lists folders offered by peers and not configured here.
+// Offered lists folders offered by peers and not configured here, except
+// those ignored.
 func (m *Model) Offered() []OfferedFolder {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []OfferedFolder
 	for _, o := range m.offered {
-		out = append(out, o)
+		if !m.ignored[o.ID] {
+			out = append(out, o)
+		}
 	}
 	slices.SortFunc(out, func(a, b OfferedFolder) int { return bytes.Compare([]byte(a.ID), []byte(b.ID)) })
 	return out
+}
+
+// Offer returns the offer of a folder, ignored or not.
+func (m *Model) Offer(id string) (OfferedFolder, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	o, ok := m.offered[id]
+	return o, ok
+}
+
+// SetIgnoredOffers sets the folders not to propose: Offered leaves them out
+// and their offers make no event.
+func (m *Model) SetIgnoredOffers(ids []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.ignored = map[string]bool{}
+	for _, id := range ids {
+		m.ignored[id] = true
+	}
+}
+
+// withdrawOffersLocked forgets the offers device d made of folders it no
+// longer lists (still; nil: none). Another trusted peer that still lists
+// one takes the offer over.
+func (m *Model) withdrawOffersLocked(d identity.DeviceID, still map[string]bool) {
+	for fid, o := range m.offered {
+		if o.Device != d.String() || still[fid] {
+			continue
+		}
+		if other, ok := m.offererLocked(fid, d); ok {
+			o.Device = other.String()
+			m.offered[fid] = o
+			continue
+		}
+		delete(m.offered, fid)
+	}
+}
+
+// offererLocked finds a connected trusted peer, other than except, whose
+// last cluster configuration lists folder.
+func (m *Model) offererLocked(folder string, except identity.DeviceID) (identity.DeviceID, bool) {
+	for pid, p := range m.peers {
+		if pid == except || p.lastCC == nil {
+			continue
+		}
+		if d := m.devices[pid]; d == nil || d.Trust != Trusted {
+			continue
+		}
+		for _, cf := range p.lastCC.Folders {
+			if cf.Id == folder {
+				return pid, true
+			}
+		}
+	}
+	return identity.DeviceID{}, false
 }
 
 // linkKind is what a folder exchanges with a device.
@@ -868,7 +932,9 @@ func (m *Model) processClusterConfig(c PeerConn, cc *pb.ClusterConfig, replay bo
 			// user: its keys only ever come from trusted devices.
 			if _, known := m.offered[cf.Id]; !known && peerTrusted {
 				m.offered[cf.Id] = OfferedFolder{ID: cf.Id, Label: cf.Label, Device: id.String(), Time: m.now()}
-				defer m.publish(Event{Type: "folder-offered", Folder: cf.Id, Device: id.String(), Message: cf.Label})
+				if !m.ignored[cf.Id] {
+					defer m.publish(Event{Type: "folder-offered", Folder: cf.Id, Device: id.String(), Message: cf.Label})
+				}
 			}
 			continue
 		}
@@ -909,6 +975,8 @@ func (m *Model) processClusterConfig(c PeerConn, cc *pb.ClusterConfig, replay bo
 			delete(p.sent, fid)
 		}
 	}
+	// Nor offers: a folder stopped there is no longer proposed here.
+	m.withdrawOffersLocked(id, remoteFolders)
 	p.ccReceived = true
 	p.lastCC = cc
 	for _, s := range starts {

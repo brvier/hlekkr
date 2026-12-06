@@ -59,6 +59,8 @@ type Status struct {
 	Started   time.Time `json:"started"`
 	// Offered lists folders proposed by peers and not configured here.
 	Offered []model.OfferedFolder `json:"offered"`
+	// Ignored lists the proposed folders set aside (config ignored_folders).
+	Ignored []config.IgnoredFolder `json:"ignored"`
 	// Hub describes the public address (hub or dynamic DNS configured).
 	Hub *HubStatus `json:"hub,omitempty"`
 	// RefusedConnections counts connections closed before any handshake
@@ -274,6 +276,10 @@ func (n *Node) localStatus() (Status, bool) {
 	}
 	if st.Offered == nil {
 		st.Offered = []model.OfferedFolder{}
+	}
+	st.Ignored = slices.Clone(cfg.IgnoredFolders)
+	if st.Ignored == nil {
+		st.Ignored = []config.IgnoredFolder{}
 	}
 	now := n.now()
 	devices := n.Devices()

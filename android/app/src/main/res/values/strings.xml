@@ -103,6 +103,12 @@
     <string name="setup_title">Pour synchroniser en arrière-plan</string>
     <string name="offered_title">Dossiers proposés</string>
     <string name="offered_by">Proposé par %1$s</string>
+    <string name="offer_ignore">Ne pas synchroniser sur ce téléphone</string>
+    <string name="offer_ignore_title">Ne plus proposer « %1$s » ?</string>
+    <string name="offer_ignore_text">Il disparaît des dossiers proposés. Vous pourrez encore l\'accepter depuis l\'onglet Dossiers, section « Dossiers ignorés ».</string>
+    <string name="offer_ignore_confirm">Ignorer</string>
+    <string name="offer_ignored">« %1$s » n\'est plus proposé.</string>
+    <string name="ignored_title">Dossiers ignorés</string>
     <string name="accept">Accepter</string>
     <string name="problems_title">À régler</string>
     <string name="dismiss">Effacer</string>

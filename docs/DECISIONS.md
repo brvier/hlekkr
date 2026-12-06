@@ -788,3 +788,26 @@ Chacun a son test (`core/node/redial_test.go`), qui échoue sans la correction.
   du réseau local d'Android 17 ; viser Android 17 devrait la rendre obligatoire pour la
   découverte et les connexions locales, le cœur de l'application. Ce passage se fera à part,
   avec la demande d'autorisation et des essais sur le téléphone.
+
+## D45. Une proposition de dossier disparaît avec son dossier ; on peut l'ignorer (2026-12-06)
+
+- Constat : « Hlekkr », arrêté sur le téléphone, restait proposé sur le xps. Le démon n'effaçait
+  jamais une proposition : seul un redémarrage la faisait disparaître. Et aucune interface ne
+  permettait d'écarter un dossier proposé dont on ne veut pas sur cet appareil.
+- Retrait : quand la `ClusterConfig` d'un pair ne liste plus un dossier, la proposition de ce
+  pair disparaît ; un autre pair de confiance connecté qui le liste encore la reprend. De même
+  pour un appareil retiré du groupe. Un dossier « Wi-Fi seulement » d'un téléphone passé en
+  données mobiles disparaît donc des propositions et revient avec le Wi-Fi : c'est le moment où
+  il pourrait se synchroniser, et aucune interface ne notifie une proposition.
+- Ignorer : `POST /offered/{id}/ignore`, `hlekkrctl folder ignore ID`, `x` dans
+  `hlekkrctl ui`, « Ne pas synchroniser ici » dans la fenêtre Omarchy, « Ne pas synchroniser sur
+  ce téléphone » sur Android, après confirmation partout (seules la ligne de commande et
+  l'application Android permettent d'y revenir). Le choix est gardé dans la configuration
+  (`[[ignored_folders]]` : identifiant, nom et appareil qui le proposait) : il tient après un
+  redémarrage, et une nouvelle proposition du même dossier ne produit pas d'événement.
+- Revenir sur ce choix, c'est accepter le dossier : `POST /folders` (`hlekkrctl folder add ID
+  CHEMIN`, section « Dossiers ignorés » sur Android) le retire de la liste. Même si l'appareil qui
+  le propose est absent, le dossier est partagé avec lui et attend sa clé, d'après ce que la
+  configuration a gardé, au lieu d'en créer une nouvelle.
+- `GET /status` donne la liste `ignored`. Pas de « ne plus ignorer » séparé : on n'y revient que
+  pour accepter.

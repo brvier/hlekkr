@@ -134,7 +134,9 @@ d'appareils modifiée). Pour chaque dossier que l'émetteur partage avec le dest
 
 Un dossier proposé par un pair mais absent localement produit l'événement `folder-offered`. Si le
 dossier est ajouté plus tard pendant la même session, la dernière `ClusterConfig` du pair est
-rejouée pour démarrer l'échange d'index.
+rejouée pour démarrer l'échange d'index. Une `ClusterConfig` qui ne liste plus un dossier retire
+la proposition de ce pair (D45) : un autre pair de confiance connecté qui le liste encore la
+reprend, sinon elle disparaît. Un appareil retiré du groupe retire de même ses propositions.
 
 Un dossier que la politique réseau de l'émetteur interdit (dossier `wifi-only` d'un téléphone sur
 données mobiles) est absent de ses `ClusterConfig` tant que dure ce réseau : le destinataire cesse

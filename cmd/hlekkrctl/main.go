@@ -40,6 +40,8 @@ Commandes :
   folder add ID CHEMIN [--type T] [--label L] [--device ID]... [--ignore MOTIF]...
   folder remove ID                arrête la synchronisation (les fichiers restent)
   folder pause|resume ID          suspend ou reprend un dossier
+  folder ignore ID                ne propose plus ce dossier d'un autre appareil
+                                  (folder add l'accepte encore)
   folder share|unshare ID APPAREIL
   rescan ID                       rescanne un dossier maintenant
   confirm-deletions ID            confirme une suppression massive en attente
@@ -140,6 +142,12 @@ func run(args []string, out io.Writer) error {
 				return errors.New("folder remove ID")
 			}
 			return c.simple(ctx, "DELETE", "/folders/"+rest[1], "Dossier retiré ; ses fichiers sont conservés.")
+		case "ignore":
+			if len(rest) != 2 {
+				return errors.New("folder ignore ID")
+			}
+			return c.simple(ctx, "POST", "/offered/"+rest[1]+"/ignore",
+				"Dossier ignoré ; « "+brand.CLIName+" folder add "+rest[1]+" CHEMIN » l'accepte encore.")
 		case "pause", "resume":
 			if len(rest) != 2 {
 				return errors.New("folder pause|resume ID")
@@ -276,8 +284,16 @@ func (c *cli) status(ctx context.Context) error {
 	fmt.Fprintf(c.out, "Dossiers : %d, appareils connectés : %d/%d\n", st.Folders, st.Connected, st.Devices)
 	c.printHub(st)
 	for _, o := range st.Offered {
-		fmt.Fprintf(c.out, "Dossier proposé par %s : %s (%s) — %s folder add %s CHEMIN\n",
-			shortID(o.Device), o.ID, o.Label, brand.CLIName, o.ID)
+		fmt.Fprintf(c.out, "Dossier proposé par %s : %s (%s) ; %s folder add %s CHEMIN, ou folder ignore %s\n",
+			shortID(o.Device), o.ID, o.Label, brand.CLIName, o.ID, o.ID)
+	}
+	if len(st.Ignored) > 0 {
+		var names []string
+		for _, o := range st.Ignored {
+			names = append(names, o.ID+" ("+o.Label+")")
+		}
+		fmt.Fprintf(c.out, "Dossiers proposés ignorés : %s (%s folder add ID CHEMIN en accepte un)\n",
+			strings.Join(names, ", "), brand.CLIName)
 	}
 	if len(st.Problems) == 0 {
 		return nil

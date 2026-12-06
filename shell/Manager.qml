@@ -633,6 +633,17 @@ Item {
           root.show("folder", id)
         }
       }
+
+      PanelSeparator { width: parent.width; foreground: root.foreground }
+      Message { text: root.tr("manager.ignoreHelp").arg(Model.CLI + " folder add " + o.id) }
+      Act {
+        text: root.tr("manager.ignore")
+        onClicked: {
+          var folder = root.offered
+          root.ask(root.tr("manager.ignoreConfirm").arg(Model.folderTitle(folder)), root.tr("manager.ignoreButton"),
+            function() { sync.ignoreOffered(folder); root.show("", "") })
+        }
+      }
     }
   }
 

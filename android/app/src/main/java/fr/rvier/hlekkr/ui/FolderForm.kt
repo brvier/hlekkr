@@ -63,7 +63,11 @@ fun FolderForm(core: Core, offered: String?, nav: Nav) {
     val status = polled(every = 5000) { JSONObject(core.api("GET", "/status")) }
     val devices = polled(every = 5000) { JSONArray(core.api("GET", "/devices")).objects() }
     val allFiles = polled(every = 1500) { Environment.isExternalStorageManager() }
-    val offer = status?.optJSONArray("offered")?.objects()?.firstOrNull { it.optString("id") == offered }
+    // An ignored folder can still be accepted (D45): it is found among those set aside.
+    val proposed = status?.optJSONArray("offered")?.objects()?.firstOrNull { it.optString("id") == offered }
+    val offer = proposed ?: status?.optJSONArray("ignored")?.objects()?.firstOrNull { it.optString("id") == offered }
+    val chrome = LocalChrome.current
+    var ignoring by remember { mutableStateOf(false) }
     var label by remember { mutableStateOf("") }
     var path by remember { mutableStateOf("") }
     var editingPath by remember { mutableStateOf(false) }
@@ -171,6 +175,27 @@ fun FolderForm(core: Core, offered: String?, nav: Nav) {
                     busy = false
                 }
             }) { Text(stringResource(if (offered != null) R.string.accept else R.string.folder_create)) }
+            if (proposed != null) {
+                TextButton(onClick = { ignoring = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.offer_ignore))
+                }
+            }
         }
+    }
+    if (ignoring && offered != null) {
+        val done = stringResource(R.string.offer_ignored, name)
+        ConfirmDialog(
+            stringResource(R.string.offer_ignore_title, name),
+            stringResource(R.string.offer_ignore_text),
+            stringResource(R.string.offer_ignore_confirm),
+            onConfirm = {
+                scope.launch {
+                    runCatching { core.api("POST", "/offered/$offered/ignore") }
+                        .onSuccess { chrome.say(done); nav.back() }
+                        .onFailure { error = friendly(ctx, it) }
+                }
+            },
+            onDismiss = { ignoring = false },
+        )
     }
 }

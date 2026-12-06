@@ -444,6 +444,10 @@ func (a *App) letter(r rune) {
 		if d, ok := a.device(e.id); ok {
 			a.deviceKey(d, r)
 		}
+	case entOffered:
+		if o, ok := a.offered(e.id); ok && r == 'x' {
+			a.ignore(o)
+		}
 	}
 }
 
@@ -587,6 +591,19 @@ func (a *App) accept(o model.OfferedFolder) {
 			if a.call("POST", "/folders", api.FolderRequest{ID: o.ID, Path: path}, fmt.Sprintf("« %s » se synchronise dans %s.", title, path)) {
 				a.focus(entFolder, o.ID)
 			}
+		})
+}
+
+// ignore stops proposing a folder, after asking: only the command line
+// accepts it afterwards.
+func (a *App) ignore(o model.OfferedFolder) {
+	title := o.Label
+	if title == "" {
+		title = o.ID
+	}
+	a.confirm(fmt.Sprintf("Ne plus proposer « %s » ? Pour l'accepter ensuite : %s folder add %s CHEMIN.", title, brand.CLIName, o.ID),
+		"Ignorer", func() {
+			a.call("POST", "/offered/"+o.ID+"/ignore", nil, fmt.Sprintf("« %s » n'est plus proposé.", title))
 		})
 }
 

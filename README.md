@@ -83,6 +83,9 @@ hlekkrctl status                      # le dossier docs est proposé
 hlekkrctl folder add docs ~/Documents
 ```
 
+Un dossier proposé qu'on ne veut pas sur cet appareil : `hlekkrctl folder ignore docs`. Il n'est
+plus proposé, même après un redémarrage ; `hlekkrctl folder add` l'accepte encore.
+
 Un appareil sans écran ni caméra (le Raspberry Pi) affiche sa propre chaîne, qu'un membre
 adopte :
 
@@ -103,8 +106,8 @@ Déclarer un appareil à la main reste possible (`hlekkrctl device add ID --addr
 Le dossier `shell/` est un plugin de barre (icône d'état, nombre de problèmes, panneau avec les
 actions, appairage par QR code). Son bouton « Gérer les dossiers et les appareils » ouvre une
 fenêtre qui fait le reste sans ligne de commande : partager un dossier avec un appareil ou le lui
-retirer, créer un dossier pour des appareils choisis, retirer un appareil du groupe, adopter un
-appareil sans écran.
+retirer, créer un dossier pour des appareils choisis, accepter ou ignorer un dossier proposé,
+retirer un appareil du groupe, adopter un appareil sans écran.
 
 ```sh
 ln -s "$PWD/shell" ~/.config/omarchy/plugins/fr.rvier.hlekkr    # ou /usr/share/hlekkr/shell
@@ -128,7 +131,7 @@ l'élément choisi à droite, touches utiles en bas de l'écran.
 | s, u | dossier : le partager avec des appareils, le retirer à l'un ; appareil : lui partager des dossiers, lui en retirer un |
 | p, r | suspendre ou reprendre, rescanner un dossier |
 | c, d | résoudre un conflit, appliquer les suppressions en attente |
-| x | arrêter un dossier (ses fichiers restent), retirer un appareil du groupe, après confirmation |
+| x | arrêter un dossier (ses fichiers restent), retirer un appareil du groupe, ignorer un dossier proposé, après confirmation |
 | q | quitter |
 
 ## Ce qui est garanti

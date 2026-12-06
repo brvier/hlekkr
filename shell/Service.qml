@@ -131,6 +131,12 @@ Item {
     run(["folder", "add", folder.id, p], t("done", "Done"))
   }
 
+  // ignoreOffered stops proposing a folder here; adding it accepts it still.
+  function ignoreOffered(folder) {
+    if (!folder) return
+    run(["folder", "ignore", folder.id], t("offered.ignored", "No longer proposed"))
+  }
+
   function setPaused(folder, paused) {
     run(["folder", paused ? "pause" : "resume", folder.id], t("done", "Done"))
   }

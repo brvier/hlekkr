@@ -247,6 +247,7 @@ func New(opts Options) (*Node, error) {
 	for _, p := range cfg.Peers {
 		n.applyPeer(p)
 	}
+	n.model.SetIgnoredOffers(cfg.IgnoredIDs())
 	n.loadState()
 	return n, nil
 }
@@ -648,18 +649,24 @@ func (n *Node) AddFolder(f config.Folder) error {
 	if _, err := n.runner(f.ID); err == nil {
 		return fmt.Errorf("folder %s already exists", f.ID)
 	}
-	// Accepting a folder a peer proposes: share it back with the peer by
-	// default, and wait for its key instead of creating one.
-	offered := false
-	for _, o := range n.model.Offered() {
-		if o.ID == f.ID {
-			offered = true
-			if len(f.Devices) == 0 {
-				f.Devices = []string{o.Device}
+	// Accepting a folder a peer proposes, even one ignored: share it back
+	// with the peer by default, and wait for its key instead of creating one.
+	// An ignored folder is known from the configuration while its proposer
+	// is not connected.
+	o, offered := n.model.Offer(f.ID)
+	if !offered {
+		for _, i := range n.Config().IgnoredFolders {
+			if i.ID == f.ID {
+				o, offered = model.OfferedFolder{ID: i.ID, Label: i.Label, Device: i.Device}, true
 			}
-			if f.Label == "" {
-				f.Label = o.Label
-			}
+		}
+	}
+	if offered {
+		if len(f.Devices) == 0 {
+			f.Devices = []string{o.Device}
+		}
+		if f.Label == "" {
+			f.Label = o.Label
 		}
 	}
 	if f.Type != engine.Vault.String() {
@@ -672,14 +679,39 @@ func (n *Node) AddFolder(f config.Folder) error {
 			return fmt.Errorf("folder %s already exists", f.ID)
 		}
 		c.Folders = append(c.Folders, f)
+		c.IgnoredFolders = slices.DeleteFunc(c.IgnoredFolders, func(i config.IgnoredFolder) bool { return i.ID == f.ID })
 		return nil
 	})
 	if err != nil {
 		return err
 	}
+	n.model.SetIgnoredOffers(c.IgnoredIDs())
 	fc, _ := c.Folder(f.ID)
 	n.startFolder(*fc)
 	n.publish(model.Event{Type: "folder-added", Folder: f.ID, Message: fc.Path})
+	return nil
+}
+
+// IgnoreOffer stops proposing a folder a peer offers: it is left out of
+// the offers, here and after a restart, until it is added.
+func (n *Node) IgnoreOffer(id string) error {
+	n.cfgMu.Lock()
+	defer n.cfgMu.Unlock()
+	o, ok := n.model.Offer(id)
+	if !ok {
+		return fmt.Errorf("%w: offered folder %s", ErrNotFound, id)
+	}
+	c, err := n.updateConfig(func(c *config.Config) error {
+		if !slices.Contains(c.IgnoredIDs(), id) {
+			c.IgnoredFolders = append(c.IgnoredFolders, config.IgnoredFolder{ID: id, Label: o.Label, Device: o.Device})
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	n.model.SetIgnoredOffers(c.IgnoredIDs())
+	n.publish(model.Event{Type: "folder-offer-ignored", Folder: id, Device: o.Device, Message: o.Label})
 	return nil
 }
 

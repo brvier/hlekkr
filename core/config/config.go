@@ -41,6 +41,17 @@ type Config struct {
 	Options Options  `toml:"options"`
 	Peers   []Peer   `toml:"peers"`
 	Folders []Folder `toml:"folders"`
+	// IgnoredFolders are folders peers propose that are not proposed here
+	// any more; adding one accepts it all the same.
+	IgnoredFolders []IgnoredFolder `toml:"ignored_folders,omitempty"`
+}
+
+// IgnoredFolder is a folder proposed by a peer and ignored here: its label
+// and proposer are kept to find it again in the file.
+type IgnoredFolder struct {
+	ID     string `toml:"id" json:"id"`
+	Label  string `toml:"label,omitempty" json:"label"`
+	Device string `toml:"device,omitempty" json:"device"`
 }
 
 // Device describes this device.
@@ -337,6 +348,7 @@ func (c *Config) Clone() *Config {
 		n.Folders[i].Devices = slices.Clone(c.Folders[i].Devices)
 		n.Folders[i].Ignore = slices.Clone(c.Folders[i].Ignore)
 	}
+	n.IgnoredFolders = slices.Clone(c.IgnoredFolders)
 	return &n
 }
 
@@ -348,6 +360,15 @@ func (c *Config) Folder(id string) (*Folder, bool) {
 		}
 	}
 	return nil, false
+}
+
+// IgnoredIDs lists the IDs of the ignored folders.
+func (c *Config) IgnoredIDs() []string {
+	ids := make([]string, len(c.IgnoredFolders))
+	for i, f := range c.IgnoredFolders {
+		ids[i] = f.ID
+	}
+	return ids
 }
 
 // Peer returns the peer with the given ID.

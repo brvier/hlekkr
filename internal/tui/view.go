@@ -178,7 +178,7 @@ func (a *App) hints() string {
 	case entDevice:
 		return "s lui partager · u lui retirer · x retirer du groupe · q quitter"
 	case entOffered:
-		return "Entrée synchroniser ici · q quitter"
+		return "Entrée synchroniser ici · x ignorer · q quitter"
 	case entNewFolder:
 		return "Entrée créer un dossier · q quitter"
 	case entAddDevice:
@@ -339,7 +339,8 @@ func (a *App) detailRows(w int) []row {
 				t = o.ID
 			}
 			rows := []row{line(t, bold), line("Proposé par "+a.deviceName(o.Device), dim), {}}
-			return para(rows, "Entrée : choisir où le ranger sur cet ordinateur et le synchroniser.", 0, w)
+			rows = para(rows, "Entrée : choisir où le ranger sur cet ordinateur et le synchroniser.", 0, w)
+			return para(append(rows, row{}), "x : ne plus le proposer ici.", dim, w)
 		}
 	case entNewFolder:
 		rows := []row{line("Nouveau dossier", bold), {}}

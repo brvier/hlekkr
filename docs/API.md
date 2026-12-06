@@ -24,7 +24,7 @@ En cas d'échec, la réponse a un code 4xx ou 5xx et le corps `{"error": "…"}`
 
 | Route | Réponse |
 |---|---|
-| `GET /status` | état global : `state` (`ok`, `syncing`, `warning`, `error`), `deviceId`, `name`, `version`, nombre de dossiers et d'appareils, `problems`, `offered` (dossiers proposés par un pair et absents ici), `listen`, `refusedConnections` (connexions fermées avant la poignée de main par la limite par adresse), `network` sur un téléphone (dernier réseau signalé : `unmetered`, `metered` ou `none`) avec `mobileData` (données mobiles du mois : `month`, `used` en octets, `cap`, `capReached`), et `hub` pour un pivot ou si `ddns_command` est configurée (voir ci-dessous) |
+| `GET /status` | état global : `state` (`ok`, `syncing`, `warning`, `error`), `deviceId`, `name`, `version`, nombre de dossiers et d'appareils, `problems`, `offered` (dossiers proposés par un pair et absents ici), `ignored` (dossiers proposés mis de côté : `id`, `label`, `device` ; D45), `listen`, `refusedConnections` (connexions fermées avant la poignée de main par la limite par adresse), `network` sur un téléphone (dernier réseau signalé : `unmetered`, `metered` ou `none`) avec `mobileData` (données mobiles du mois : `month`, `used` en octets, `cap`, `capReached`), et `hub` pour un pivot ou si `ddns_command` est configurée (voir ci-dessous) |
 | `GET /folders` | liste des dossiers (voir ci-dessous) |
 | `GET /folders/{id}` | un dossier |
 | `GET /devices` | liste des appareils : `id`, `name`, `trust`, `hub`, `addresses`, `connected`, `address`, `lastSeen`, `problem`, `introducedBy` |
@@ -94,7 +94,8 @@ ou sur un conflit, une fiche de secours.
 
 | Route | Corps | Effet |
 |---|---|---|
-| `POST /folders` | `{"id", "path", "label"?, "type"?, "devices"?, "ignore"?, "network"?, "mobileMaxFileSize"?}` | ajoute un dossier ; pour un dossier proposé, `devices` et `label` reprennent ceux de la proposition |
+| `POST /folders` | `{"id", "path", "label"?, "type"?, "devices"?, "ignore"?, "network"?, "mobileMaxFileSize"?}` | ajoute un dossier ; pour un dossier proposé, même ignoré, `devices` et `label` reprennent ceux de la proposition |
+| `POST /offered/{id}/ignore` | aucun | ne propose plus ce dossier ici, y compris après un redémarrage (`ignored_folders` dans la configuration) ; `POST /folders` l'accepte encore |
 | `DELETE /folders/{id}` | — | arrête la synchronisation ; les fichiers restent |
 | `POST /folders/{id}/rescan` | — | rescan immédiat |
 | `POST /folders/{id}/confirm-deletions` | — | applique la suppression massive en attente |
@@ -163,7 +164,7 @@ Chaque événement a `id` (croissant), `type`, `time`, et selon le cas `folder`,
 
 - démon : `started` ;
 - dossiers : `folder-added`, `folder-removed`, `folder-paused`, `folder-resumed`,
-  `folder-devices-changed`, `folder-offered`, `folder-state`, `folder-error`, `watch-error` ;
+  `folder-devices-changed`, `folder-offered`, `folder-offer-ignored`, `folder-state`, `folder-error`, `watch-error` ;
 - synchronisation : `local-index-changed`, `item-synced`, `remote-entry-rejected`, `conflict`,
   `conflict-resolved`, `file-error`, `mass-deletion-pending`, `mass-deletion-confirmed` ;
 - réseau : `network-changed` (`message` : le réseau), `folder-network` (`message` : la

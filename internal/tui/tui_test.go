@@ -207,6 +207,20 @@ func TestAcceptOffered(t *testing.T) {
 	}
 }
 
+func TestIgnoreOfferedAsksFirst(t *testing.T) {
+	f := fixture()
+	a := newApp(f)
+	goTo(t, a, entOffered, "photos-k2j4h")
+	press(a, "x", KeyEsc)
+	if len(f.calls) != 0 || a.modal != nil {
+		t.Fatalf("x then Esc: calls %q, modal %v", f.calls, a.modal)
+	}
+	press(a, "x", "o")
+	if want := []string{"POST /offered/photos-k2j4h/ignore"}; !slices.Equal(f.calls, want) {
+		t.Fatalf("calls %q, want %q", f.calls, want)
+	}
+}
+
 func TestAdoptTakesOnlyJoinStrings(t *testing.T) {
 	f := fixture()
 	f.answer["POST /pairing/adopt"] = node.PairResult{Device: "RPI2", Name: "rpi2"}

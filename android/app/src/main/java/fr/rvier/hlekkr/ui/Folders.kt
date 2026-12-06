@@ -132,6 +132,23 @@ fun FoldersScreen(core: Core, nav: Nav) {
                     }
                 }
             }
+            val ignored = status?.optJSONArray("ignored")?.objects().orEmpty()
+            if (ignored.isNotEmpty()) {
+                item {
+                    Group(stringResource(R.string.ignored_title)) {
+                        ignored.forEach { o ->
+                            val id = o.optString("id")
+                            val by = devices?.firstOrNull { it.optString("id") == o.optString("device") }
+                            Item(
+                                o.optString("label").ifEmpty { id },
+                                stringResource(R.string.offered_by, deviceName(by, o.optString("device"))),
+                                icon = { Badge(Glyphs.Folder, Tone.IDLE) },
+                                onClick = { nav.open("accept/$id") },
+                            )
+                        }
+                    }
+                }
+            }
             if (folders.none { it.optString("path") == cameraDir }) {
                 item {
                     Group {

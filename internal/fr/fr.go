@@ -60,6 +60,7 @@ var Event = map[string]string{
 	"pairing-refused":        "appairage refusé",
 	"untrusted-statement":    "déclaration d'un nœud non fiable ignorée",
 	"folder-offered":         "dossier proposé",
+	"folder-offer-ignored":   "dossier proposé ignoré",
 	"conflict":               "conflit",
 	"conflict-resolved":      "conflit résolu",
 	"key-rotation-needed":    "clé de dossier à renouveler",

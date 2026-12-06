@@ -187,6 +187,13 @@ func Handler(n *node.Node) http.Handler {
 		}
 		ok(w)
 	})
+	mux.HandleFunc("POST /offered/{id}/ignore", func(w http.ResponseWriter, r *http.Request) {
+		if err := n.IgnoreOffer(r.PathValue("id")); err != nil {
+			writeErr(w, err)
+			return
+		}
+		ok(w)
+	})
 	mux.HandleFunc("POST /folders/{id}/rescan", func(w http.ResponseWriter, r *http.Request) {
 		if err := n.Rescan(r.PathValue("id")); err != nil {
 			writeErr(w, err)

@@ -11,8 +11,8 @@ l'application, l'écran Réglages, Licences.
 |---|---|---|---|
 | `github.com/ncruces/go-sqlite3` | `core/index`, `core/vault` | SQLite sans cgo, fonctionne sur `linux/arm64` et Android, y compris l'émulateur x86_64 (D2) | `modernc.org/sqlite` (tué par seccomp sur Android x86_64), `mattn/go-sqlite3` (cgo) |
 | `google.golang.org/protobuf` | `core/protocol` | encodage du protocole (D6) ; `protoc-gen-go` est déclaré comme outil du module | encodage maison |
-| `golang.org/x/text` | `core/engine` | normalisation NFC des chemins (`SPEC.md` §7) | aucune dans la bibliothèque standard |
-| `golang.org/x/sys` | `core/fsys`, inotify | appels système absents de `syscall` (`utimensat` sur lien symbolique, inotify) | `syscall` gelé |
+| `golang.org/x/text` | `core/engine`, `internal/tui` | normalisation NFC des chemins (`SPEC.md` §7) ; largeur des caractères à l'écran du terminal | aucune dans la bibliothèque standard |
+| `golang.org/x/sys` | `core/fsys`, inotify, `internal/tui` | appels système absents de `syscall` (`utimensat` sur lien symbolique, inotify, mode brut du terminal) | `syscall` gelé |
 | `github.com/BurntSushi/toml` | `core/config` | lecture et écriture de la configuration TOML (`SPEC.md` §11) ; aucune dépendance transitive | `pelletier/go-toml/v2` (équivalent, choix arbitraire) |
 | `golang.org/x/mobile` (outil `gobind`) | `mobile/` | exigé par `gomobile bind` (D3) | aucune |
 | `golang.org/x/net` | `core/discovery` | `dns/dnsmessage` (paquets mDNS) et `ipv4`/`ipv6` (adhésion aux groupes multicast par interface, interface de réception) ; mêmes auteurs que la bibliothèque standard, qui en vendorise une partie (D12) | `hashicorp/mdns`, `grandcat/zeroconf` (plus larges) ; analyse DNS maison (à fuzzer) |

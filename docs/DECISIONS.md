@@ -701,8 +701,8 @@ Chacun a son test (`core/node/redial_test.go`), qui échoue sans la correction.
   `hlekkrctl` (`Service.qml`), et les fonctions pures sont dans `Model.js`, testées par node.
 - Écartés : une application Qt en C++ (une chaîne de compilation de plus pour la même chose) ;
   une interface web servie par le démon (hors périmètre, `SPEC.md` §2, et une surface d'attaque
-  à protéger) ; une interface en terminal (dépendance ou code d'affichage en plus). La fenêtre
-  ne sert que dans le shell Omarchy ; ailleurs, `hlekkrctl` reste l'interface.
+  à protéger) ; une interface en terminal (dépendance ou code d'affichage en plus ; ajoutée
+  ensuite, D42). La fenêtre ne sert que dans le shell Omarchy.
 - Les actions difficiles à défaire demandent confirmation, « Annuler » présélectionné : arrêter
   un dossier (ses fichiers restent), retirer un appareil (révocation transmise au groupe).
   Partager et retirer un partage n'en demandent pas : l'un défait l'autre.
@@ -713,3 +713,31 @@ Chacun a son test (`core/node/redial_test.go`), qui échoue sans la correction.
   commande ni une option de `hlekkrctl`.
 - Omarchy garde la liste des fichiers d'un plugin vue à son démarrage : après une mise à jour
   qui ajoute des fichiers au plugin, `omarchy restart shell`.
+
+## D42 — Une interface plein écran dans le terminal : `hlekkrctl ui` (2026-12-06)
+
+- Constat : la fenêtre de gestion (D41) n'existe que dans le shell Omarchy. Sur le pivot, sur
+  yacastvm ou sur un nœud sans écran, partager un dossier ou retirer un appareil restait une
+  suite de commandes `hlekkrctl` avec des identifiants à recopier.
+- Choix : une commande `hlekkrctl ui`, mêmes fonctions que la fenêtre : dossiers, dossiers
+  proposés, appareils et problèmes à gauche, fiche de l'élément choisi à droite, actions au
+  clavier, choix et saisies dans la colonne de droite. Elle lit l'API locale toutes les deux
+  secondes, comme le panneau, et appelle l'API directement (`internal/tui`), sans passer par des
+  sous-processus.
+- Aucune dépendance de plus : le mode brut et la taille du terminal par `golang.org/x/sys/unix`,
+  déjà là pour inotify ; l'affichage en séquences ANSI (écran alternatif, redessin complet de
+  l'écran à chaque changement, mise à jour synchronisée pour éviter le scintillement). Les
+  bibliothèques d'interface en terminal (bubbletea, tcell) apporteraient une dizaine de modules
+  pour un écran à deux colonnes.
+- L'état et l'affichage se testent sans terminal : une touche entre, un écran en texte sort, un
+  faux démon enregistre les appels.
+- Les mêmes confirmations que la fenêtre (arrêter un dossier, retirer un appareil, appliquer des
+  suppressions), « non » par défaut : seule la touche `o` (ou `y`) confirme.
+- Ce qui vient d'autres appareils (noms, libellés, messages de problème) passe au filtre avant
+  d'atteindre le terminal : caractères de contrôle et marques de direction bidirectionnelles
+  sont remplacés par « ? ». Sinon un nom d'appareil pourrait changer le titre de la fenêtre,
+  déplacer le curseur ou maquiller l'affichage.
+- Le chemin proposé pour un dossier offert est `~/` suivi de son libellé, sans séparateur ni point
+  initial : un libellé « .. » ne mène plus hors du dossier personnel. Même correction dans le
+  panneau (`Model.suggestedPath`).
+- Hors Linux, la commande répond qu'elle n'existe que sous Linux, comme le démon.

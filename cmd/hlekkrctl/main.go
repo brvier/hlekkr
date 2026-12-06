@@ -25,11 +25,13 @@ import (
 	"hlekkr/core/node"
 	"hlekkr/core/pairing"
 	"hlekkr/internal/fr"
+	"hlekkr/internal/tui"
 )
 
 const usage = `Usage : %[1]s [--socket CHEMIN] [--json] COMMANDE
 
 Commandes :
+  ui                              interface plein écran dans le terminal (aussi par SSH)
   status                          état global et problèmes
   overview                        état, dossiers et appareils en un seul JSON (panneau)
   id                              identifiant de cet appareil
@@ -105,6 +107,11 @@ func run(args []string, out io.Writer) error {
 	defer stop()
 	cmd, rest := rest[0], rest[1:]
 	switch cmd {
+	case "ui":
+		if c.json || len(rest) > 0 {
+			return errors.New("ui : ni argument ni --json")
+		}
+		return tui.Run(c.c, os.Stdin, os.Stdout)
 	case "status":
 		return c.status(ctx)
 	case "overview":
@@ -354,19 +361,6 @@ func shortID(id string) string {
 	return id
 }
 
-func humanBytes(n int64) string {
-	const unit = 1024
-	if n < unit {
-		return fmt.Sprintf("%d o", n)
-	}
-	div, exp := int64(unit), 0
-	for m := n / unit; m >= unit; m /= unit {
-		div *= unit
-		exp++
-	}
-	return fmt.Sprintf("%.1f %cio", float64(n)/float64(div), "KMGTPE"[exp])
-}
-
 func (c *cli) folders(ctx context.Context) error {
 	var fs []node.FolderStatus
 	if err := c.c.Do(ctx, "GET", "/folders", nil, &fs); err != nil {
@@ -382,7 +376,7 @@ func (c *cli) folders(ctx context.Context) error {
 		if len(f.Errors)+len(f.Conflicts) > 0 {
 			state += fmt.Sprintf(" (%d problème(s))", len(f.Errors)+len(f.Conflicts))
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%d\t%s\n", f.ID, state, f.LocalFiles, humanBytes(f.LocalBytes), f.NeedFiles+f.NeedDeletions, f.Path)
+		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%d\t%s\n", f.ID, state, f.LocalFiles, fr.Bytes(f.LocalBytes), f.NeedFiles+f.NeedDeletions, f.Path)
 	}
 	return tw.Flush()
 }
@@ -410,7 +404,7 @@ func (c *cli) folder(ctx context.Context, id string) error {
 	case f.Vault != nil:
 		v := f.Vault
 		fmt.Fprintf(c.out, "Coffre chiffré : %d entrées (%d suppressions), %d blocs, %s ; aucune clé ici\n",
-			v.Entries, v.Deleted, v.Blocks, humanBytes(v.Bytes))
+			v.Entries, v.Deleted, v.Blocks, fr.Bytes(v.Bytes))
 	case f.KeyGeneration > 0:
 		fmt.Fprintf(c.out, "Clé de dossier : génération %d\n", f.KeyGeneration)
 	default:
@@ -434,8 +428,8 @@ func (c *cli) folder(ctx context.Context, id string) error {
 		fmt.Fprintf(c.out, " — %s", f.Error)
 	}
 	fmt.Fprintln(c.out)
-	fmt.Fprintf(c.out, "Local : %d fichiers, %d dossiers, %s\n", f.LocalFiles, f.LocalDirectories, humanBytes(f.LocalBytes))
-	fmt.Fprintf(c.out, "À recevoir : %d fichiers (%s), %d suppressions\n", f.NeedFiles, humanBytes(f.NeedBytes), f.NeedDeletions)
+	fmt.Fprintf(c.out, "Local : %d fichiers, %d dossiers, %s\n", f.LocalFiles, f.LocalDirectories, fr.Bytes(f.LocalBytes))
+	fmt.Fprintf(c.out, "À recevoir : %d fichiers (%s), %d suppressions\n", f.NeedFiles, fr.Bytes(f.NeedBytes), f.NeedDeletions)
 	if f.PendingDeletions > 0 {
 		fmt.Fprintf(c.out, "Suppression massive en attente : %d fichiers — %s confirm-deletions %s\n", f.PendingDeletions, brand.CLIName, f.ID)
 	}
@@ -646,11 +640,11 @@ func (c *cli) conflicts(ctx context.Context, folder string) error {
 	for _, k := range list {
 		fmt.Fprintf(c.out, "%s\n", k.Original)
 		if k.OriginalExists {
-			fmt.Fprintf(c.out, "  fichier : %s, %s, par %s\n", humanBytes(k.OriginalSize), when(k.OriginalModified), k.OriginalBy)
+			fmt.Fprintf(c.out, "  fichier : %s, %s, par %s\n", fr.Bytes(k.OriginalSize), when(k.OriginalModified), k.OriginalBy)
 		} else {
 			fmt.Fprintln(c.out, "  fichier : supprimé depuis")
 		}
-		fmt.Fprintf(c.out, "  copie   : %s, %s, par %s\n", humanBytes(k.Size), when(k.Modified), k.By)
+		fmt.Fprintf(c.out, "  copie   : %s, %s, par %s\n", fr.Bytes(k.Size), when(k.Modified), k.By)
 		fmt.Fprintf(c.out, "  %s resolve %s '%s' --keep original|conflict|both\n", brand.CLIName, folder, k.Name)
 	}
 	return nil

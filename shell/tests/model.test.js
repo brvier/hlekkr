@@ -117,6 +117,9 @@ test("folder and device lines", () => {
 test("an offered folder gets a path under the home folder", () => {
   assert.equal(Model.suggestedPath("Musique", "music"), "~/Musique")
   assert.equal(Model.suggestedPath("", "a/b"), "~/a-b")
+  assert.equal(Model.suggestedPath("..", "x"), "~/Sync")
+  assert.equal(Model.suggestedPath("../..", "x"), "~/-..")
+  assert.equal(Model.suggestedPath(".config", "x"), "~/config")
 })
 
 test("pairing offer: QR matrix validated", () => {

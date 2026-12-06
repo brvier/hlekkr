@@ -718,3 +718,32 @@ valide, arguments de `hlekkrctl folder add`, une adoption qui n'accepte qu'une c
 Non vérifié : la fenêtre dans le shell en marche, au clic. La session de xps était verrouillée,
 et Omarchy refuse alors de redémarrer le shell, ce qu'il faut pour qu'il voie les nouveaux
 fichiers du plugin.
+
+## Interface en terminal `hlekkrctl ui` (D42, 2026-12-06)
+
+Lancée sur xps contre le vrai démon (trois appareils, un dossier, deux dossiers proposés, un
+problème relayé par le téléphone), dans un terminal tmux de 110×30 puis de 80×24, et lue par
+capture du terminal :
+
+| Vue | Résultat |
+|---|---|
+| Liste | problèmes, dossiers avec état, « Nouveau dossier », dossiers proposés avec l'appareil qui les propose, appareils (● connecté, ○ non), « Ajouter un appareil » |
+| Problème | titre traduit, appareil qui le signale et depuis quand, message |
+| Dossier | état, nombre de fichiers et taille, chemin, identifiant et type, « Partagé avec » et l'état de chaque appareil |
+| Appareil | dernier contact et confiance, identifiant entier, adresses connues, dossiers partagés, retrait du groupe expliqué |
+| Nouveau dossier | saisie du chemin avec l'avertissement sur les dossiers de même nom |
+| Ajouter un appareil | code ou adoption, confiance, dossiers à cocher, explications à la ligne en fenêtre étroite ; annulé par Échap avant tout appel au démon |
+| 80×24 | colonne de gauche réduite, coupures par « … », aucune ligne qui déborde |
+
+`q` quitte et rend le terminal ; une entrée qui n'est pas un terminal, ou `--json`, est refusée.
+Aucune action n'a été lancée sur le vrai démon : partager, retirer un partage, arrêter, retirer
+un appareil (après confirmation, et rien sur Entrée ni sur `n`), créer un dossier, accepter un
+dossier proposé, adopter (une chaîne `pair` refusée), fermeture du code dès que l'appareil
+apparaît et effacement d'un avertissement sont joués par les tests contre un faux démon qui
+enregistre chaque appel. Autres tests : chaque ligne de l'écran fait exactement la largeur du
+terminal à toutes les tailles, avec un nom d'appareil contenant des séquences d'échappement et
+une marque bidirectionnelle (remplacées par « ? ») et un libellé en caractères larges ; touches
+coupées entre deux lectures ; aucune ligne coupée ne commence par « » » ni par « : ».
+
+Non vérifié : par SSH depuis un autre appareil (yacastvm, le Pi), et dans une fenêtre de
+terminal à l'écran (seulement tmux, détaché).

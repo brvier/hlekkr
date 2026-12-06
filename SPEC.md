@@ -327,7 +327,9 @@ HTTP + JSON sur socket Unix `$XDG_RUNTIME_DIR/hlekkr.sock` (droits `0600`) :
   dossiers de la fiche à partir d'un nœud non fiable, chacun dans un répertoire vide ;
 - `GET /events` : flux d'événements (JSON par ligne).
 
-`hlekkrctl` est un client de cette API ; il sert aussi aux tests.
+`hlekkrctl` est un client de cette API ; il sert aussi aux tests. `hlekkrctl ui` en est la
+version plein écran, dans un terminal : ce que fait la fenêtre de gestion du panneau, aussi par
+SSH sur un appareil sans écran (D42).
 
 ### États à signaler (raison d'être du projet)
 

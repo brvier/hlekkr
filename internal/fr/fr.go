@@ -2,7 +2,11 @@
 // shared by the command-line client and the daemon's desktop notifications.
 package fr
 
-import "hlekkr/core/brand"
+import (
+	"fmt"
+
+	"hlekkr/core/brand"
+)
 
 // States of the device, folders and problems.
 var State = map[string]string{
@@ -81,4 +85,18 @@ func Label(m map[string]string, k string) string {
 		return v
 	}
 	return k
+}
+
+// Bytes is a size in binary units, the French way ("3.2 Gio").
+func Bytes(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d o", n)
+	}
+	div, exp := int64(unit), 0
+	for m := n / unit; m >= unit; m /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %cio", float64(n)/float64(div), "KMGTPE"[exp])
 }

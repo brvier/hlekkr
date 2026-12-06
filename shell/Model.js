@@ -238,8 +238,10 @@ function deviceMeta(d, nowMs, tr, fmt) {
   return parts.join(" · ")
 }
 
+// suggestedPath: the label comes from another device, so no separator and
+// no leading dot (".." must not lead out of the home folder).
 function suggestedPath(label, id) {
-  var name = String(label || id || "").replace(/[\/\0]/g, "-").trim()
+  var name = String(label || id || "").replace(/[\/\0]/g, "-").trim().replace(/^\.+/, "")
   return "~/" + (name || "Sync")
 }
 

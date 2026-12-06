@@ -116,6 +116,21 @@ ajoutés à un plugin avant de redémarrer.
 
 ![Panneau](docs/img/panneau.png)
 
+## Interface en terminal
+
+`hlekkrctl ui` ouvre la même gestion en plein écran dans un terminal, aussi par SSH sur le pivot
+ou un nœud sans écran : dossiers, dossiers proposés, appareils et problèmes à gauche, fiche de
+l'élément choisi à droite, touches utiles en bas de l'écran.
+
+| Touche | Action |
+|---|---|
+| ↑ ↓ (ou j k) | choisir ; Entrée agit sur un problème, un dossier proposé, « Nouveau dossier », « Ajouter un appareil » |
+| s, u | dossier : le partager avec des appareils, le retirer à l'un ; appareil : lui partager des dossiers, lui en retirer un |
+| p, r | suspendre ou reprendre, rescanner un dossier |
+| c, d | résoudre un conflit, appliquer les suppressions en attente |
+| x | arrêter un dossier (ses fichiers restent), retirer un appareil du groupe, après confirmation |
+| q | quitter |
+
 ## Ce qui est garanti
 
 - Rien n'est jamais écrasé ni supprimé sans passer par la corbeille du dossier

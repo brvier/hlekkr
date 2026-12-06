@@ -1,6 +1,15 @@
 package fr.rvier.hlekkr.ui
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,79 +21,173 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import fr.rvier.hlekkr.R
 import fr.rvier.hlekkr.Scheduler
 import fr.rvier.hlekkr.api
 import fr.rvier.hlekkr.core.mobile.Core
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * The first screen answers one question, "is everything safe?", then lists
- * what needs the person: missing permissions, offered folders, problems.
+ * The only top-level screen (D47). It answers "is everything safe?" first,
+ * then shows what needs the person (missing permissions, problems), the
+ * folders with those offered, and the devices. Adding goes through "+",
+ * settings through the gear; pulling down synchronizes now.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun StatusScreen(core: Core, nav: Nav) {
+fun HomeScreen(core: Core, nav: Nav) {
     val ctx = LocalContext.current
     val chrome = LocalChrome.current
+    val scope = rememberCoroutineScope()
     val st = polled { JSONObject(core.api("GET", "/status")) }
+    val folders = polled { JSONArray(core.api("GET", "/folders")).objects() }
     val devices = polled(every = 5000) { JSONArray(core.api("GET", "/devices")).objects() }
     val requested = stringResource(R.string.sync_requested)
-    Page(stringResource(R.string.app_name), actions = {
-        IconButton(onClick = { Scheduler.syncNow(ctx); chrome.say(requested) }) {
-            Icon(Glyphs.Sync, stringResource(R.string.sync_now))
-        }
-    }) { padding ->
-        LazyColumn(
-            Modifier.fillMaxSize(),
-            contentPadding = padding.page(),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            if (st == null) return@LazyColumn
-            item { Hero(st, devices, nav) }
-            item { Permissions(compact = true) }
-            val offered = st.optJSONArray("offered")?.objects().orEmpty()
-            if (offered.isNotEmpty()) {
-                item {
-                    Group(stringResource(R.string.offered_title)) {
-                        offered.forEach { o ->
-                            val id = o.optString("id")
-                            val by = devices?.firstOrNull { it.optString("id") == o.optString("device") }
-                            Item(
-                                o.optString("label").ifEmpty { id },
-                                stringResource(R.string.offered_by, deviceName(by, o.optString("device"))),
-                                icon = { Badge(Glyphs.Folder, Tone.GOOD) },
-                                trailing = { Button(onClick = { nav.open("accept/$id") }) { Text(stringResource(R.string.accept)) } },
+    var menu by remember { mutableStateOf(false) }
+    var refreshing by remember { mutableStateOf(false) }
+    val scroll = TopAppBarDefaults.pinnedScrollBehavior()
+    val hasCamera = folders?.any { it.optString("path") == cameraDir } ?: true
+    Scaffold(
+        modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
+        topBar = {
+            TopAppBar(
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        val name = stringResource(R.string.app_name)
+                        Text(runes(name.take(1)), color = MaterialTheme.colorScheme.secondary, modifier = Modifier.clearAndSetSemantics {})
+                        Spacer(Modifier.size(8.dp))
+                        Text(name.lowercase(), fontFamily = Mono, fontWeight = FontWeight.ExtraBold)
+                    }
+                },
+                actions = {
+                    Box {
+                        IconButton(onClick = { menu = true }) { Icon(Glyphs.Add, stringResource(R.string.add_menu)) }
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.add_device)) },
+                                leadingIcon = { Icon(Glyphs.Devices, null) },
+                                onClick = { menu = false; nav.open("add-device") },
                             )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.folder_new)) },
+                                leadingIcon = { Icon(Glyphs.Folder, null) },
+                                onClick = { menu = false; nav.open("new-folder") },
+                            )
+                            if (!hasCamera) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.camera_title)) },
+                                    leadingIcon = { Icon(Glyphs.Camera, null) },
+                                    onClick = { menu = false; nav.open("camera") },
+                                )
+                            }
                         }
                     }
+                    IconButton(onClick = { nav.open("settings") }) { Icon(Glyphs.Settings, stringResource(R.string.tab_settings)) }
+                },
+                scrollBehavior = scroll,
+            )
+        },
+        snackbarHost = { SnackbarHost(chrome.snackbar) },
+    ) { padding ->
+        PullToRefreshBox(
+            isRefreshing = refreshing,
+            onRefresh = {
+                refreshing = true
+                Scheduler.syncNow(ctx)
+                chrome.say(requested)
+                // The synchronization runs in the background: the hero shows it.
+                scope.launch { delay(800); refreshing = false }
+            },
+            modifier = Modifier.fillMaxSize().padding(top = padding.calculateTopPadding()),
+        ) {
+            LazyColumn(
+                Modifier.fillMaxSize(),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                    start = 16.dp, end = 16.dp, top = 4.dp, bottom = padding.calculateBottomPadding() + 32.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (st == null) return@LazyColumn
+                item { Hero(st, devices, stringResource(R.string.app_name), nav) }
+                item { Permissions(compact = true) }
+                items(st.optJSONArray("problems")?.objects().orEmpty()) { p -> ProblemCard(core, p, nav) }
+                if (folders != null) {
+                    item { Heading(stringResource(R.string.tab_folders)) }
+                    item { Folders(folders, st, devices, hasCamera, nav) }
+                }
+                if (devices != null) {
+                    item {
+                        Heading(stringResource(R.string.tab_devices), stringResource(R.string.see_all)) { nav.open("devices") }
+                    }
+                    item { DeviceCards(devices, nav) }
                 }
             }
-            val problems = st.optJSONArray("problems")?.objects().orEmpty()
-            if (problems.isNotEmpty()) item { SectionTitle(stringResource(R.string.problems_title)) }
-            items(problems) { p -> ProblemCard(core, p, nav) }
         }
     }
 }
 
-/** The state in one sentence, with what follows from it. */
+/** A section's title, after its first letter in a rune as on the site, with an optional link on its right. */
 @Composable
-private fun Hero(st: JSONObject, peers: List<JSONObject>?, nav: Nav) {
+private fun Heading(title: String, action: String? = null, onAction: (() -> Unit)? = null) {
+    Row(Modifier.fillMaxWidth().padding(start = 4.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(runes(title.take(1)), style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.secondary,
+            modifier = Modifier.clearAndSetSemantics {})
+        Spacer(Modifier.size(10.dp))
+        Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+        if (action != null && onAction != null) {
+            TextButton(onClick = onAction) { Text("$action →", fontFamily = Mono, fontWeight = FontWeight.Bold) }
+        }
+    }
+}
+
+/** The state in one sentence, on the site's dark stone, with what follows from it. */
+@Composable
+private fun Hero(st: JSONObject, peers: List<JSONObject>?, name: String, nav: Nav) {
     val devices = st.optInt("devices")
     val connected = st.optInt("connected")
     val (tone, title) = when {
@@ -94,36 +197,205 @@ private fun Hero(st: JSONObject, peers: List<JSONObject>?, nav: Nav) {
         st.optString("state") == "syncing" -> Tone.BUSY to stringResource(R.string.hero_syncing)
         else -> Tone.GOOD to stringResource(R.string.hero_ok)
     }
-    Surface(shape = RoundedCornerShape(28.dp), color = tone.container().copy(alpha = 0.45f), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Badge(tone.glyph(), tone, 56)
-                Spacer(Modifier.size(16.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(title, style = MaterialTheme.typography.titleLarge)
-                    val net = st.optString("network")
-                    val line = when {
-                        devices == 0 -> stringResource(R.string.hero_alone_text)
-                        net == "none" -> stringResource(R.string.hero_offline)
-                        connected > 0 -> pluralStringResource(R.plurals.connected_devices, connected, connected) +
-                            if (net.isNotEmpty()) " · " + label("network_", net) else ""
-                        // A phone connects only to exchange: when it last did.
-                        else -> peers.orEmpty().map { it.optString("lastSeen") }.maxByOrNull { instant(it) ?: 0L }
-                            ?.let { ago(it) }?.let { stringResource(R.string.hero_last_contact, it) }
-                            ?: stringResource(R.string.hero_no_contact)
-                    }
-                    Text(line, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
+    val net = st.optString("network")
+    val line = when {
+        devices == 0 -> stringResource(R.string.hero_alone_text)
+        net == "none" -> stringResource(R.string.hero_offline)
+        connected > 0 -> pluralStringResource(R.plurals.connected_devices, connected, connected) +
+            if (net.isNotEmpty()) " · " + label("network_", net) else ""
+        // A phone connects only to exchange: when it last did.
+        else -> peers.orEmpty().map { it.optString("lastSeen") }.maxByOrNull { instant(it) ?: 0L }
+            ?.let { ago(it) }?.let { stringResource(R.string.hero_last_contact, it) }
+            ?: stringResource(R.string.hero_no_contact)
+    }
+    // The ring spells the group: this app's name, then the devices'.
+    val ring = runes((listOf(name) + peers.orEmpty().map { deviceName(it) }).joinToString(" "))
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = Gruvbox.Bg0h,
+        border = BorderStroke(1.dp, Gruvbox.Bg1),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            Modifier.padding(horizontal = 20.dp, vertical = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            RuneStone(tone, ring)
+            Text(title, style = MaterialTheme.typography.headlineSmall, color = Gruvbox.Fg, textAlign = TextAlign.Center)
+            Text(line, style = MaterialTheme.typography.bodyMedium, color = Gruvbox.Fg4, textAlign = TextAlign.Center)
             if (devices == 0) {
-                Button(onClick = { nav.open("add-device") }, Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = { nav.open("add-device") },
+                    Modifier.fillMaxWidth().padding(top = 6.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Gruvbox.Yellow, contentColor = Gruvbox.Bg),
+                ) {
                     Icon(Glyphs.Add, null, Modifier.size(18.dp))
                     Spacer(Modifier.size(8.dp))
-                    Text(stringResource(R.string.add_device))
+                    Text(stringResource(R.string.add_device), fontWeight = FontWeight.SemiBold)
                 }
                 TextButton(onClick = { nav.open("restore") }, Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.hero_restore))
+                    Text(stringResource(R.string.hero_restore), color = Gruvbox.Yellow)
                 }
+            }
+        }
+    }
+}
+
+/**
+ * The site's rune stone: two rings and the group's names in runes between
+ * them, turning while files move, around the state's glyph in a glow of its
+ * color (aqua safe, yellow moving, orange to check, red in error).
+ */
+@Composable
+private fun RuneStone(tone: Tone, ring: String) {
+    val glyphColor = when (tone) {
+        Tone.GOOD -> Gruvbox.Aqua
+        Tone.BUSY -> Gruvbox.Yellow
+        Tone.ATTENTION -> Gruvbox.Orange
+        Tone.BAD -> Gruvbox.Red
+        Tone.IDLE -> Gruvbox.Gray
+    }
+    val moving = rememberInfiniteTransition(label = "stone")
+    val turn = if (tone == Tone.BUSY) {
+        moving.animateFloat(0f, 360f, infiniteRepeatable(tween(24_000, easing = LinearEasing)), label = "turn")
+    } else {
+        null
+    }
+    val glow = if (tone == Tone.BUSY) {
+        moving.animateFloat(1f, 0.55f, infiniteRepeatable(tween(1300), RepeatMode.Reverse), label = "glow")
+    } else {
+        null
+    }
+    val measurer = rememberTextMeasurer()
+    val glyphs = remember(ring, measurer) {
+        val base = if (ring.isEmpty()) "" else "$ring᛫"
+        // About forty runes around, the names repeated to fill the ring.
+        val text = if (base.isEmpty()) "" else base.repeat(maxOf(1, (40 + base.length / 2) / base.length))
+        text.map { measurer.measure(it.toString(), TextStyle(fontSize = 12.sp, color = Gruvbox.Bg4)) }
+    }
+    Box(Modifier.size(156.dp), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.size(156.dp)) {
+            val line = 1.dp.toPx()
+            val outer = size.minDimension / 2 - line
+            val inner = outer - 24.dp.toPx()
+            drawCircle(Gruvbox.Bg2, outer, center, style = Stroke(line))
+            drawCircle(Gruvbox.Bg2, inner, center, style = Stroke(line))
+            val g = inner * 0.85f
+            drawCircle(
+                Brush.radialGradient(listOf(glyphColor.copy(alpha = 0.30f * (glow?.value ?: 0.8f)), Color.Transparent), center, g),
+                g, center,
+            )
+            val mid = (outer + inner) / 2
+            val start = turn?.value ?: 0f
+            glyphs.forEachIndexed { i, layout ->
+                rotate(start + i * 360f / glyphs.size, center) {
+                    drawText(layout, topLeft = Offset(center.x - layout.size.width / 2f, center.y - mid - layout.size.height / 2f))
+                }
+            }
+        }
+        Icon(tone.glyph(), null, Modifier.size(48.dp), tint = glyphColor)
+    }
+}
+
+/**
+ * The folders: those synchronized, those offered by another device, the
+ * camera backup if not set up yet, and the offers set aside.
+ */
+@Composable
+private fun Folders(folders: List<JSONObject>, st: JSONObject, devices: List<JSONObject>?, hasCamera: Boolean, nav: Nav) {
+    val offered = st.optJSONArray("offered")?.objects().orEmpty()
+    val ignored = st.optJSONArray("ignored")?.objects().orEmpty()
+    Group {
+        if (folders.isEmpty() && offered.isEmpty()) Note(stringResource(R.string.folders_empty))
+        folders.forEach { f ->
+            val tone = folderTone(f)
+            val type = f.optString("type")
+            val detail = listOfNotNull(
+                folderState(f),
+                if (type != "sendreceive") label("type_", type) else null,
+                f.optInt("localFiles").let { pluralStringResource(R.plurals.folder_files_short, it, it, size(f.optLong("localBytes"))) },
+            ).joinToString(" · ")
+            Item(
+                folderTitle(f),
+                detail,
+                icon = { FolderTile(f) },
+                supportingColor = if (tone == Tone.BAD || tone == Tone.ATTENTION) tone.color() else MaterialTheme.colorScheme.onSurfaceVariant,
+                onClick = { nav.open("folder/${f.optString("id")}") },
+            )
+        }
+        offered.forEach { o ->
+            val id = o.optString("id")
+            val by = devices?.firstOrNull { it.optString("id") == o.optString("device") }
+            Item(
+                o.optString("label").ifEmpty { id },
+                stringResource(R.string.offered_by, deviceName(by, o.optString("device"))),
+                icon = { Tile(Glyphs.Folder, TileStyle.NEUTRAL) },
+                trailing = {
+                    OutlinedButton(onClick = { nav.open("accept/$id") }, border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)) {
+                        Text(stringResource(R.string.accept), fontWeight = FontWeight.SemiBold)
+                    }
+                },
+            )
+        }
+        if (!hasCamera) {
+            Item(
+                stringResource(R.string.camera_title),
+                stringResource(R.string.camera_promo),
+                icon = { Tile(Glyphs.Camera, TileStyle.YELLOW) },
+                onClick = { nav.open("camera") },
+            )
+        }
+        ignored.forEach { o ->
+            val id = o.optString("id")
+            val by = devices?.firstOrNull { it.optString("id") == o.optString("device") }
+            Item(
+                o.optString("label").ifEmpty { id },
+                stringResource(R.string.ignored_by, deviceName(by, o.optString("device"))),
+                icon = { Tile(Glyphs.Folder, TileStyle.NEUTRAL) },
+                onClick = { nav.open("accept/$id") },
+            )
+        }
+    }
+}
+
+/** Up to three devices, connected first; all of them in "Tout voir". */
+@Composable
+private fun DeviceCards(devices: List<JSONObject>, nav: Nav) {
+    if (devices.isEmpty()) {
+        Group {
+            Item(stringResource(R.string.add_device), icon = { Tile(Glyphs.Add, TileStyle.NEUTRAL) }, onClick = { nav.open("add-device") })
+        }
+        return
+    }
+    val shown = devices.sortedByDescending { it.optBoolean("connected") }.take(3)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        // Fewer devices, wider cards: a name fits whole.
+        shown.forEach { d -> DeviceCard(d, Modifier.weight(1f)) { nav.open("device/" + d.optString("id")) } }
+    }
+}
+
+@Composable
+private fun DeviceCard(d: JSONObject, modifier: Modifier, onClick: () -> Unit) {
+    val connected = d.optBoolean("connected")
+    val seen = if (connected) stringResource(R.string.connected_now)
+    else ago(d.optString("lastSeen"))?.let { stringResource(R.string.last_seen, it) } ?: stringResource(R.string.never_seen)
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier,
+    ) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(if (d.optString("trust") == "untrusted") Glyphs.Lock else Glyphs.Devices, null, Modifier.size(26.dp))
+            Text(deviceName(d), style = MaterialTheme.typography.titleSmall, fontFamily = Mono, fontWeight = FontWeight.Bold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row {
+                Dot(connected, Modifier.padding(top = 4.dp))
+                Spacer(Modifier.size(6.dp))
+                Text(seen, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -141,7 +413,12 @@ private fun ProblemCard(core: Core, p: JSONObject, nav: Nav) {
     val source = p.optString("source")
     val folder = p.optString("folder")
     val action = p.optString("action")
-    Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
         Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 16.dp, bottom = 4.dp)) {
             Row(verticalAlignment = Alignment.Top) {
                 Badge(tone.glyph(), tone)

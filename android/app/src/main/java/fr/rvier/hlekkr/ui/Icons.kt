@@ -14,7 +14,6 @@ import androidx.compose.ui.unit.dp
  * so that they form one family and need no icon library. Tinted by Icon.
  */
 object Glyphs {
-    val Status by lazy { icon { circle(12f, 12f, 9f); moveTo(8f, 12.5f); lineTo(11f, 15.5f); lineTo(16.5f, 9.5f) } }
     val Folder by lazy {
         icon {
             moveTo(3.5f, 7f); lineTo(3.5f, 18f); arcTo(1.5f, 1.5f, 0f, false, false, 5f, 19.5f)

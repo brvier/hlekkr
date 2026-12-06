@@ -35,13 +35,11 @@ import org.json.JSONObject
 
 @Composable
 fun DevicesScreen(core: Core, nav: Nav) {
-    val ctx = LocalContext.current
-    val chrome = LocalChrome.current
     val devices = polled { JSONArray(core.api("GET", "/devices")).objects() }
-    val me = polled(every = 10_000) { JSONObject(core.api("GET", "/status")) }
-    val copied = stringResource(R.string.copied)
     Page(
         stringResource(R.string.tab_devices),
+        onBack = nav::back,
+        large = true,
         fab = {
             ExtendedFloatingActionButton(
                 onClick = { nav.open("add-device") },
@@ -52,24 +50,6 @@ fun DevicesScreen(core: Core, nav: Nav) {
         },
     ) { padding ->
         LazyColumn(Modifier.fillMaxSize(), contentPadding = padding.page(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (me != null) {
-                item {
-                    Group(stringResource(R.string.this_device)) {
-                        val id = me.optString("deviceId")
-                        Item(
-                            me.optString("name"),
-                            stringResource(R.string.device_id, id.split('-').take(2).joinToString("-") + "…"),
-                            icon = { Badge(Glyphs.Devices, Tone.GOOD) },
-                            trailing = {
-                                IconButton(onClick = {
-                                    ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("", id))
-                                    chrome.say(copied)
-                                }) { Icon(Glyphs.Copy, stringResource(R.string.copy_id)) }
-                            },
-                        )
-                    }
-                }
-            }
             if (devices == null) return@LazyColumn
             item {
                 Group(stringResource(R.string.group_title)) {

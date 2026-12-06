@@ -1,9 +1,10 @@
 package fr.rvier.hlekkr.ui
 
 /**
- * The screens above the four tabs, as a stack of routes: "folder/ID",
- * "device/ID", "accept/ID", "new-folder", "camera", "add-device", "scan", "join/PAYLOAD",
- * "show-code", "sheet", "restore", "licenses". Plain strings, so that the
+ * The screens above the home screen, as a stack of routes: "folder/ID",
+ * "device/ID", "devices", "settings", "accept/ID", "new-folder", "camera",
+ * "add-device", "scan", "join/PAYLOAD", "show-code", "sheet", "restore",
+ * "licenses". Plain strings, so that the
  * stack survives a configuration change.
  */
 class Nav(private val stack: () -> List<String>, private val set: (List<String>) -> Unit) {
@@ -11,7 +12,7 @@ class Nav(private val stack: () -> List<String>, private val set: (List<String>)
     fun back() = set(stack().dropLast(1))
     /** Replaces the current screen: a step that should not come back on Back. */
     fun replace(route: String) = set(stack().dropLast(1) + route)
-    /** Back to the tabs. */
+    /** Back to the home screen. */
     fun home() = set(emptyList())
 }
 

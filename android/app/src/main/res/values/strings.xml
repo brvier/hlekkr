@@ -19,10 +19,11 @@
     <string name="notif_sync">Synchronisation en cours</string>
 
     <!-- Navigation -->
-    <string name="tab_status">État</string>
     <string name="tab_folders">Dossiers</string>
     <string name="tab_devices">Appareils</string>
     <string name="tab_settings">Réglages</string>
+    <string name="add_menu">Ajouter</string>
+    <string name="see_all">Tout voir</string>
     <string name="back">Retour</string>
     <string name="cancel">Annuler</string>
     <string name="close">Fermer</string>
@@ -107,7 +108,6 @@
         <item quantity="many">%1$d appareils connectés</item>
         <item quantity="other">%1$d appareils connectés</item>
     </plurals>
-    <string name="sync_now">Synchroniser maintenant</string>
     <string name="sync_requested">Synchronisation demandée</string>
     <string name="setup_title">Pour synchroniser en arrière-plan</string>
     <string name="offered_title">Dossiers proposés</string>
@@ -117,16 +117,14 @@
     <string name="offer_ignore_text">Il disparaît des dossiers proposés. Vous pourrez encore l\'accepter depuis l\'onglet Dossiers, section « Dossiers ignorés ».</string>
     <string name="offer_ignore_confirm">Ignorer</string>
     <string name="offer_ignored">« %1$s » n\'est plus proposé.</string>
-    <string name="ignored_title">Dossiers ignorés</string>
+    <string name="ignored_by">Ignoré · proposé par %1$s</string>
     <string name="accept">Accepter</string>
-    <string name="problems_title">À régler</string>
     <string name="dismiss">Effacer</string>
     <string name="reported_by">Signalé par %1$s</string>
     <string name="reported_by_at">Signalé par %1$s, %2$s</string>
     <string name="open_folder">Ouvrir le dossier</string>
 
     <!-- Dossiers -->
-    <string name="folders_synced">Synchronisés</string>
     <string name="folders_empty">Aucun dossier pour l\'instant. Acceptez un dossier proposé par un autre appareil, ou créez-en un.</string>
     <plurals name="folder_files_short">
         <item quantity="one">%1$d fichier, %2$s</item>
@@ -324,6 +322,8 @@
 
     <!-- Réglages -->
     <string name="permissions_title">Autorisations</string>
+    <string name="permissions_all_ok">Tout est autorisé</string>
+    <string name="permissions_all_ok_text">Fichiers, batterie et notifications</string>
     <string name="all_files">Accès aux fichiers</string>
     <string name="all_files_text">Pour synchroniser des dossiers du téléphone, photos comprises.</string>
     <string name="battery">Activité en arrière-plan</string>

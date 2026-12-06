@@ -836,3 +836,28 @@ Chacun a son test (`core/node/redial_test.go`), qui échoue sans la correction.
 - Pas de démarrage au boot : la tâche périodique de WorkManager survit au redémarrage et relance
   le service au premier réveil, dans les 15 minutes.
 - À mesurer : la consommation sur 24 h, option active en Wi-Fi (`SPEC.md` phase 6).
+
+## D47. Android : un seul écran d'accueil, au style du site de l'auteur (2026-12-06)
+
+- Demandé : l'interface était jugée austère, et quatre onglets pour une application qu'on ouvre
+  surtout pour vérifier que tout va bien, c'était trop. Remplace, dans D39, la structure à quatre
+  onglets et les couleurs dynamiques d'Android.
+- Un seul écran : l'état en une phrase, les problèmes à régler, les dossiers (proposés et ignorés
+  compris), puis les trois premiers appareils, connectés d'abord, avec **Tout voir →**. Un menu
+  **+** (ajouter un appareil, un dossier, la sauvegarde des photos) et une roue dentée vers les
+  Réglages, qui reçoivent l'identifiant du téléphone. Tirer vers le bas synchronise : le bouton
+  dédié disparaît.
+- Style repris du site de l'auteur (thème Gruvbox « Runes ») : fond, cartes bordées à coins de
+  12 dp, jaune pour ce qui agit, orange pour les runes, aqua pour ce qui est sauf, rouge pour
+  les erreurs ; titres très gras, noms et dates en chasse fixe ; un titre de section précédé de
+  sa première lettre en rune. Le thème clair reprend la variante claire de Gruvbox de l'auteur.
+  Quelques teintes sont foncées (thème clair) ou éclaircies (rouge du thème sombre) pour garder
+  un contraste de 4,5:1 sur le texte.
+- L'état est au centre d'une « pierre » sombre dans les deux thèmes, comme l'accueil du site :
+  deux cercles et, entre eux, le nom de l'application puis ceux des appareils du groupe en
+  runes, qui tournent pendant un transfert, avec une lueur de la couleur de l'état. Les runes
+  sont calculées depuis le texte (`runes()`), le nom de l'application venant de `core/brand` ;
+  elles sont décoratives, cachées aux lecteurs d'écran.
+- Pas de police embarquée : Inter et la police de runes du site sont des fichiers web, et
+  seraient une dépendance de plus avec sa licence. Les polices du système (Roboto, chasse fixe,
+  runes de Noto) suffisent.

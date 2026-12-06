@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Environment
 import android.text.format.Formatter
 import android.util.Log
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -53,6 +54,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import fr.rvier.hlekkr.R
@@ -146,11 +148,10 @@ fun friendly(ctx: Context, e: Throwable): String {
 
 // --- Page chrome -------------------------------------------------------------
 
-/** What every page shares: the snackbar and, on top-level pages, the navigation bar. */
+/** What every page shares: the snackbar. */
 class Chrome(
     private val scope: CoroutineScope,
     val snackbar: SnackbarHostState,
-    val bottomBar: (@Composable () -> Unit)?,
 ) {
     /** A short message at the bottom of the screen, replacing the previous one. */
     fun say(text: String) {
@@ -164,36 +165,42 @@ class Chrome(
 val LocalChrome = staticCompositionLocalOf<Chrome> { error("no Chrome provided") }
 
 /**
- * A screen: a large collapsing title on top-level pages, a back arrow and a
- * plain title on the others.
+ * A screen above the home screen: a back arrow, and a title, large and
+ * collapsing on the pages that list ([large]: settings, devices).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Page(
     title: String,
-    onBack: (() -> Unit)? = null,
+    onBack: () -> Unit,
+    large: Boolean = false,
     actions: @Composable RowScope.() -> Unit = {},
     fab: @Composable () -> Unit = {},
     content: @Composable (PaddingValues) -> Unit,
 ) {
     val chrome = LocalChrome.current
-    val scroll = if (onBack == null) TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val scroll = if (large) TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     else TopAppBarDefaults.pinnedScrollBehavior()
+    val back = @Composable { IconButton(onClick = onBack) { Icon(Glyphs.Back, stringResource(R.string.back)) } }
     Scaffold(
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
         topBar = {
-            if (onBack == null) {
-                LargeTopAppBar(title = { Text(title) }, actions = actions, scrollBehavior = scroll)
+            if (large) {
+                LargeTopAppBar(
+                    title = { Text(title, fontWeight = FontWeight.Bold) },
+                    navigationIcon = back,
+                    actions = actions,
+                    scrollBehavior = scroll,
+                )
             } else {
                 TopAppBar(
                     title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    navigationIcon = { IconButton(onClick = onBack) { Icon(Glyphs.Back, stringResource(R.string.back)) } },
+                    navigationIcon = back,
                     actions = actions,
                     scrollBehavior = scroll,
                 )
             }
         },
-        bottomBar = { chrome.bottomBar?.invoke() },
         floatingActionButton = fab,
         snackbarHost = { SnackbarHost(chrome.snackbar) },
         content = content,
@@ -209,21 +216,26 @@ fun PaddingValues.page(): PaddingValues = PaddingValues(
 
 // --- Tones -------------------------------------------------------------------
 
-/** What a state means to the person: the color and icon it gets everywhere. */
+/**
+ * What a state means to the person: the color and icon it gets everywhere
+ * (D47): safe in aqua, moving in yellow, a warning in orange, an error in red.
+ */
 enum class Tone { GOOD, BUSY, ATTENTION, BAD, IDLE }
 
 @Composable
 fun Tone.color(): Color = when (this) {
-    Tone.GOOD, Tone.BUSY -> MaterialTheme.colorScheme.primary
-    Tone.ATTENTION -> if (MaterialTheme.colorScheme.isDark()) Color(0xFFFFB951) else Color(0xFF8A5300)
+    Tone.GOOD -> MaterialTheme.colorScheme.tertiary
+    Tone.BUSY -> MaterialTheme.colorScheme.primary
+    Tone.ATTENTION -> if (MaterialTheme.colorScheme.isDark()) Gruvbox.Orange else Color(0xFF9A4A08)
     Tone.BAD -> MaterialTheme.colorScheme.error
     Tone.IDLE -> MaterialTheme.colorScheme.onSurfaceVariant
 }
 
 @Composable
 fun Tone.container(): Color = when (this) {
-    Tone.GOOD, Tone.BUSY -> MaterialTheme.colorScheme.primaryContainer
-    Tone.ATTENTION -> if (MaterialTheme.colorScheme.isDark()) Color(0xFF4A3400) else Color(0xFFFFDDB3)
+    Tone.GOOD -> MaterialTheme.colorScheme.tertiaryContainer
+    Tone.BUSY -> MaterialTheme.colorScheme.primaryContainer
+    Tone.ATTENTION -> if (MaterialTheme.colorScheme.isDark()) Color(0xFF4B3520) else Color(0xFFF6DFB9)
     Tone.BAD -> MaterialTheme.colorScheme.errorContainer
     Tone.IDLE -> MaterialTheme.colorScheme.surfaceContainerHighest
 }
@@ -236,14 +248,11 @@ fun Tone.glyph(): ImageVector = when (this) {
     Tone.IDLE -> Glyphs.Offline
 }
 
-private fun androidx.compose.material3.ColorScheme.isDark(): Boolean =
-    (surface.red + surface.green + surface.blue) / 3 < 0.5f
-
-/** An icon in a tinted disc. */
+/** An icon on a tinted rounded square, like a [Tile]: a state. */
 @Composable
 fun Badge(icon: ImageVector, tone: Tone, size: Int = 40) {
     Box(
-        Modifier.size(size.dp).clip(CircleShape).background(tone.container()),
+        Modifier.size(size.dp).clip(RoundedCornerShape((size * 0.25f).dp)).background(tone.container()),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, null, Modifier.size((size * 0.5f).dp), tint = tone.color())
@@ -252,23 +261,24 @@ fun Badge(icon: ImageVector, tone: Tone, size: Int = 40) {
 
 /** A small colored dot: connected, or not. */
 @Composable
-fun Dot(on: Boolean) {
+fun Dot(on: Boolean, modifier: Modifier = Modifier) {
     Box(
-        Modifier.size(10.dp).clip(CircleShape)
-            .background(if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)
+        modifier.size(10.dp).clip(CircleShape)
+            .background(if (on) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.outline)
     )
 }
 
 // --- Groups and rows ---------------------------------------------------------
 
-/** A titled group of rows on a rounded surface, as in the system settings. */
+/** A titled group of rows on a card, bordered as the site's cards. */
 @Composable
 fun Group(title: String? = null, content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         if (title != null) SectionTitle(title)
         Surface(
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(12.dp),
             color = MaterialTheme.colorScheme.surfaceContainer,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(Modifier.padding(vertical = 4.dp), content = content)

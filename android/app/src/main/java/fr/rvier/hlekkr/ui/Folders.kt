@@ -22,7 +22,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -90,100 +89,12 @@ fun folderState(f: JSONObject): String {
     }
 }
 
+/** A folder's tile (D47): the camera in yellow, a vault in orange, the others in aqua. */
 @Composable
-private fun folderIcon(f: JSONObject) = when {
-    f.optString("path") == cameraDir -> Glyphs.Camera
-    f.optString("type") == "vault" -> Glyphs.Lock
-    else -> Glyphs.Folder
-}
-
-@Composable
-fun FoldersScreen(core: Core, nav: Nav) {
-    val folders = polled { JSONArray(core.api("GET", "/folders")).objects() }
-    val status = polled(every = 5000) { JSONObject(core.api("GET", "/status")) }
-    val devices = polled(every = 5000) { JSONArray(core.api("GET", "/devices")).objects() }
-    Page(
-        stringResource(R.string.tab_folders),
-        fab = {
-            ExtendedFloatingActionButton(
-                onClick = { nav.open("new-folder") },
-                // The extended button hides its text from accessibility: the icon names it.
-                icon = { Icon(Glyphs.Add, stringResource(R.string.folder_new)) },
-                text = { Text(stringResource(R.string.folder_new)) },
-            )
-        },
-    ) { padding ->
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = padding.page(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (folders == null) return@LazyColumn
-            val offered = status?.optJSONArray("offered")?.objects().orEmpty()
-            if (offered.isNotEmpty()) {
-                item {
-                    Group(stringResource(R.string.offered_title)) {
-                        offered.forEach { o ->
-                            val id = o.optString("id")
-                            val by = devices?.firstOrNull { it.optString("id") == o.optString("device") }
-                            Item(
-                                o.optString("label").ifEmpty { id },
-                                stringResource(R.string.offered_by, deviceName(by, o.optString("device"))),
-                                icon = { Badge(Glyphs.Folder, Tone.GOOD) },
-                                trailing = { Button(onClick = { nav.open("accept/$id") }) { Text(stringResource(R.string.accept)) } },
-                            )
-                        }
-                    }
-                }
-            }
-            val ignored = status?.optJSONArray("ignored")?.objects().orEmpty()
-            if (ignored.isNotEmpty()) {
-                item {
-                    Group(stringResource(R.string.ignored_title)) {
-                        ignored.forEach { o ->
-                            val id = o.optString("id")
-                            val by = devices?.firstOrNull { it.optString("id") == o.optString("device") }
-                            Item(
-                                o.optString("label").ifEmpty { id },
-                                stringResource(R.string.offered_by, deviceName(by, o.optString("device"))),
-                                icon = { Badge(Glyphs.Folder, Tone.IDLE) },
-                                onClick = { nav.open("accept/$id") },
-                            )
-                        }
-                    }
-                }
-            }
-            if (folders.none { it.optString("path") == cameraDir }) {
-                item {
-                    Group {
-                        Item(
-                            stringResource(R.string.camera_title),
-                            stringResource(R.string.camera_promo),
-                            icon = { Badge(Glyphs.Camera, Tone.GOOD) },
-                            onClick = { nav.open("camera") },
-                        )
-                    }
-                }
-            }
-            item {
-                Group(if (folders.isEmpty()) null else stringResource(R.string.folders_synced)) {
-                    if (folders.isEmpty()) Note(stringResource(R.string.folders_empty))
-                    folders.forEach { f ->
-                        val tone = folderTone(f)
-                        val type = f.optString("type")
-                        val detail = listOfNotNull(
-                            folderState(f),
-                            if (type != "sendreceive") label("type_", type) else null,
-                            f.optInt("localFiles").let { pluralStringResource(R.plurals.folder_files_short, it, it, size(f.optLong("localBytes"))) },
-                        ).joinToString(" · ")
-                        Item(
-                            f.optString("label").ifEmpty { f.optString("id") },
-                            detail,
-                            icon = { Badge(folderIcon(f), tone) },
-                            supportingColor = if (tone == Tone.BAD) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                            onClick = { nav.open("folder/${f.optString("id")}") },
-                        )
-                    }
-                }
-            }
-        }
-    }
+fun FolderTile(f: JSONObject, size: Int = 40) = when {
+    f.optString("path") == cameraDir -> Tile(Glyphs.Camera, TileStyle.YELLOW, size)
+    f.optString("type") == "vault" -> Tile(Glyphs.Lock, TileStyle.ORANGE, size)
+    else -> Tile(Glyphs.Folder, TileStyle.AQUA, size)
 }
 
 /**

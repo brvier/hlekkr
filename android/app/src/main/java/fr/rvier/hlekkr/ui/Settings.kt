@@ -1,6 +1,8 @@
 package fr.rvier.hlekkr.ui
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.os.Build
 import android.os.Environment
@@ -23,6 +25,8 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -55,8 +59,9 @@ import java.time.format.DateTimeFormatter
 
 /**
  * The permissions background sync needs, each with its state and the way to
- * grant it. [compact]: only the missing ones, nothing if none; [only]: a subset
- * ("files", "battery", "notifications").
+ * grant it. [compact]: only the missing ones, nothing if none; otherwise one
+ * line once all are granted. [only]: a subset ("files", "battery",
+ * "notifications").
  */
 @Composable
 fun Permissions(compact: Boolean, only: Set<String>? = null) {
@@ -84,6 +89,13 @@ fun Permissions(compact: Boolean, only: Set<String>? = null) {
     ).filter { only == null || it.key in only }
     val shown = if (compact) rows.filter { it.granted == false } else rows
     if (shown.isEmpty()) return
+    if (!compact && only == null && rows.all { it.granted == true }) {
+        Group(stringResource(R.string.permissions_title)) {
+            Item(stringResource(R.string.permissions_all_ok), stringResource(R.string.permissions_all_ok_text),
+                icon = { Badge(Glyphs.Check, Tone.GOOD) })
+        }
+        return
+    }
     Group(stringResource(if (compact) R.string.setup_title else R.string.permissions_title)) {
         shown.forEach { r ->
             val ok = r.granted == true
@@ -99,27 +111,49 @@ fun Permissions(compact: Boolean, only: Set<String>? = null) {
     }
 }
 
+/** This phone, background work, permissions, security and the app (D47). */
 @Composable
 fun SettingsScreen(core: Core, nav: Nav) {
+    val ctx = LocalContext.current
+    val chrome = LocalChrome.current
+    val copied = stringResource(R.string.copied)
     val st = polled(every = 5000) { JSONObject(core.api("GET", "/status")) }
-    Page(stringResource(R.string.tab_settings)) { padding ->
+    Page(stringResource(R.string.tab_settings), onBack = nav::back, large = true) { padding ->
         LazyColumn(Modifier.fillMaxSize(), contentPadding = padding.page(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            item { Permissions(compact = false) }
+            if (st != null) {
+                item {
+                    Group(stringResource(R.string.this_device)) {
+                        val id = st.optString("deviceId")
+                        Item(
+                            st.optString("name"),
+                            stringResource(R.string.device_id, id.split('-').take(2).joinToString("-") + "…"),
+                            icon = { Tile(Glyphs.Devices, TileStyle.YELLOW) },
+                            trailing = {
+                                IconButton(onClick = {
+                                    ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("", id))
+                                    chrome.say(copied)
+                                }) { Icon(Glyphs.Copy, stringResource(R.string.copy_id)) }
+                            },
+                        )
+                    }
+                }
+            }
             item { StayConnected() }
             item { MobileData(core) }
+            item { Permissions(compact = false) }
             item {
                 Group(stringResource(R.string.security_title)) {
                     Item(stringResource(R.string.sheet_title), stringResource(R.string.sheet_short),
-                        icon = { Badge(Glyphs.Sheet, Tone.IDLE) }, onClick = { nav.open("sheet") })
+                        icon = { Tile(Glyphs.Sheet, TileStyle.ORANGE) }, onClick = { nav.open("sheet") })
                     Item(stringResource(R.string.restore_title), stringResource(R.string.restore_short),
-                        icon = { Badge(Glyphs.Restore, Tone.IDLE) }, onClick = { nav.open("restore") })
+                        icon = { Tile(Glyphs.Restore, TileStyle.AQUA) }, onClick = { nav.open("restore") })
                 }
             }
             item {
                 Group(stringResource(R.string.about_title)) {
-                    Item(stringResource(R.string.version_title), st?.optString("version"), icon = { Badge(Glyphs.Info, Tone.IDLE) })
+                    Item(stringResource(R.string.version_title), st?.optString("version"), icon = { Tile(Glyphs.Info, TileStyle.NEUTRAL) })
                     Item(stringResource(R.string.licenses_title), stringResource(R.string.licenses_text),
-                        icon = { Badge(Glyphs.Sheet, Tone.IDLE) }, onClick = { nav.open("licenses") })
+                        icon = { Tile(Glyphs.Sheet, TileStyle.NEUTRAL) }, onClick = { nav.open("licenses") })
                 }
             }
         }
@@ -141,7 +175,7 @@ private fun StayConnected() {
         Item(
             stringResource(R.string.connected_title),
             options.first { it.first == mode }.second,
-            icon = { Badge(Glyphs.Sync, if (mode == Connected.OFF) Tone.IDLE else Tone.GOOD) },
+            icon = { Tile(Glyphs.Sync, if (mode == Connected.OFF) TileStyle.NEUTRAL else TileStyle.AQUA) },
             onClick = { open = true },
         )
     }

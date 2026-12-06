@@ -21,8 +21,9 @@ adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 Android 11 ou plus récent. Il faut le SDK Android et le NDK (voir `CLAUDE.md`, section
 Environnement).
 
-Au premier lancement, l'onglet **État** liste les autorisations qui manquent, chacune avec son
-bouton **Autoriser** ; l'onglet **Réglages** les montre toutes, avec leur état :
+Au premier lancement, l'accueil liste les autorisations qui manquent, chacune avec son
+bouton **Autoriser** ; les **Réglages** les montrent toutes avec leur état, en une seule ligne
+« Tout est autorisé » quand rien ne manque :
 
 - **Accès aux fichiers** : nécessaire pour lire `DCIM/Camera` et tout dossier synchronisé ;
   l'application le redemande là où il bloque (accepter un dossier, sauvegarder les photos) ;
@@ -32,6 +33,21 @@ bouton **Autoriser** ; l'onglet **Réglages** les montre toutes, avec leur état
   transfert en arrière-plan, et seulement pendant celui-ci. Un réveil qui ne trouve rien à
   échanger ne se voit pas.
 
+## L'accueil
+
+Un seul écran, de haut en bas :
+
+- l'**état** en une phrase (« Tout est à jour », « Synchronisation en cours »…) au centre d'un
+  cercle de runes, qui tourne pendant un transfert ;
+- les **problèmes** à régler, chacun avec son action ;
+- les **dossiers**, ceux qu'un autre appareil propose et ceux qu'on a ignorés ;
+- les **appareils**, les trois premiers, connectés d'abord, et **Tout voir →** pour les autres.
+
+Le bouton **+** en haut ajoute un appareil, un dossier ou la sauvegarde des photos ; la roue dentée
+ouvre les **Réglages** (ce téléphone, arrière-plan, données mobiles, autorisations, sécurité).
+Tirer l'écran vers le bas lance une synchronisation. Les couleurs suivent le thème clair ou
+sombre du téléphone.
+
 ## Appairer avec le pivot ou un ordinateur
 
 Sur l'ordinateur ou le pivot :
@@ -40,7 +56,7 @@ Sur l'ordinateur ou le pivot :
 hlekkrctl pair --trust trusted
 ```
 
-Sur le téléphone, onglet **Appareils**, **Ajouter un appareil**, puis **Scanner son code** :
+Sur le téléphone, bouton **+** de l'accueil, **Ajouter un appareil**, puis **Scanner son code** :
 dès que la caméra lit le code, le téléphone se connecte, et l'écran le montre (« Connexion à
 PD4E-X3… », jusqu'à 30 secondes), puis le résultat : les dossiers que l'ordinateur propose, à
 accepter tout de suite, ou la raison de l'échec en clair (code expiré ou déjà utilisé, appareil
@@ -70,7 +86,8 @@ quitter l'écran annule le code.
 
 ## Sauvegarder les photos
 
-Onglet **Dossiers**, **Sauvegarder les photos** : les appareils de confiance sont cochés
+Bouton **+** de l'accueil, **Sauvegarder les photos** (aussi proposé dans la liste des dossiers
+tant que les photos ne sont pas sauvegardées) : les appareils de confiance sont cochés
 d'avance, décochez ceux qui ne doivent pas recevoir les photos, puis confirmez. Le dossier `DCIM/Camera` est alors envoyé, sans jamais rien recevoir ni
 supprimer sur le téléphone (envoi seul).
 
@@ -89,8 +106,8 @@ vidéo) attend le Wi-Fi : voir « Données mobiles » ci-dessous.
 
 ## Recevoir des dossiers
 
-Un dossier partagé avec le téléphone depuis un autre appareil apparaît comme proposé, dans les
-onglets **État** et **Dossiers**. **Accepter** montre ce qui sera fait, et un second
+Un dossier partagé avec le téléphone depuis un autre appareil apparaît comme proposé dans la
+liste des dossiers de l'accueil. **Accepter** montre ce qui sera fait, et un second
 **Accepter** suffit ; chaque choix se change d'un geste :
 
 - **emplacement** : par défaut à la racine du stockage partagé, sous le nom du dossier
@@ -101,16 +118,16 @@ onglets **État** et **Dossiers**. **Accepter** montre ce qui sera fait, et un s
   seul, et le **réseau** (voir ci-dessous).
 
 Un dossier qu'on ne veut pas sur le téléphone : **Ne pas synchroniser sur ce téléphone**, sous le
-bouton Accepter, puis **Ignorer**. Il n'est plus proposé ; la section **Dossiers ignorés**, en bas
-de l'onglet Dossiers, permet encore de l'accepter. Un dossier que l'autre appareil cesse de
+bouton Accepter, puis **Ignorer**. Il n'est plus proposé, mais reste en bas de la liste des
+dossiers, marqué « Ignoré » : le toucher permet encore de l'accepter. Un dossier que l'autre appareil cesse de
 synchroniser n'est plus proposé non plus.
 
-Le bouton flottant **Nouveau dossier** de l'onglet Dossiers partage un dossier du téléphone
+**Nouveau dossier**, dans le menu **+** de l'accueil, partage un dossier du téléphone
 avec les appareils choisis ; ils le voient proposé à leur tour.
 
 Les fichiers arrivent au réveil suivant, au plus 15 minutes après leur modification ailleurs,
-même écran éteint et téléphone en veille profonde, ou tout de suite avec le bouton de
-synchronisation en haut de l'onglet État. Ce délai suppose l'exemption d'optimisation de la batterie : sans elle, Android
+même écran éteint et téléphone en veille profonde, ou tout de suite en tirant l'accueil
+vers le bas. Ce délai suppose l'exemption d'optimisation de la batterie : sans elle, Android
 peut retarder le réveil et couper le réseau en veille.
 
 ### Rester connecté
@@ -144,9 +161,9 @@ toucher propose les choix en une seule liste :
   de plus de 25 Mo attend le Wi-Fi »). Les autres appareils le savent et ne réclament pas ces
   fichiers au téléphone en attendant.
 
-Onglet **Réglages**, **Données mobiles** : ce que l'application a échangé ce mois-ci hors Wi-Fi,
+**Réglages**, **Données mobiles** : ce que l'application a échangé ce mois-ci hors Wi-Fi,
 et le **plafond mensuel** facultatif, à choisir en touchant la ligne. Une fois atteint, plus rien ne s'échange en données mobiles
-jusqu'au mois suivant (« Plafond mensuel de données mobiles atteint » dans l'onglet État) ; le
+jusqu'au mois suivant (« Plafond mensuel de données mobiles atteint » sur l'accueil) ; le
 Wi-Fi n'est ni compté ni bloqué. Le compte est celui de l'application, pas celui de l'opérateur,
 et le plafond peut être dépassé de ce qui était en cours de transfert (quelques Mo).
 
@@ -162,8 +179,8 @@ alors son marqueur de conflit). La version écartée va dans la corbeille du dos
 Le même écran liste les fichiers en erreur (nom refusé par le téléphone, droits, stockage
 plein…), avec le message et depuis quand. Un nom avec `" * : < > ? \ |`, permis sous Linux, ne
 peut pas exister sur le stockage du téléphone : renommez le fichier sur l'autre appareil.
-L'écran montre aussi les suppressions massives qui attendent votre confirmation. Dans l'onglet
-État, un problème lié à un dossier a un bouton **Ouvrir le dossier**, et la fiche de secours à
+L'écran montre aussi les suppressions massives qui attendent votre confirmation. Sur
+l'accueil, un problème lié à un dossier a un bouton **Ouvrir le dossier**, et la fiche de secours à
 imprimer un bouton **Créer la fiche**. Suspendre le dossier est dans son menu ⋮ ; **Arrêter la
 synchronisation**, avec confirmation, est aussi en bas de l'écran du dossier : le dossier quitte ce
 téléphone seulement, ses fichiers restent ici et sur les autres appareils.
@@ -171,12 +188,12 @@ téléphone seulement, ses fichiers restent ici et sur les autres appareils.
 ## Savoir ce qui est sauvegardé
 
 Le détail du dossier liste, sous **Partagé avec**, les appareils avec qui il est partagé : leur
-niveau de confiance et leur dernière connexion, comme dans l'onglet Appareils. La croix d'un
+niveau de confiance et leur dernière connexion, comme dans la liste des appareils. La croix d'un
 appareil arrête de le lui partager, après confirmation : il garde les fichiers qu'il a déjà, mais
 ne reçoit plus rien de ce dossier depuis ce téléphone. Si un autre appareil le lui partage aussi,
 il faut le retirer là-bas également. **Partager avec un appareil** l'ajoute à la liste.
 
-Dans l'onglet **Appareils**, toucher un appareil ouvre sa fiche : identifiant entier à copier,
+Sur l'accueil, ou dans **Tout voir →**, toucher un appareil ouvre sa fiche : identifiant entier à copier,
 adresses connues, dossiers que ce téléphone partage avec lui (la croix arrête d'en partager un,
 **Partager un dossier** en ajoute un), et **Retirer du groupe**. Ce retrait, confirmé d'abord,
 vaut pour tout le groupe : tous vos appareils l'oublient, et il faudra l'appairer de nouveau pour
@@ -195,16 +212,16 @@ transfert ne compte pas encore, et une copie déjà reçue compte même si l'app
 
 ## Fiche de secours
 
-Onglet **Réglages**, **Fiche de secours** : **Créer la fiche** affiche la fiche des dossiers
+**Réglages**, **Fiche de secours** : **Créer la fiche** affiche la fiche des dossiers
 gardés par un nœud non fiable (texte et QR code), à imprimer et ranger hors ligne ; les captures
-d'écran sont bloquées sur cet écran. **Restaurer depuis une fiche** (aussi proposé sur l'écran
-État d'un téléphone qui n'est encore relié à rien) scanne ou colle une fiche, puis restaure
+d'écran sont bloquées sur cet écran. **Restaurer depuis une fiche** (aussi proposé sur l'accueil
+d'un téléphone qui n'est encore relié à rien) scanne ou colle une fiche, puis restaure
 chaque dossier dans un sous-dossier vide.
 Voir `docs/NOEUD-NON-FIABLE.md`.
 
 ## Licences
 
-Onglet **Réglages**, **Licences** : la licence de l'application (MIT) et celles des composants
+**Réglages**, **Licences** : la licence de l'application (MIT) et celles des composants
 qu'elle contient, cœur Go et bibliothèques Android, avec leurs textes.
 
 ## Ce que l'application ne fait pas

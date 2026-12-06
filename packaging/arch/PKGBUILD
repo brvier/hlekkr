@@ -3,7 +3,7 @@
 # Construction locale :
 #   make dist && cp dist/hlekkr-*.tar.gz packaging/arch/ && cd packaging/arch && makepkg -si
 pkgname=hlekkr
-pkgver=0.7.0
+pkgver=0.8.0
 pkgrel=1
 pkgdesc="Synchronisation de dossiers pair-à-pair, chiffrée en post-quantique"
 arch=('x86_64' 'aarch64')
@@ -24,7 +24,7 @@ build() {
 
 check() {
   cd "$pkgname-$pkgver"
-  go test ./core/... ./cmd/...
+  go test ./core/... ./cmd/... ./internal/...
 }
 
 package() {

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"hlekkr/core/brand"
 	"hlekkr/core/engine"
 	"hlekkr/core/model"
 	"hlekkr/core/node"
@@ -397,5 +398,22 @@ func TestSuggestedPath(t *testing.T) {
 		if got := suggestedPath(model.OfferedFolder{ID: "x", Label: label}); got != want {
 			t.Errorf("suggestedPath(%q) = %q, want %q", label, got, want)
 		}
+	}
+}
+
+// TestHeaderShowsVersion: the daemon's version, and the advice to restart
+// it when it is not the one of this command.
+func TestHeaderShowsVersion(t *testing.T) {
+	defer func(v string) { brand.Version = v }(brand.Version)
+	f := fixture()
+	f.status.Version = "0.9.0"
+	brand.Version = "0.9.0"
+	a := newApp(f)
+	if h := a.Frame(120, 30); !strings.Contains(h, "0.9.0") || strings.Contains(h, "redémarrer") {
+		t.Fatalf("same version: %q", strings.SplitN(h, "\n", 2)[0])
+	}
+	brand.Version = "0.10.0"
+	if h := a.Frame(120, 30); !strings.Contains(h, "0.9.0") || !strings.Contains(h, "redémarrer le démon") {
+		t.Fatalf("other version: %q", strings.SplitN(h, "\n", 2)[0])
 	}
 }

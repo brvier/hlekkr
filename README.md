@@ -123,7 +123,8 @@ ajoutés à un plugin avant de redémarrer.
 
 `hlekkrctl ui` ouvre la même gestion en plein écran dans un terminal, aussi par SSH sur le pivot
 ou un nœud sans écran : dossiers, dossiers proposés, appareils et problèmes à gauche, fiche de
-l'élément choisi à droite, touches utiles en bas de l'écran.
+l'élément choisi à droite, touches utiles en bas de l'écran. L'en-tête donne la version du démon ; si
+elle diffère de celle de `hlekkrctl` (paquet mis à jour sans redémarrer le démon), il le dit.
 
 | Touche | Action |
 |---|---|

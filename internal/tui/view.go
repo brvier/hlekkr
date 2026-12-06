@@ -122,9 +122,17 @@ func (a *App) header() row {
 	r := line(" "+brand.DisplayName, bold|reverse)
 	r.fill = reverse
 	if !a.online {
-		return r.add(" · démon injoignable", reverse)
+		return r.add(" "+brand.Version+" · démon injoignable", reverse)
 	}
 	st := a.ov.status
+	if st.Version != "" {
+		r = r.add(" "+st.Version, reverse)
+	}
+	// A package updated without restarting the daemon: the daemon still
+	// runs the old version.
+	if st.Version != "" && brand.Version != "dev" && st.Version != brand.Version {
+		r = r.add(" ("+brand.CLIName+" "+brand.Version+" : redémarrer le démon)", bold|reverse)
+	}
 	r = r.add(" · "+st.Name+" · "+fr.Label(fr.State, st.State), reverse)
 	if n := len(st.Problems); n > 0 {
 		r = r.add(fmt.Sprintf(" · %d problème%s", n, plural(n)), reverse)

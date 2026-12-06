@@ -2,8 +2,9 @@
 <!-- Interface in French (user documentation language). app_name comes from
      core/brand (build.gradle.kts), and so does every other mention of the
      project's name (format arguments). Problem labels mirror internal/fr/fr.go:
-     mobile/strings_test.go checks that every problem kind has one. -->
-<resources>
+     mobile/strings_test.go checks that every problem kind has one, listed in
+     ui/Labels.kt. tools:locale tells lint the default strings are French. -->
+<resources xmlns:tools="http://schemas.android.com/tools" tools:locale="fr">
     <string name="loading">Démarrage…</string>
     <string name="channel_sync">Synchronisation</string>
     <string name="notif_sync">Synchronisation en cours</string>
@@ -32,14 +33,14 @@
     <string name="ago_minutes">il y a %1$d min</string>
     <string name="ago_hours">il y a %1$d h</string>
     <string name="ago_yesterday">hier</string>
-    <string name="ago_days">il y a %1$d jours</string>
+    <plurals name="ago_days">
+        <item quantity="one">il y a %1$d jour</item>
+        <item quantity="many">il y a %1$d jours</item>
+        <item quantity="other">il y a %1$d jours</item>
+    </plurals>
     <string name="ago_date">le %1$s</string>
 
     <!-- Values from the API -->
-    <string name="state_ok">À jour</string>
-    <string name="state_syncing">Synchronisation en cours</string>
-    <string name="state_warning">Attention</string>
-    <string name="state_error">Erreur</string>
     <string name="folder_state_idle">À jour</string>
     <string name="folder_state_scanning">Analyse en cours</string>
     <string name="folder_state_syncing">Synchronisation en cours</string>
@@ -112,7 +113,11 @@
     <!-- Dossiers -->
     <string name="folders_synced">Synchronisés</string>
     <string name="folders_empty">Aucun dossier pour l\'instant. Acceptez un dossier proposé par un autre appareil, ou créez-en un.</string>
-    <string name="folder_files_short">%1$d fichiers, %2$s</string>
+    <plurals name="folder_files_short">
+        <item quantity="one">%1$d fichier, %2$s</item>
+        <item quantity="many">%1$d fichiers, %2$s</item>
+        <item quantity="other">%1$d fichiers, %2$s</item>
+    </plurals>
     <plurals name="to_receive">
         <item quantity="one">%1$d élément à recevoir</item>
         <item quantity="many">%1$d éléments à recevoir</item>
@@ -161,11 +166,31 @@
         <item quantity="other">%1$d fichiers attendent que l\'appareil qui les a passe en Wi-Fi</item>
     </plurals>
     <string name="backup_title">Sauvegarde</string>
-    <string name="backup_files">%1$d fichiers, %2$s</string>
-    <string name="backup_all">Les %1$d fichiers (%2$s) existent aussi ailleurs</string>
-    <string name="backup_trusted">%1$d sur au moins un appareil de confiance</string>
-    <string name="backup_nodes_only">%1$d sur des nœuds non fiables seulement</string>
-    <string name="backup_nowhere">%1$d nulle part ailleurs (%2$s)</string>
+    <plurals name="backup_files">
+        <item quantity="one">%1$d fichier, %2$s</item>
+        <item quantity="many">%1$d fichiers, %2$s</item>
+        <item quantity="other">%1$d fichiers, %2$s</item>
+    </plurals>
+    <plurals name="backup_all">
+        <item quantity="one">%1$d fichier (%2$s), qui existe aussi ailleurs</item>
+        <item quantity="many">Les %1$d fichiers (%2$s) existent aussi ailleurs</item>
+        <item quantity="other">Les %1$d fichiers (%2$s) existent aussi ailleurs</item>
+    </plurals>
+    <plurals name="backup_trusted">
+        <item quantity="one">%1$d fichier sur au moins un appareil de confiance</item>
+        <item quantity="many">%1$d fichiers sur au moins un appareil de confiance</item>
+        <item quantity="other">%1$d fichiers sur au moins un appareil de confiance</item>
+    </plurals>
+    <plurals name="backup_nodes_only">
+        <item quantity="one">%1$d fichier sur des nœuds non fiables seulement</item>
+        <item quantity="many">%1$d fichiers sur des nœuds non fiables seulement</item>
+        <item quantity="other">%1$d fichiers sur des nœuds non fiables seulement</item>
+    </plurals>
+    <plurals name="backup_nowhere">
+        <item quantity="one">%1$d fichier nulle part ailleurs (%2$s)</item>
+        <item quantity="many">%1$d fichiers nulle part ailleurs (%2$s)</item>
+        <item quantity="other">%1$d fichiers nulle part ailleurs (%2$s)</item>
+    </plurals>
     <string name="files_title">Fichiers</string>
     <string name="saved_nowhere">Pas encore sauvegardé ailleurs</string>
     <plurals name="saved_on">

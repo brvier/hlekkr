@@ -1,5 +1,6 @@
 package fr.rvier.hlekkr
 
+import android.annotation.SuppressLint
 import android.app.AlarmManager
 import android.app.Notification
 import android.app.PendingIntent
@@ -11,6 +12,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
+import androidx.core.content.edit
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -163,7 +165,7 @@ object Scheduler {
     fun armPeriodic(context: Context, core: Core) {
         val (some, anyNetwork) = policy(core)
         val wm = WorkManager.getInstance(context)
-        prefs(context).edit().putBoolean(KEY_ARMED, some).putBoolean(KEY_ANY_NETWORK, anyNetwork).apply()
+        prefs(context).edit { putBoolean(KEY_ARMED, some).putBoolean(KEY_ANY_NETWORK, anyNetwork) }
         if (!some) {
             wm.cancelUniqueWork(PERIODIC)
             wm.cancelUniqueWork(WAKE)
@@ -189,7 +191,12 @@ object Scheduler {
      * Sets the wake alarm, allowed while idle: exact, 15 minutes from now, if
      * Android lets this app set exact alarms (it does once the app is
      * exempted from battery optimization), otherwise inexact.
+     *
+     * Lint asks for SCHEDULE_EXACT_ALARM: this app does not declare it, and
+     * sets an exact alarm only when canScheduleExactAlarms() says the
+     * battery exemption allows it.
      */
+    @SuppressLint("MissingPermission")
     private fun armAlarm(context: Context) {
         val am = context.getSystemService(AlarmManager::class.java)
         val exact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()
@@ -221,7 +228,7 @@ object Scheduler {
      */
     fun started(context: Context) {
         val p = prefs(context)
-        p.edit().putLong(KEY_LAST_RUN, System.currentTimeMillis()).apply()
+        p.edit { putLong(KEY_LAST_RUN, System.currentTimeMillis()) }
         if (p.getBoolean(KEY_ARMED, false)) armAlarm(context)
     }
 

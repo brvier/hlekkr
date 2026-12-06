@@ -150,6 +150,8 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
+    // Already brought by the libraries above: declared because the app calls it.
+    implementation("androidx.core:core-ktx:1.19.1")
     // Background synchronization: MediaStore trigger, network constraints.
     implementation("androidx.work:work-runtime-ktx:2.12.0")
     // QR code scanning without Google services (SPEC.md §10).

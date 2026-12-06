@@ -27,6 +27,7 @@ traduit en Go), `ncruces/julianday`, `golang.org/x/sys`.
 |---|---|---|
 | AndroidX Compose (BOM), `activity-compose`, Material 3 | interface, imposée par `SPEC.md` §10 | — |
 | `lifecycle-runtime-compose` | `LocalLifecycleOwner` pour lier l'aperçu de la caméra à l'écran | — |
+| `core-ktx` (avec `androidx.core`) | autorisations et notifications compatibles avec les anciennes versions d'Android (`ContextCompat`, `NotificationManagerCompat`), `toUri()`, `SharedPreferences.edit { }` ; déjà dans l'APK, apporté par Compose, WorkManager et CameraX ; déclaré parce que l'application l'appelle (D44) | — |
 | `work-runtime-ktx` (WorkManager) | synchronisation en arrière-plan : déclencheur MediaStore (nouvelle photo ou vidéo), contrainte de réseau (Wi-Fi seulement), service au premier plan pendant un transfert ; seule voie permise par Android pour se réveiller sur un changement de MediaStore sans service permanent | `JobScheduler` direct (même mécanisme, plus de code), service permanent (batterie, refusé par Android 14+) |
 | CameraX (`camera-camera2`, `camera-lifecycle`, `camera-view`) | aperçu de la caméra pour lire les QR codes d'appairage et de fiche de secours | API `camera2` directe (plusieurs centaines de lignes) ; ML Kit et l'application de scan de Google (services Google, exclus par `SPEC.md` §10) |
 | `com.google.zxing:core` | décodage des QR codes sur les images de CameraX ; pur Java, sans services Google ni dépendance | décodeur maison |

@@ -3,7 +3,6 @@ package fr.rvier.hlekkr.ui
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
-import android.net.Uri
 import android.os.Build
 import android.os.PersistableBundle
 import android.view.WindowManager
@@ -46,6 +45,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import fr.rvier.hlekkr.CoreHolder
 import fr.rvier.hlekkr.R
 import fr.rvier.hlekkr.api
@@ -62,14 +62,14 @@ import java.time.OffsetDateTime
 
 /** "pair" or "join" for one of this app's codes, else null. */
 private fun codeKind(code: String): String? {
-    val u = runCatching { Uri.parse(code.trim()) }.getOrNull() ?: return null
+    val u = runCatching { code.trim().toUri() }.getOrNull() ?: return null
     if (u.scheme != CoreHolder.brand.optString("urlScheme")) return null
     return u.host?.takeIf { it == "pair" || it == "join" }
 }
 
 /** The start of the ID of the device that made a code, as the CLI shows it: "PD4E-X3". */
 private fun codeDevice(code: String): String {
-    val id = runCatching { Uri.parse(code.trim()).getQueryParameter("id") }.getOrNull().orEmpty()
+    val id = runCatching { code.trim().toUri().getQueryParameter("id") }.getOrNull().orEmpty()
     return if (id.length >= 6) id.take(4) + "-" + id.substring(4, 6) else id
 }
 

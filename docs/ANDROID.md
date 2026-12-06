@@ -191,6 +191,9 @@ qu'elle contient, cœur Go et bibliothèques Android, avec leurs textes.
 - Être joint quand il dort : le téléphone trouve les autres et s'annonce tant qu'il est ouvert
   ou qu'il synchronise, pas entre deux réveils.
 - Les secrets du téléphone (clé d'appareil, clés de dossier) sont chiffrés par une clé du
-  Keystore Android, propre à l'application et non exportable (`docs/CRYPTO.md` §1) ; ils sont
-  exclus des sauvegardes Android. Désinstaller l'application les efface : l'appareil devra être
-  appairé de nouveau.
+  Keystore Android, propre à l'application et non exportable (`docs/CRYPTO.md` §1).
+  Désinstaller l'application les efface : l'appareil devra être appairé de nouveau.
+- Rien de l'application n'est sauvegardé par Android, ni copié vers un nouveau téléphone lors
+  d'un transfert de données (D44) : sur un nouveau téléphone, installez l'application et
+  appairez-le comme un nouvel appareil ; les dossiers reviennent des appareils avec lesquels ils
+  sont partagés.

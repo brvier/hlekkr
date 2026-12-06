@@ -1,6 +1,5 @@
 package fr.rvier.hlekkr.ui
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Environment
 import android.text.format.Formatter
@@ -51,6 +50,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -79,18 +79,6 @@ fun <T> polled(vararg keys: Any?, every: Long = 2000, fetch: suspend () -> T): T
     return state.value
 }
 
-/**
- * The label of an API value (state, problem kind, trust…): string resource
- * prefix + value, dashes as underscores; the value itself when unknown.
- */
-@SuppressLint("DiscouragedApi")
-@Composable
-fun label(prefix: String, value: String): String {
-    val ctx = LocalContext.current
-    val id = ctx.resources.getIdentifier(prefix + value.replace('-', '_'), "string", ctx.packageName)
-    return if (id != 0) stringResource(id) else value
-}
-
 /** An RFC 3339 time from the core in milliseconds, null if absent. */
 fun instant(iso: String?): Long? {
     if (iso.isNullOrEmpty()) return null
@@ -111,7 +99,7 @@ fun ago(iso: String?): String? {
         minutes < 60 -> stringResource(R.string.ago_minutes, minutes)
         minutes < 24 * 60 -> stringResource(R.string.ago_hours, minutes / 60)
         minutes < 48 * 60 -> stringResource(R.string.ago_yesterday)
-        minutes < 7 * 24 * 60 -> stringResource(R.string.ago_days, minutes / (24 * 60))
+        minutes < 7 * 24 * 60 -> (minutes / (24 * 60)).toInt().let { pluralStringResource(R.plurals.ago_days, it, it) }
         else -> stringResource(R.string.ago_date, java.time.Instant.ofEpochMilli(t).atZone(java.time.ZoneId.systemDefault())
             .format(java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy", java.util.Locale.FRENCH)))
     }
@@ -275,8 +263,8 @@ fun Dot(on: Boolean) {
 
 /** A titled group of rows on a rounded surface, as in the system settings. */
 @Composable
-fun Group(title: String? = null, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    Column(modifier.fillMaxWidth()) {
+fun Group(title: String? = null, content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
         if (title != null) SectionTitle(title)
         Surface(
             shape = RoundedCornerShape(20.dp),

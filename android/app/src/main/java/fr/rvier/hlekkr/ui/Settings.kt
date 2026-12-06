@@ -2,7 +2,6 @@ package fr.rvier.hlekkr.ui
 
 import android.Manifest
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.PowerManager
@@ -43,6 +42,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.net.toUri
 import fr.rvier.hlekkr.R
 import fr.rvier.hlekkr.api
 import fr.rvier.hlekkr.core.mobile.Core
@@ -70,11 +70,11 @@ fun Permissions(compact: Boolean, only: Set<String>? = null) {
     class Row(val key: String, val granted: Boolean?, val title: Int, val text: Int, val grant: () -> Unit)
     val rows = listOf(
         Row("files", files, R.string.all_files, R.string.all_files_text) {
-            ctx.startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${ctx.packageName}")))
+            ctx.startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, "package:${ctx.packageName}".toUri()))
         },
         Row("battery", battery, R.string.battery, R.string.battery_text) {
             @Suppress("BatteryLife")
-            ctx.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${ctx.packageName}")))
+            ctx.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, "package:${ctx.packageName}".toUri()))
         },
         Row("notifications", notifications, R.string.notifications, R.string.notifications_text) {
             if (Build.VERSION.SDK_INT >= 33) ask.launch(Manifest.permission.POST_NOTIFICATIONS)

@@ -153,7 +153,7 @@ fun FoldersScreen(core: Core, nav: Nav) {
                         val detail = listOfNotNull(
                             folderState(f),
                             if (type != "sendreceive") label("type_", type) else null,
-                            stringResource(R.string.folder_files_short, f.optInt("localFiles"), size(f.optLong("localBytes"))),
+                            f.optInt("localFiles").let { pluralStringResource(R.plurals.folder_files_short, it, it, size(f.optLong("localBytes"))) },
                         ).joinToString(" · ")
                         Item(
                             f.optString("label").ifEmpty { f.optString("id") },
@@ -495,8 +495,10 @@ private fun Backup(b: JSONObject) {
     Group(stringResource(R.string.backup_title)) {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
-                if (nowhere == 0 && total > 0) stringResource(R.string.backup_all, total, size(b.optLong("bytes")))
-                else stringResource(R.string.backup_files, total, size(b.optLong("bytes"))),
+                pluralStringResource(
+                    if (nowhere == 0 && total > 0) R.plurals.backup_all else R.plurals.backup_files,
+                    total, total, size(b.optLong("bytes")),
+                ),
                 style = MaterialTheme.typography.bodyLarge,
             )
             Canvas(Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(5.dp))) {
@@ -510,9 +512,9 @@ private fun Backup(b: JSONObject) {
                     }
                 }
             }
-            Legend(good, stringResource(R.string.backup_trusted, trusted))
-            if (nodes > 0) Legend(mid, stringResource(R.string.backup_nodes_only, nodes))
-            if (nowhere > 0) Legend(bad, stringResource(R.string.backup_nowhere, nowhere, size(b.optLong("nowhereBytes"))))
+            Legend(good, pluralStringResource(R.plurals.backup_trusted, trusted, trusted))
+            if (nodes > 0) Legend(mid, pluralStringResource(R.plurals.backup_nodes_only, nodes, nodes))
+            if (nowhere > 0) Legend(bad, pluralStringResource(R.plurals.backup_nowhere, nowhere, nowhere, size(b.optLong("nowhereBytes"))))
         }
     }
 }

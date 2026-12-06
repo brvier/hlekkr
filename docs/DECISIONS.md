@@ -758,3 +758,33 @@ Chacun a son test (`core/node/redial_test.go`), qui échoue sans la correction.
   téléphone : un autre appareil qui partage le même dossier avec lui continue de le faire.
 - Partager n'en demande pas : cela se défait par la croix.
 
+
+## D44 — Lint Android sans erreur ; rien ne quitte le téléphone par les sauvegardes Android (2026-12-06)
+
+- Constat : `lintDebug` relevait 6 erreurs et 68 avertissements. Lint ne fait pas partie de
+  `make check` ; il se lance par `./gradlew lintDebug` dans `android/`.
+- Sauvegardes et transfert d'appareil : depuis Android 12, `allowBackup="false"` n'empêche plus la
+  copie vers un nouveau téléphone. Les secrets ne suivraient pas (Keystore, `noBackupFilesDir`),
+  mais les index et la configuration si : le nouveau téléphone se serait fait une identité neuve
+  à côté de l'historique de l'ancienne. Choix : tout exclure, sauvegarde en ligne comme transfert
+  (`res/xml/data_extraction_rules.xml`, et `backup_rules.xml` pour Android 11). Un nouveau
+  téléphone s'appaire comme un nouvel appareil, ce qui était déjà le cas après une désinstallation.
+- Textes lus pendant la composition (`stringResource`, `LocalResources`) et non par le `Context`,
+  qui ne suit pas un changement de configuration.
+- Libellés des valeurs de l'API (états, problèmes, confiance…) : listés dans `ui/Labels.kt` au
+  lieu d'être cherchés par leur nom (`getIdentifier`), invisible pour la compilation et pour lint,
+  qui les croyait inutilisés. `mobile/strings_test.go` vérifie aussi cette liste. Les libellés
+  `state_*`, réellement inutilisés (l'écran d'état a ses propres phrases), sont retirés.
+- Pluriels là où un nombre de fichiers ou de jours pouvait valoir 1 (« 1 fichiers ») ;
+  la légende de la sauvegarde nomme les fichiers (« 12 fichiers sur au moins un appareil de
+  confiance »). `tools:locale="fr"` : le correcteur de lint lisait les textes en anglais.
+- `core-ktx` déclaré : l'application appelait déjà `androidx.core`, apporté par les autres
+  bibliothèques (`docs/DEPENDENCIES.md`).
+- Gardés, avec leur raison sur place : l'alarme exacte sans `SCHEDULE_EXACT_ALARM` (elle vient de
+  l'exemption de batterie, vérifiée par `canScheduleExactAlarms()`, ce que lint ne sait pas voir)
+  et le long tracé des points de l'icône (dessiné une fois par le lanceur).
+- Reste `OldTargetApi` : l'application cible Android 16 (API 36) et la plateforme 37 est
+  installée. Le SDK 37 apporte la permission `ACCESS_LOCAL_NETWORK`, qui accompagne la protection
+  du réseau local d'Android 17 ; viser Android 17 devrait la rendre obligatoire pour la
+  découverte et les connexions locales, le cœur de l'application. Ce passage se fera à part,
+  avec la demande d'autorisation et des essais sur le téléphone.

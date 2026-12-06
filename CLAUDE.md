@@ -1,36 +1,43 @@
 # Hlekkr
 
-Lire `SPEC.md` en entier au début de chaque session : c'est la référence (phases, critères
-d'acceptation, règles de travail §0). Décisions prises en cours de route : `docs/DECISIONS.md`.
-Construction cryptographique : `docs/CRYPTO.md`, à modifier **avant** le code qu'elle décrit.
+Read `SPEC.md` in full at the start of every session: it is the reference (phases, acceptance
+criteria, working rules §0). Decisions made along the way: `docs/DECISIONS.md`. Cryptographic
+construction: `docs/CRYPTO.md`, to be changed **before** the code it describes.
 
-## Commandes
+## Commands
 
-- `make check` : `go vet` + `go test ./...` + tests du modèle du panneau (`node --test
-  shell/tests/`) ; doit passer avant chaque commit.
-- `make e2e` : recette avec de vrais démons (`test/e2e`), `make e2e-big` avec un fichier de 2 Gio.
-- `make dist` puis `makepkg` dans `packaging/arch/` : paquet Arch.
-- Panneau : `omarchy plugin validate shell/` ; `/usr/lib/qt6/bin/qmllint` (celui de `/usr/bin`
-  est la version Qt 5, muette).
-- `make sim SEEDS=1000` : banc de simulation multi-nœuds.
-- `make fuzz FUZZTIME=30s` : fuzzing court de chaque cible.
-- `make build`, `make build-arm64` : binaires Linux (amd64, arm64 sans cgo).
-- `make proto` : régénère le code protobuf (`protoc` + `protoc-gen-go`).
-- `make notices` : régénère `NOTICES` (licences des modules Go liés) après un changement de
-  dépendance ; un test le vérifie. Une bibliothèque Android nouvelle s'ajoute à `noticeRules`
-  dans `android/app/build.gradle.kts`, licence vérifiée.
-- `make android-aar`, `make android-apk` : cœur Go en AAR puis APK de debug.
+- `make check`: `go vet` + `go test ./...` + tests of the panel model (`node --test
+  shell/tests/`); must pass before every commit.
+- `make e2e`: acceptance run with real daemons (`test/e2e`), `make e2e-big` with a 2 GiB file.
+- `make dist`, then `makepkg -d` in `packaging/arch/`: Arch package (`-d` because Go comes from
+  mise, not from pacman).
+- Panel: `omarchy plugin validate shell/`; `/usr/lib/qt6/bin/qmllint` (the one in `/usr/bin` is
+  the silent Qt 5 version).
+- `make sim SEEDS=1000`: multi-node simulation bench.
+- `make fuzz FUZZTIME=30s`: short fuzzing of every target.
+- `make build`, `make build-arm64`: Linux binaries (amd64, arm64 without cgo).
+- `make proto`: regenerates the protobuf code (`protoc` + `protoc-gen-go`).
+- `make notices`: regenerates `NOTICES` (licenses of the linked Go modules) after a dependency
+  change; a test checks it. A new Android library goes into `noticeRules` in
+  `android/app/build.gradle.kts`, license checked.
+- `make android-aar`, `make android-apk`: Go core as an AAR, then the debug APK.
 
-## Environnement
+## Environment
 
-- Go via mise (1.27.x) ; `gomobile` et `gobind` installés dans le même `bin`.
-- Android : `ANDROID_HOME=~/Android/Sdk`, NDK 28.2, Gradle lancé avec
-  `JAVA_HOME=/opt/android-studio/jbr` (le JDK système est trop récent pour Gradle).
-- Émulateur : AVD `hlekkr`, fichiers dans `~/.config/.android/avd` (`ANDROID_AVD_HOME`).
+- Go via mise (1.27.x); `gomobile` and `gobind` installed in the same `bin`.
+- Android: `ANDROID_HOME=~/Android/Sdk`, NDK 28.2, Gradle run with
+  `JAVA_HOME=/opt/android-studio/jbr` (the system JDK is too recent for Gradle). `adb` is
+  `~/Android/Sdk/platform-tools/adb`, not on the `PATH`.
+- Emulator: AVD `hlekkr`, files in `~/.config/.android/avd` (`ANDROID_AVD_HOME`). Screenshots
+  with `adb emu screenrecord screenshot <file>`: `screencap` fails with the software renderer.
 
 ## Conventions
 
-- Code, identifiants et commentaires en anglais ; documentation utilisateur en français.
-- Le nom du projet n'apparaît en dur que dans `core/brand`.
-- Cryptographie : bibliothèque standard Go uniquement.
-- Jamais de suppression ou d'écrasement de fichier utilisateur hors de la corbeille `.hlekkr/trash/`.
+- Code, identifiers, comments and documentation in English. Interface text (Android app, panel,
+  `hlekkrctl` output) stays in French.
+- Commits: one line, in English, with a Conventional Commits prefix (`feat(android): ...`,
+  `fix(core): ...`). Releases: `release: vX.Y.Z`, tag `vX.Y.Z`, `CHANGELOG.md`, and the version
+  in `android/app/build.gradle.kts`, `packaging/arch/PKGBUILD` and `shell/manifest.json`.
+- The project name is hard-coded only in `core/brand`.
+- Cryptography: Go standard library only.
+- Never delete or overwrite a user file outside the trash `.hlekkr/trash/`.

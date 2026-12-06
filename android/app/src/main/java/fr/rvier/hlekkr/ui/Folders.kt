@@ -43,6 +43,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -183,6 +184,7 @@ fun CameraSetupScreen(core: Core, nav: Nav) {
     var maxSize by remember { mutableLongStateOf(DEFAULT_MOBILE_MAX) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    val folderLabel = stringResource(R.string.camera_label, status?.optString("name").orEmpty())
     // Every trusted device is chosen to begin with.
     if (chosen == null && devices != null) chosen = devices.filter { it.optString("trust") != "untrusted" }.map { it.optString("id") }.toSet()
     Page(stringResource(R.string.camera_title), onBack = nav::back) { padding ->
@@ -219,7 +221,7 @@ fun CameraSetupScreen(core: Core, nav: Nav) {
                         val id = "photos-$me"
                         core.api("POST", "/folders", JSONObject()
                             .put("id", id)
-                            .put("label", ctx.getString(R.string.camera_label, status.optString("name")))
+                            .put("label", folderLabel)
                             .put("path", cameraDir)
                             .put("type", "sendonly")
                             .put("network", if (wifiOnly) "wifi-only" else "any")
@@ -268,11 +270,14 @@ fun FolderScreen(core: Core, id: String, nav: Nav) {
         }
     }
     val paused = f?.optBoolean("paused") == true
+    val rescanned = stringResource(R.string.rescan_requested)
+    // Read in callbacks, for messages that hold what the core answered.
+    val res = LocalResources.current
     Page(
         f?.optString("label")?.ifEmpty { id } ?: id,
         onBack = nav::back,
         actions = {
-            IconButton(onClick = { act(ctx.getString(R.string.rescan_requested)) { core.api("POST", "/folders/$id/rescan") } }) {
+            IconButton(onClick = { act(rescanned) { core.api("POST", "/folders/$id/rescan") } }) {
                 Icon(Glyphs.Sync, stringResource(R.string.rescan))
             }
             Box {
@@ -364,7 +369,7 @@ fun FolderScreen(core: Core, id: String, nav: Nav) {
                                 runCatching {
                                     JSONObject(core.api("POST", "/conflicts/resolve", JSONObject()
                                         .put("folder", id).put("name", c.optString("name")).put("keep", keep)))
-                                }.onSuccess { chrome.say(ctx.getString(R.string.kept, it.optString("kept"))) }
+                                }.onSuccess { chrome.say(res.getString(R.string.kept, it.optString("kept"))) }
                                     .onFailure { chrome.say(friendly(ctx, it)) }
                                 tick++
                             }

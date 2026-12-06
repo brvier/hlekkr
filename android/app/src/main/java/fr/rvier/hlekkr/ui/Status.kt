@@ -44,8 +44,9 @@ fun StatusScreen(core: Core, nav: Nav) {
     val chrome = LocalChrome.current
     val st = polled { JSONObject(core.api("GET", "/status")) }
     val devices = polled(every = 5000) { JSONArray(core.api("GET", "/devices")).objects() }
+    val requested = stringResource(R.string.sync_requested)
     Page(stringResource(R.string.app_name), actions = {
-        IconButton(onClick = { Scheduler.syncNow(ctx); chrome.say(ctx.getString(R.string.sync_requested)) }) {
+        IconButton(onClick = { Scheduler.syncNow(ctx); chrome.say(requested) }) {
             Icon(Glyphs.Sync, stringResource(R.string.sync_now))
         }
     }) { padding ->

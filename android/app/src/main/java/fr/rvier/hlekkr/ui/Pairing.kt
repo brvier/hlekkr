@@ -327,6 +327,7 @@ fun ShowCodeScreen(core: Core, nav: Nav) {
     var trust by remember { mutableStateOf("trusted") }
     var shared by remember { mutableStateOf(setOf<String>()) }
     var paired by remember { mutableStateOf<String?>(null) }
+    val copied = stringResource(R.string.copied)
     // The code is single-use and short-lived: cancelled when leaving.
     DisposableEffect(Unit) {
         // The screen's coroutines end with it: a thread of its own cancels the code.
@@ -369,7 +370,7 @@ fun ShowCodeScreen(core: Core, nav: Nav) {
                 }
                 else -> ShownCode(o, onCopy = {
                     copySecret(ctx, o.optString("payload"))
-                    chrome.say(ctx.getString(R.string.copied))
+                    chrome.say(copied)
                 }, onAgain = { offer = null })
             }
         }

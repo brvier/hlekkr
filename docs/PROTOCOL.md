@@ -1,279 +1,279 @@
-# Protocole
+# Protocol
 
-Référence du protocole entre appareils (`SPEC.md` §9). Le schéma complet est
-`core/protocol/pb/hlekkr.proto` ; ce document décrit l'enchaînement et les règles que le schéma ne
-dit pas. La cryptographie est décrite dans `docs/CRYPTO.md`.
+Reference of the protocol between devices (`SPEC.md` §9). The complete schema is
+`core/protocol/pb/hlekkr.proto`; this document describes the sequence of exchanges and the rules
+that the schema does not state. The cryptography is described in `docs/CRYPTO.md`.
 
-## Couches
+## Layers
 
-1. **TCP**, port 22100 par défaut. Un appareil qui écoute sur toutes les interfaces appelle
-   depuis son port d'écoute (traversée des pare-feu, ci-dessous).
-2. **Préambule** : 32 octets de chaque côté, qui disent qui sera le client TLS (`CRYPTO.md` §2).
-   Celui qui accepte une connexion n'envoie le sien qu'après avoir vérifié celui de l'appelant.
-3. **TLS 1.3**, échange de clés `X25519MLKEM768` uniquement, certificats Ed25519 auto-signés des
-   deux côtés (`CRYPTO.md` §2). Aucune ALPN.
-4. **Trames** : longueur sur 4 octets gros-boutiste, puis un message protobuf `Message`. Taille
-   maximale 16 Mio (`protocol.MaxMessageSize`) ; la taille annoncée est vérifiée avant toute
-   allocation. Pendant l'authentification la limite est de 16 Kio. Un `Message` sans corps connu est
-   une erreur de protocole.
-5. **Session** : authentification, puis échange des configurations et des index, puis requêtes de
-   blocs à la demande.
+1. **TCP**, port 22100 by default. A device that listens on all interfaces calls from its
+   listening port (firewall traversal, below).
+2. **Preamble**: 32 bytes from each side, which say who will be the TLS client (`CRYPTO.md` §2).
+   Whoever accepts a connection sends its own only after checking the caller's.
+3. **TLS 1.3**, key exchange `X25519MLKEM768` only, self-signed Ed25519 certificates on both
+   sides (`CRYPTO.md` §2). No ALPN.
+4. **Frames**: 4-byte big-endian length, then a protobuf `Message`. Maximum size 16 MiB
+   (`protocol.MaxMessageSize`); the declared size is checked before any allocation. During
+   authentication the limit is 16 KiB. A `Message` with no known body is a protocol error.
+5. **Session**: authentication, then exchange of configurations and indexes, then block requests
+   on demand.
 
-## Traversée des pare-feu
+## Firewall traversal
 
-Un pare-feu qui refuse les connexions entrantes (ufw sur Omarchy) laisse passer les réponses aux
-connexions sortantes. Deux appareils qui s'appellent au même moment, chacun depuis son port
-d'écoute vers le port d'écoute de l'autre, passent donc tous les deux : les demandes de connexion
-(SYN) se croisent, chaque pare-feu prend celle de l'autre pour la réponse à la sienne, et TCP
-établit une seule connexion, ouverte des deux côtés à la fois (ouverture simultanée, RFC 9293
-§3.5). Aucune règle de pare-feu n'est alors nécessaire.
+A firewall that refuses incoming connections (ufw on Omarchy) lets through the replies to
+outgoing connections. Two devices that call each other at the same moment, each from its
+listening port to the listening port of the other, therefore both get through: the connection
+requests (SYN) cross, each firewall takes the other's for the reply to its own, and TCP
+establishes a single connection, opened from both sides at once (simultaneous open, RFC 9293
+§3.5). No firewall rule is then needed.
 
-- Un appareil qui écoute sur toutes les interfaces appelle depuis son port d'écoute
-  (`SO_REUSEPORT`). Si ce couple d'adresses est encore occupé (connexion précédente en
-  `TIME_WAIT`, une minute), l'appel part d'un port quelconque.
-- Pour que les appels se croisent, chaque appareil appelle dès qu'il voit l'autre : une annonce
-  mDNS d'un appareil connu et non connecté relance aussitôt l'appel. Un tour de découverte (une
-  question et une annonce, au démarrage puis toutes les minutes) fait donc appeler les deux
-  côtés à la fois. Un appel attend 10 s, pendant lesquelles TCP renvoie sa demande (après 1 s,
-  3 s, 7 s) : l'autre a le temps d'appeler à son tour.
-- TCP ne désigne plus de serveur quand les deux côtés ont appelé : le préambule le décide.
-- Limites : chaque côté doit connaître l'adresse de l'autre, donc être sur le même réseau local
-  (mDNS) ; un pare-feu qui refuse activement (RST, ICMP) au lieu d'ignorer fait échouer l'appel
-  aussitôt. Un réseau qui ne relaie pas le multicast (Wi-Fi invité, isolation des clients)
-  empêche aussi la découverte. Hors du réseau local, le pivot reste le point de rencontre.
-- Pour ces cas, le paquet Arch installe un profil ufw : `sudo ufw allow hlekkr` ouvre le port.
+- A device that listens on all interfaces calls from its listening port (`SO_REUSEPORT`). If this
+  address pair is still in use (previous connection in `TIME_WAIT`, one minute), the call leaves
+  from an arbitrary port.
+- For the calls to cross, each device calls as soon as it sees the other: an mDNS announcement
+  from a known device that is not connected immediately triggers a new call. A discovery round (a
+  query and an announcement, at startup then every minute) therefore makes both sides call at
+  once. A call waits 10 s, during which TCP resends its request (after 1 s, 3 s, 7 s): the other
+  side has time to call in turn.
+- TCP no longer designates a server when both sides have called: the preamble decides.
+- Limits: each side must know the address of the other, hence be on the same local network
+  (mDNS); a firewall that actively refuses (RST, ICMP) instead of ignoring makes the call fail
+  immediately. A network that does not relay multicast (guest Wi-Fi, client isolation) also
+  prevents discovery. Outside the local network, the hub remains the meeting point.
+- For these cases, the Arch package installs a ufw profile: `sudo ufw allow hlekkr` opens the
+  port.
 
-Pendant un appairage, seul l'utilisateur de la charge utile connaît l'autre. Il s'annonce donc
-sur le réseau local avec le `DeviceID` du créateur (enregistrement TXT `pair=`), et le créateur,
-tant qu'un jeton est valide, le rappelle (`CRYPTO.md` §5). L'utilisateur de la charge utile
-appelle toutes les adresses du créateur à la fois, renouvelle son annonce toutes les 3 s, et
-accepte aussi une connexion entrante du créateur, pendant 30 s au plus.
+During a pairing, only the user of the payload knows the other side. It therefore announces
+itself on the local network with the `DeviceID` of the creator (TXT record `pair=`), and the
+creator, while a token is valid, calls it back (`CRYPTO.md` §5). The user of the payload calls
+all the addresses of the creator at once, renews its announcement every 3 s, and also accepts an
+incoming connection from the creator, for 30 s at most.
 
-### Téléphones
+### Phones
 
-Un téléphone écoute sur son port pendant que l'application tourne (ouverte, ou pendant une
-synchronisation en arrière-plan), mais ne cherche pas les autres appareils avec le mDNS du cœur :
-Android garde le port 5353 pour son propre service, et le cœur ne peut pas y lister les
-interfaces. L'application cherche avec `NsdManager` et transmet ce qu'elle trouve. Le cœur
-envoie en revanche ses annonces lui-même (`discovery.Announcer`), au format ci-dessus, depuis un
-port quelconque et depuis chaque adresse IPv4 que l'application lui donne (Linux envoie alors
-le paquet par l'interface qui porte cette adresse) ; un appareil qui cherche les accepte comme
-les autres. Il ne répond pas aux questions.
+A phone listens on its port while the app is running (open, or during a background sync), but
+does not look for the other devices with the mDNS of the core: Android keeps port 5353 for its
+own service, and the core cannot list the interfaces there. The app searches with `NsdManager`
+and passes on what it finds. The core does, however, send its announcements itself
+(`discovery.Announcer`), in the format above, from an arbitrary port and from each IPv4 address
+that the app gives it (Linux then sends the packet through the interface that carries that
+address); a device that is searching accepts them like the others. It does not answer queries.
 
-- Pendant un appairage, il s'annonce avec `pair=` comme ci-dessus : le créateur derrière un
-  pare-feu le rappelle.
-- Ensuite, il ne s'annonce que sur un réseau où il a trouvé un appareil connu : dès qu'il en
-  trouve un, puis à chaque minute et à chaque synchronisation tant qu'il tourne. L'ordinateur
-  l'appelle alors, et le téléphone, qui n'a pas de pare-feu, accepte. Un réseau nouveau (type ou
-  adresses) efface ce constat. S'annoncer partout ferait connaître son `DeviceID`, qui ne change
-  pas, à chaque réseau public où il passe.
-- Limites : IPv4 seulement (une adresse IPv6 de lien demande l'interface, qu'Android ne donne
-  pas au cœur) ; un téléphone figé par Android (application en arrière-plan) ne répond plus,
-  et un ordinateur qui l'a vu l'appelle en vain pendant 15 minutes au plus.
+- During a pairing, it announces itself with `pair=` as above: the creator behind a firewall
+  calls it back.
+- Afterwards, it only announces itself on a network where it has found a known device: as soon as
+  it finds one, then every minute and at each sync while it is running. The computer then calls
+  it, and the phone, which has no firewall, accepts. A new network (type or addresses) clears
+  this finding. Announcing itself everywhere would reveal its `DeviceID`, which does not change,
+  to every public network it passes through.
+- Limits: IPv4 only (a link-local IPv6 address requires the interface, which Android does not
+  give to the core); a phone frozen by Android (app in the background) no longer answers, and a
+  computer that has seen it calls it in vain for 15 minutes at most.
 
 ## Version
 
-Version courante : **2** (`protocol.Version`), seule acceptée (`protocol.MinVersion`). Chaque
-`Auth` annonce un intervalle `[protocol_min, protocol_max]` ; la version retenue est le plus petit
-des deux maximums. Intervalles disjoints : chaque côté ferme et produit l'événement
-`protocol-incompatible`, visible dans l'état global (`CRYPTO.md` §3).
+Current version: **2** (`protocol.Version`), the only one accepted (`protocol.MinVersion`). Each
+`Auth` announces a range `[protocol_min, protocol_max]`; the version retained is the smaller of
+the two maximums. Disjoint ranges: each side closes and produces the `protocol-incompatible`
+event, visible in the global state (`CRYPTO.md` §3).
 
-La version 2 ajoute les problèmes partagés (`ProblemReport`, `DismissProblems`). La version 1
-n'est plus acceptée : elle ne passait déjà plus le préambule (`DECISIONS.md` D37, D38).
+Version 2 adds shared problems (`ProblemReport`, `DismissProblems`). Version 1 is no longer
+accepted: it already no longer got past the preamble (`DECISIONS.md` D37, D38).
 
-## Ouverture de session
+## Session opening
 
 ```
-client                                    serveur
+client                                    server
   ── TLS 1.3 (X25519MLKEM768) ──────────────▶
-  ── Auth (client) ─────────────────────────▶  vérifie l'identité, appareil connu ?
-                                               sinon : fermeture, rien d'autre envoyé
-  ◀──────────────────────────── Auth (serveur)
-  vérifie : serveur = appareil appelé
+  ── Auth (client) ─────────────────────────▶  verifies identity, known device?
+                                               otherwise: close, nothing else sent
+  ◀──────────────────────────── Auth (server)
+  verifies: server = called device
   ── ClusterConfig ─────────────────────────▶
   ◀─────────────────────────── ClusterConfig
   ── IndexUpdate… ──────────────────────────▶
   ◀──────────────────────────── IndexUpdate…
-  ◀──── BlockRequest / BlockResponse ──────▶   (dans les deux sens)
+  ◀──── BlockRequest / BlockResponse ──────▶   (both directions)
 ```
 
-Délai total pour la poignée de main TLS et l'échange `Auth` : 20 s.
+Total timeout for the TLS handshake and the `Auth` exchange: 20 s.
 
-Si deux appareils s'appellent en même temps et obtiennent deux connexions (deux connexions de
-sens opposés, c'est-à-dire de clients TLS différents, enregistrées à moins de 10 s d'écart),
-chacun garde celle dont le client TLS a le `DeviceID` le plus petit (ordre des octets) et ferme
-l'autre avec la raison `duplicate connection`. Les deux côtés appliquent la même règle sans se
-concerter : ils s'accordent sur le client TLS de chaque connexion, même ouverte des deux côtés.
+If two devices call each other at the same time and obtain two connections (two connections in
+opposite directions, that is with different TLS clients, registered less than 10 s apart), each
+keeps the one whose TLS client has the smaller `DeviceID` (bytewise order) and closes the other
+with the reason `duplicate connection`. Both sides apply the same rule without coordinating: they
+agree on the TLS client of each connection, even one opened from both sides at once.
 
-Dans tous les autres cas, une nouvelle connexion authentifiée remplace la session déjà ouverte
-avec le même appareil (fermée avec la même raison) : s'il appelle, c'est qu'il ne l'a plus. C'est
-le cas d'un téléphone qui change de réseau : sa fin de l'ancienne connexion a disparu avec
-l'interface, et aucune fermeture n'a atteint l'autre côté, qui l'aurait gardée jusqu'à son délai
-d'inactivité.
+In all other cases, a new authenticated connection replaces the session already open with the
+same device (closed with the same reason): if it calls, it is because it no longer has that
+session. This is the case of a phone that changes network: its end of the old connection
+disappeared with the interface, and no close reached the other side, which would have kept it
+until its inactivity timeout.
 
-Une session qui se termine moins de 2 s après son ouverture (refusée par le pair juste après la
-poignée de main) ne fait pas rappeler aussitôt : le rappel attend le délai de reconnexion, qui
-double à chaque fois (jusqu'à `DialBackoffMax`, 1 min) et revient à 1 s après une session plus
-longue. Le seuil est court pour qu'un pair qui redémarre quelques secondes après s'être connecté
-soit rappelé sans attendre.
+A session that ends less than 2 s after it opened (refused by the peer right after the
+handshake) does not trigger an immediate call back: the call back waits for the reconnection
+delay, which doubles each time (up to `DialBackoffMax`, 1 min) and returns to 1 s after a longer
+session. The threshold is short so that a peer that restarts a few seconds after connecting is
+called back without waiting.
 
-À l'ouverture d'une session, chaque dossier que le pair partage relance la réception : des
-éléments déjà connus mais restés sans source (le pair était parti au milieu d'un transfert) sont
-demandés aussitôt, sans attendre le prochain essai.
+When a session opens, each folder that the peer shares restarts reception: items already known
+but left without a source (the peer had left in the middle of a transfer) are requested
+immediately, without waiting for the next attempt.
 
-## Configuration de groupe : `ClusterConfig`
+## Group configuration: `ClusterConfig`
 
-Envoyée à l'ouverture de session puis à chaque changement local (dossier ajouté, retiré, liste
-d'appareils modifiée). Pour chaque dossier que l'émetteur partage avec le destinataire :
+Sent when the session opens, then at each local change (folder added, removed, device list
+modified). For each folder that the sender shares with the recipient:
 
-- `index_id` : identifiant aléatoire de l'index local de l'émetteur. Il change si l'index est
-  recréé ; le destinataire oublie alors tout ce qu'il avait reçu de l'émetteur pour ce dossier.
-- `peer_index_id`, `peer_max_sequence` : ce que l'émetteur a déjà reçu du destinataire (identifiant
-  d'index et plus grand numéro de séquence). Le destinataire reprend l'envoi de son index à partir
-  de là ; si `peer_index_id` ne correspond pas à son index, il renvoie tout.
+- `index_id`: random identifier of the local index of the sender. It changes if the index is
+  recreated; the recipient then forgets everything it had received from the sender for this
+  folder.
+- `peer_index_id`, `peer_max_sequence`: what the sender has already received from the recipient
+  (index identifier and highest sequence number). The recipient resumes sending its index from
+  there; if `peer_index_id` does not match its index, it resends everything.
 
-Un dossier proposé par un pair mais absent localement produit l'événement `folder-offered`. Si le
-dossier est ajouté plus tard pendant la même session, la dernière `ClusterConfig` du pair est
-rejouée pour démarrer l'échange d'index. Une `ClusterConfig` qui ne liste plus un dossier retire
-la proposition de ce pair (D45) : un autre pair de confiance connecté qui le liste encore la
-reprend, sinon elle disparaît. Un appareil retiré du groupe retire de même ses propositions.
+A folder offered by a peer but absent locally produces the `folder-offered` event. If the folder
+is added later during the same session, the last `ClusterConfig` of the peer is replayed to start
+the index exchange. A `ClusterConfig` that no longer lists a folder withdraws the offer of this
+peer (D45): another connected trusted peer that still lists it takes it over, otherwise the offer
+disappears. A device removed from the group likewise withdraws its offers.
 
-Un dossier que la politique réseau de l'émetteur interdit (dossier `wifi-only` d'un téléphone sur
-données mobiles) est absent de ses `ClusterConfig` tant que dure ce réseau : le destinataire cesse
-d'envoyer et de demander pour ce dossier, garde ce qu'il en a reçu, et ne compte plus l'émetteur
-parmi les sources ni parmi les appareils présents (pas de problème `stalled`). Au retour d'un
-réseau permis, l'émetteur envoie une nouvelle `ClusterConfig`, rejoue la dernière reçue et reprend
-l'envoi de son index là où il s'était arrêté. Rien de cela n'est un nouveau message : un pair
-d'une version antérieure y voit un dossier retiré puis remis.
+A folder that the network policy of the sender forbids (`wifi-only` folder of a phone on mobile
+data) is absent from its `ClusterConfig` for as long as that network lasts: the recipient stops
+sending and requesting for this folder, keeps what it has received of it, and no longer counts
+the sender among the sources nor among the present devices (no `stalled` problem). Back on a
+permitted network, the sender sends a new `ClusterConfig`, replays the last one received and
+resumes sending its index where it had stopped. None of this is a new message: a peer of an
+earlier version sees a folder removed then put back.
 
-`max_file_size` (non nul) : l'émetteur, un téléphone en données mobiles, n'échange pour l'instant
-que les fichiers jusqu'à cette taille dans ce dossier (`docs/DECISIONS.md` D32). Le destinataire
-ne lui demande pas les blocs des fichiers plus gros, le compte comme absent pour eux (ils
-attendent sans être un blocage ni un problème `stalled`) et les demande dès qu'une `ClusterConfig`
-relève ou retire la limite. Un bloc en clair d'un fichier plus gros, demandé quand même, reçoit
-`BLOCK_BUSY`. Un pair d'une version antérieure ignore le champ : le téléphone refuse alors ces
-blocs et le fichier reste en attente chez ce pair.
+`max_file_size` (non-zero): the sender, a phone on mobile data, for now only exchanges the files
+up to this size in this folder (`docs/DECISIONS.md` D32). The recipient does not request from it
+the blocks of larger files, counts it as absent for them (they wait without being a blocker nor a
+`stalled` problem) and requests them as soon as a `ClusterConfig` raises or removes the limit. A
+plaintext block of a larger file, requested anyway, receives `BLOCK_BUSY`. A peer of an earlier
+version ignores the field: the phone then refuses those blocks and the file stays pending on that
+peer.
 
-Chaque dossier porte `keys` et `key_generation` : toutes les générations de sa clé, envoyées
-seulement aux appareils de confiance et acceptées seulement d'eux (`docs/CRYPTO.md` §6.1). La
-`ClusterConfig` porte aussi `statements` : les annonces et révocations connues, au plus 1 000
+Each folder carries `keys` and `key_generation`: all the generations of its key, sent only to
+trusted devices and accepted only from them (`docs/CRYPTO.md` §6.1). The `ClusterConfig` also
+carries `statements`: the known announcements and revocations, at most 1,000
 (`docs/CRYPTO.md` §4).
 
-`addresses` et `hub` : ce que l'émetteur dit de lui-même, c'est-à-dire son adresse publique
-(`public_address`, vide sinon) et s'il est un pivot. Le destinataire garde au plus 8 adresses
-valides et non locales par appareil, dans son état (pas dans sa configuration), et les essaie en
-dernier (`SPEC.md` §6) ; il reporte `hub` dans sa configuration. Une session est authentifiée :
-un appareil ne parle ainsi que pour lui-même. Les adresses locales ne sont pas annoncées ici :
-la découverte locale les trouve.
+`addresses` and `hub`: what the sender says about itself, that is its public address
+(`public_address`, empty otherwise) and whether it is a hub. The recipient keeps at most 8 valid,
+non-local addresses per device, in its state (not in its configuration), and tries them last
+(`SPEC.md` §6); it copies `hub` into its configuration. A session is authenticated: a device thus
+only speaks for itself. Local addresses are not announced here: local discovery finds them.
 
-## Appairage : `PairRequest`, `PairResponse`
+## Pairing: `PairRequest`, `PairResponse`
 
-Une session ouverte par un appareil inconnu n'est acceptée que pendant qu'un jeton d'appairage
-est valide, et ne peut porter qu'une `PairRequest`, dans les 20 s. Sens `pair` : la requête porte
-le jeton ; la réponse, la confiance accordée au nouvel appareil et les déclarations du groupe.
-Sens `join` : le membre qui adopte envoie le jeton du nouvel appareil, la confiance qu'il lui
-accorde et les déclarations du groupe ; la réponse confirme. Un jeton faux, expiré ou déjà
-utilisé ferme la connexion sans réponse (événement `pairing-refused` chez le créateur du jeton).
-Un appareil déjà connu qui envoie une `PairRequest` reçoit la `ClusterConfig` habituelle, qu'il
-lit comme « déjà appairé ». Détails : `docs/CRYPTO.md` §5.
+A session opened by an unknown device is accepted only while a pairing token is valid, and can
+carry only one `PairRequest`, within 20 s. `pair` direction: the request carries the token; the
+response, the trust granted to the new device and the statements of the group. `join` direction:
+the adopting member sends the token of the new device, the trust it grants to it and the
+statements of the group; the response confirms. A wrong, expired or already used token closes the
+connection without a response (`pairing-refused` event on the creator of the token). An already
+known device that sends a `PairRequest` receives the usual `ClusterConfig`, which it reads as
+"déjà appairé" (already paired). Details: `docs/CRYPTO.md` §5.
 
-## Groupe : `DeviceAnnounce`, `DeviceRevoke`
+## Group: `DeviceAnnounce`, `DeviceRevoke`
 
-Une déclaration acceptée (nouvelle) est relayée à tous les pairs connectés sauf celui qui l'a
-envoyée. Une déclaration déjà connue n'est pas relayée, ce qui arrête la propagation.
+An accepted (new) statement is relayed to all connected peers except the one that sent it. An
+already known statement is not relayed, which stops the propagation.
 
-## Index : `IndexUpdate`
+## Index: `IndexUpdate`
 
-Une entrée `FileInfo` par nom (chemin relatif NFC, séparateur `/`), avec son vecteur de versions,
-son numéro de séquence local chez l'émetteur et la liste des empreintes SHA-256 de ses blocs de
-1 Mio. Les entrées sont envoyées par ordre de séquence croissante, par lots d'au plus 1 000 entrées
-et 4 Mio ; une entrée de fichier coûte environ 40 octets par Mio de données, ce qui borne un fichier
-isolé à environ 400 Gio dans une trame de 16 Mio.
+One `FileInfo` entry per name (NFC relative path, `/` separator), with its version vector, its
+local sequence number on the sender and the list of the SHA-256 hashes of its 1 MiB blocks.
+Entries are sent in increasing sequence order, in batches of at most 1,000 entries and 4 MiB; a
+file entry costs about 40 bytes per MiB of data, which limits a single file to about 400 GiB in a
+16 MiB frame.
 
-Une entrée reçue est vérifiée (`engine.ValidateRemote`) : nom valide et hors répertoire réservé,
-taille cohérente avec les blocs, empreintes de 32 octets. Une entrée invalide est rejetée avec
-l'événement `remote-entry-rejected` ; elle n'interrompt pas la session. `invalid = true` marque une
-modification locale d'un dossier en réception seule : elle n'est jamais appliquée par les autres.
+A received entry is checked (`engine.ValidateRemote`): valid name outside the reserved directory,
+size consistent with the blocks, 32-byte hashes. An invalid entry is rejected with the
+`remote-entry-rejected` event; it does not interrupt the session. `invalid = true` marks a local
+modification of a receive-only folder: it is never applied by the others.
 
-Règles de décision et de conflit : `SPEC.md` §8 et `docs/DECISIONS.md` D8 (versions égales,
-contenus différents).
+Decision and conflict rules: `SPEC.md` §8 and `docs/DECISIONS.md` D8 (equal versions, different
+contents).
 
-## Blocs : `BlockRequest`, `BlockResponse`
+## Blocks: `BlockRequest`, `BlockResponse`
 
-Une requête désigne un bloc par dossier, nom, position, taille et empreinte attendue. La réponse
-porte le même `id` (corrélation choisie par le demandeur, unique dans la session) et soit les
-données, soit un code :
+A request designates a block by folder, name, offset, size and expected hash. The response
+carries the same `id` (correlation chosen by the requester, unique within the session) and either
+the data or a code:
 
-| Code | Sens |
+| Code | Meaning |
 |---|---|
-| `BLOCK_NOT_FOUND` | le fichier a changé ou le bloc ne correspond plus à l'empreinte |
-| `BLOCK_NOT_SHARED` | dossier inconnu ou non partagé avec le demandeur |
-| `BLOCK_INTERNAL` | erreur locale |
-| `BLOCK_BUSY` | plus de 64 requêtes en cours pour ce pair, ou fichier au-delà de la limite de taille de l'émetteur (`max_file_size`) : réessayer plus tard ou ailleurs |
+| `BLOCK_NOT_FOUND` | the file has changed or the block no longer matches the hash |
+| `BLOCK_NOT_SHARED` | folder unknown or not shared with the requester |
+| `BLOCK_INTERNAL` | local error |
+| `BLOCK_BUSY` | more than 64 requests in progress for this peer, or file beyond the size limit of the sender (`max_file_size`): retry later or elsewhere |
 
-Le serveur relit le bloc sur disque et vérifie son empreinte avant de l'envoyer ; le demandeur la
-vérifie à nouveau à la réception. Un bloc faux reçu d'un pair est une erreur visible, jamais écrit.
+The server rereads the block from disk and checks its hash before sending it; the requester
+checks it again on reception. A wrong block received from a peer is a visible error, never
+written.
 
-Le lecteur d'une session ne bloque jamais : les requêtes sont servies dans des fils séparés, et la
-réponse « occupé » est immédiate. Les messages ordonnés (`ClusterConfig`, `IndexUpdate`) sont
-traités dans l'ordre de réception.
+The reader of a session never blocks: requests are served in separate threads, and the "busy"
+reply is immediate. Ordered messages (`ClusterConfig`, `IndexUpdate`) are processed in the order
+they are received.
 
-## Problèmes : `ProblemReport`, `DismissProblems`
+## Problems: `ProblemReport`, `DismissProblems`
 
-Version 2. Chaque appareil fait connaître la liste de ses problèmes, pour qu'un appareil sans
-écran soit surveillé depuis les autres (`DECISIONS.md` D38).
+Version 2. Each device makes the list of its problems known, so that a device without a screen
+can be monitored from the others (`DECISIONS.md` D38).
 
-- `ProblemReport{device, generated, problems}` : la liste des problèmes de `device`, datée par
-  son horloge (nanosecondes Unix). Envoyée aux seuls appareils de confiance connectés : à
-  l'ouverture de session (sa propre liste, puis celles qu'il garde des autres, sauf celle du
-  destinataire), puis à chaque changement.
-- Réception : ignorée si `device` est le destinataire ou un appareil inconnu de lui, si
-  l'expéditeur est non fiable et `device` n'est pas lui, ou si elle n'est pas plus récente que
-  la dernière gardée pour `device`. Sinon elle remplace la précédente et elle est relayée aux
-  appareils de confiance connectés, sauf l'expéditeur et `device`.
-- `Problem{level, kind, folder, device, name, message, since, dismissable}` : `level` vaut
-  `warning` ou `error` (autre valeur : `warning`) ; `kind` suit `[a-z][a-z0-9-]{0,63}` et
-  `device` est vide ou un `DeviceID`, sinon le problème est écarté. Au plus 200 problèmes par
-  liste ; `message` est coupé à 1 Kio, `name` à 4 Kio, `folder` limité à 256 octets.
-- `DismissProblems{kind, folder, device, target}` : demande à `target` d'effacer ses
-  avertissements de ce type (et de ce dossier, de cet appareil quand ils ne sont pas vides).
-  Acceptée d'un appareil de confiance seulement. Un appareil qui n'est pas `target` la transmet à
-  `target` s'il y est connecté, sans aller plus loin.
+- `ProblemReport{device, generated, problems}`: the list of the problems of `device`, dated by
+  its clock (Unix nanoseconds). Sent only to connected trusted devices: when the session opens
+  (its own list, then those it keeps of the others, except the recipient's), then at each
+  change.
+- Reception: ignored if `device` is the recipient or a device unknown to it, if the sender is
+  untrusted and `device` is not the sender itself, or if it is not more recent than the last one
+  kept for `device`. Otherwise it replaces the previous one and is relayed to the connected
+  trusted devices, except the sender and `device`.
+- `Problem{level, kind, folder, device, name, message, since, dismissable}`: `level` is
+  `warning` or `error` (any other value: `warning`); `kind` matches `[a-z][a-z0-9-]{0,63}` and
+  `device` is empty or a `DeviceID`, otherwise the problem is discarded. At most 200 problems per
+  list; `message` is truncated at 1 KiB, `name` at 4 KiB, `folder` limited to 256 bytes.
+- `DismissProblems{kind, folder, device, target}`: asks `target` to clear its warnings of this
+  kind (and of this folder, of this device when they are not empty). Accepted from a trusted
+  device only. A device that is not `target` forwards it to `target` if it is connected to it,
+  without going any further.
 
-## Maintien et fermeture
+## Keepalive and closing
 
-- `Ping` quand rien n'a été envoyé depuis 45 s ; la session est fermée si rien n'est reçu pendant
-  6 min 30 s (quatre pings manqués).
-- `Close{reason}` précède une fermeture volontaire ; la raison est journalisée et publiée dans
-  l'événement `device-disconnected`.
-- Reconnexion par l'appelant avec attente exponentielle de 1 s à 1 min, à ±20 % près.
+- `Ping` when nothing has been sent for 45 s; the session is closed if nothing is received for
+  6 min 30 s (four missed pings).
+- `Close{reason}` precedes a deliberate close; the reason is logged and published in the
+  `device-disconnected` event.
+- Reconnection by the caller with exponential backoff from 1 s to 1 min, to within ±20%.
 
-## Nœud non fiable : `SealedIndexUpdate`, `VaultPurge`, blocs chiffrés
+## Untrusted node: `SealedIndexUpdate`, `VaultPurge`, encrypted blocks
 
-Un dossier partagé entre un appareil de confiance et un nœud non fiable passe par un lien
-**scellé** (`docs/CRYPTO.md` §6) ; entre deux nœuds non fiables, rien ne passe.
+A folder shared between a trusted device and an untrusted node goes through a **sealed** link
+(`docs/CRYPTO.md` §6); between two untrusted nodes, nothing goes through.
 
-- `ClusterConfig` vers un nœud : ni libellé, ni liste d'appareils, ni clés ; `index_id` dérive de
-  l'index de l'émetteur et de sa clé courante (`docs/DECISIONS.md` D22). Du nœud vers un appareil
-  de confiance : `retired_keys`, les clés qu'il refuse depuis une purge. Dans les deux sens,
-  `resend` demande au destinataire de renvoyer tout son index pour ce dossier.
-- `recovery` : les enregistrements publics des fiches de secours (16 au plus), acceptés seulement
-  d'un appareil de confiance.
-- `SealedIndexUpdate { dossier, index_id, entrées }` remplace `IndexUpdate` : chaque entrée est
-  une enveloppe en clair pour le nœud (identifiant de fichier, version, suppression, identifiants
-  et tailles des blocs chiffrés, clé) et l'entrée complète scellée. Mêmes lots qu'`IndexUpdate`.
-  Un appareil de confiance ouvre chaque entrée et l'écarte si un contrôle échoue (événement
-  `vault-tampered`, avertissement de niveau erreur) ; une entrée scellée avec une clé qu'il n'a
-  pas est comptée comme illisible, sans plus.
-- `BlockRequest.encrypted = true` : le bloc est désigné par son identifiant chiffré (SHA-256 du
-  bloc chiffré) et sa taille chiffrée. Un nœud le lit dans son magasin ; un appareil de confiance
-  le chiffre à partir de sa copie en clair. Le demandeur vérifie l'identifiant, puis, s'il est de
-  confiance, le déchiffrement et l'empreinte en clair.
-- `VaultPurge { dossier, génération, id_clé }` : d'un appareil de confiance vers le nœud, quand
-  les conditions de `docs/CRYPTO.md` §6.6 sont remplies.
-- `Auth.recovery_proof` : preuve d'une fiche de secours, présentée par un appareil qui restaure
-  (`docs/CRYPTO.md` §6.7). Un nœud qui garde un coffre l'examine pour un client inconnu ; elle est
-  ignorée partout ailleurs.
+- `ClusterConfig` to a node: no label, no device list, no keys; `index_id` is derived from the
+  index of the sender and its current key (`docs/DECISIONS.md` D22). From the node to a trusted
+  device: `retired_keys`, the keys it has refused since a purge. In both directions, `resend`
+  asks the recipient to resend its whole index for this folder.
+- `recovery`: the public records of the recovery sheets (16 at most), accepted only from a
+  trusted device.
+- `SealedIndexUpdate { folder, index_id, entries }` replaces `IndexUpdate`: each entry is an
+  envelope in plaintext for the node (file identifier, version, deletion, identifiers and sizes
+  of the encrypted blocks, key) and the complete sealed entry. Same batches as `IndexUpdate`. A
+  trusted device opens each entry and discards it if a check fails (`vault-tampered` event,
+  error-level warning); an entry sealed with a key it does not have is counted as unreadable,
+  nothing more.
+- `BlockRequest.encrypted = true`: the block is designated by its encrypted identifier (SHA-256
+  of the encrypted block) and its encrypted size. A node reads it from its store; a trusted
+  device encrypts it from its plaintext copy. The requester checks the identifier, then, if it is
+  trusted, the decryption and the plaintext hash.
+- `VaultPurge { folder, generation, key_id }`: from a trusted device to the node, when the
+  conditions of `docs/CRYPTO.md` §6.6 are met.
+- `Auth.recovery_proof`: proof of a recovery sheet, presented by a device that is restoring
+  (`docs/CRYPTO.md` §6.7). A node that holds a vault examines it for an unknown client; it is
+  ignored everywhere else.
 
-Ces messages, reçus pour un dossier qui n'est pas partagé de cette façon avec l'émetteur, sont
-ignorés. `PairRequest` hors d'une session d'appairage est ignorée.
+These messages, received for a folder that is not shared in this way with the sender, are
+ignored. A `PairRequest` outside a pairing session is ignored.

@@ -2,177 +2,174 @@
 
 <img src="docs/img/logo.svg" alt="" width="96" align="right">
 
-Synchronisation de dossiers en pair-à-pair entre vos appareils (Linux, Android), chiffrée en
-post-quantique, sans serveur tiers. Projet personnel **non audité** : voir `docs/CRYPTO.md` pour
-ce qui est construit et ce qui n'est pas garanti.
+Peer-to-peer folder synchronization between your devices (Linux, Android), with post-quantum
+encryption, without a third-party server. Personal, **unaudited** project: see `docs/CRYPTO.md` for
+what is built and what is not guaranteed.
 
-- Spécification : [`SPEC.md`](SPEC.md)
-- Décisions d'architecture : [`docs/DECISIONS.md`](docs/DECISIONS.md)
-- Construction cryptographique : [`docs/CRYPTO.md`](docs/CRYPTO.md)
-- Protocole : [`docs/PROTOCOL.md`](docs/PROTOCOL.md)
-- API locale : [`docs/API.md`](docs/API.md)
-- Recette : [`docs/RECETTE.md`](docs/RECETTE.md)
-- Nœud pivot (Raspberry Pi, ouverture de port, DNS dynamique) : [`docs/PIVOT.md`](docs/PIVOT.md)
-- Nœud non fiable, fiche de secours, restauration : [`docs/NOEUD-NON-FIABLE.md`](docs/NOEUD-NON-FIABLE.md)
-- Application Android : [`docs/ANDROID.md`](docs/ANDROID.md)
+- Specification: [`SPEC.md`](SPEC.md)
+- Architecture decisions: [`docs/DECISIONS.md`](docs/DECISIONS.md)
+- Cryptographic construction: [`docs/CRYPTO.md`](docs/CRYPTO.md)
+- Protocol: [`docs/PROTOCOL.md`](docs/PROTOCOL.md)
+- Local API: [`docs/API.md`](docs/API.md)
+- Acceptance tests: [`docs/ACCEPTANCE.md`](docs/ACCEPTANCE.md)
+- Hub node (Raspberry Pi, port opening, dynamic DNS): [`docs/HUB.md`](docs/HUB.md)
+- Untrusted node, recovery sheet, restore: [`docs/UNTRUSTED-NODE.md`](docs/UNTRUSTED-NODE.md)
+- Android application: [`docs/ANDROID.md`](docs/ANDROID.md)
 
-## État
+## Status
 
-Toutes les phases de `SPEC.md` §12 sont construites ; le projet reste **non audité**, et la
-recette Android n'a tourné que sur émulateur (`docs/RECETTE.md`). Phase 6 : le téléphone reçoit
-aussi (dossiers en envoi et réception ou en réception seule, réveil toutes les 15 minutes, écran
-éteint), règle les conflits et montre les fichiers en erreur, et limite les données mobiles
-(taille maximale par fichier, plafond mensuel). Déjà là : sauvegarde des photos dès qu'elles
-sont prises avec le compte des appareils qui les gardent, nœud non fiable qui garde des copies
-chiffrées (fiche de secours, restauration), nœud pivot joignable depuis l'extérieur (Raspberry
-Pi, `linux/arm64`), appairage par QR code ou par chaîne, groupe d'appareils avec annonces et
-révocations signées, découverte sur le réseau local, traversée des pare-feu locaux (ufw) sans
-règle à ajouter, problèmes de chaque appareil visibles depuis les autres (un pivot sans écran
-est surveillé depuis le portable), panneau Omarchy, notifications de bureau.
+All the phases of `SPEC.md` §12 are built; the project remains **unaudited**, and the Android
+acceptance run has only been run on an emulator (`docs/ACCEPTANCE.md`). Phase 6: the phone also
+receives (send and receive or receive-only folders, wake-up every 15 minutes, screen off), resolves
+conflicts and shows the files in error, and limits mobile data (maximum size per file, monthly cap).
+Already there: backup of photos as soon as they are taken, with the count of the devices that keep
+them, untrusted node that keeps encrypted copies (recovery sheet, restore), hub node reachable from
+outside (Raspberry Pi, `linux/arm64`), pairing by QR code or by string, group of devices with signed
+announcements and revocations, discovery on the local network, local firewall traversal (ufw) with
+no rule to add, problems of each device visible from the others (a headless hub is monitored from
+the laptop), Omarchy panel, desktop notifications.
 
-## Construire
+## Building
 
 ```sh
 make build        # bin/hlekkrd, bin/hlekkrctl
-make build-arm64  # bin/linux-arm64/ : le pivot (Raspberry Pi)
+make build-arm64  # bin/linux-arm64/: the hub (Raspberry Pi)
 make check        # go vet + tests
 ```
 
-Go 1.27 ou plus récent ; aucune dépendance système (pas de cgo).
+Go 1.27 or newer; no system dependency (no cgo).
 
-Application Android (SDK et NDK Android, `gomobile`) :
+Android application (Android SDK and NDK, `gomobile`):
 
 ```sh
 make android-apk  # android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-## Installer (Arch, Omarchy)
+## Installing (Arch, Omarchy)
 
 ```sh
 make dist && cp dist/hlekkr-*.tar.gz packaging/arch/ && (cd packaging/arch && makepkg -si)
 systemctl --user enable --now hlekkrd
-journalctl --user -u hlekkrd -f       # journaux structurés
+journalctl --user -u hlekkrd -f       # structured logs
 ```
 
-Sans paquet : `make build`, puis `bin/hlekkrd &`. La configuration est créée dans
-`~/.config/hlekkr/config.toml` ; par défaut le démon écoute sur le port 22100 de toutes les
-interfaces et s'annonce sur le réseau local (mDNS). `listen = []` coupe l'écoute.
+Without a package: `make build`, then `bin/hlekkrd &`. The configuration is created in
+`~/.config/hlekkr/config.toml`; by default the daemon listens on port 22100 on all interfaces and
+announces itself on the local network (mDNS). `listen = []` turns listening off.
 
-Pare-feu : entre ordinateurs d'un même réseau local, aucune règle n'est nécessaire, appairage
-compris. Les deux appareils s'appellent au même moment depuis leur port d'écoute, et chaque
-pare-feu laisse passer l'appel de l'autre comme la réponse au sien (`docs/PROTOCOL.md`). Un
-téléphone du même réseau s'annonce et l'ordinateur l'appelle : rien à ouvrir non plus. Le
-paquet fournit un profil ufw pour un réseau qui ne relaie pas le multicast (Wi-Fi invité), par
-exemple `sudo ufw allow from 192.168.1.0/24 to any app hlekkr`.
+Firewall: between computers on the same local network, no rule is needed, pairing included. The two
+devices call each other at the same moment from their listening port, and each firewall lets the
+other's call through as the reply to its own (`docs/PROTOCOL.md`). A phone on the same network
+announces itself and the computer calls it: nothing to open there either. The package provides a ufw
+profile for a network that does not relay multicast (guest Wi-Fi), for example `sudo ufw allow from
+192.168.1.0/24 to any app hlekkr`.
 
-## Appairer deux appareils
+## Pairing two devices
 
-Sur un appareil déjà installé, afficher un code (valable 5 minutes, usage unique) en indiquant
-les dossiers à partager avec le nouveau venu :
+On a device that is already set up, display a code (valid for 5 minutes, single use), specifying the
+folders to share with the newcomer:
 
 ```sh
 hlekkrctl folder add docs ~/Documents
-hlekkrctl pair --folder docs          # QR code dans le terminal, et la chaîne hlekkr://pair?…
+hlekkrctl pair --folder docs          # QR code in the terminal, and the hlekkr://pair?… string
 ```
 
-Sur le nouvel appareil, scanner le code (Android) ou coller la chaîne :
+On the new device, scan the code (Android) or paste the string:
 
 ```sh
 hlekkrctl pair 'hlekkr://pair?…'
-hlekkrctl status                      # le dossier docs est proposé
+hlekkrctl status                      # the docs folder is offered
 hlekkrctl folder add docs ~/Documents
 ```
 
-Un dossier proposé qu'on ne veut pas sur cet appareil : `hlekkrctl folder ignore docs`. Il n'est
-plus proposé, même après un redémarrage ; `hlekkrctl folder add` l'accepte encore.
+An offered folder that you do not want on this device: `hlekkrctl folder ignore docs`. It is no
+longer offered, even after a restart; `hlekkrctl folder add` still accepts it.
 
-Un appareil sans écran ni caméra (le Raspberry Pi) affiche sa propre chaîne, qu'un membre
-adopte :
+A device with no screen and no camera (the Raspberry Pi) displays its own string, which a member
+adopts:
 
 ```sh
 pi$ hlekkrctl join
-portable$ hlekkrctl adopt 'hlekkr://join?…' [--trust untrusted]
+laptop$ hlekkrctl adopt 'hlekkr://join?…' [--trust untrusted]
 ```
 
-Les autres appareils du groupe apprennent le nouveau venu par une annonce signée ; inutile de
-répéter l'appairage. `hlekkrctl device remove <nom>` révoque un appareil chez tous les membres.
-Un appareil non fiable ne peut ni ajouter ni révoquer personne ; les dossiers qu'on lui partage,
-il les garde chiffrés, sans pouvoir les lire (`docs/NOEUD-NON-FIABLE.md`).
+The other devices of the group learn about the newcomer through a signed announcement; there is no
+need to repeat the pairing. `hlekkrctl device remove <name>` revokes a device on all members. An
+untrusted device can neither add nor revoke anyone; it keeps the folders shared with it encrypted,
+without being able to read them (`docs/UNTRUSTED-NODE.md`).
 
-Déclarer un appareil à la main reste possible (`hlekkrctl device add ID --addr hôte:port`).
+Declaring a device by hand is still possible (`hlekkrctl device add ID --addr host:port`).
 
-## Panneau Omarchy
+## Omarchy panel
 
-Le dossier `shell/` est un plugin de barre (icône d'état, nombre de problèmes, panneau avec les
-actions, appairage par QR code). Son bouton « Gérer les dossiers et les appareils » ouvre une
-fenêtre qui fait le reste sans ligne de commande : partager un dossier avec un appareil ou le lui
-retirer, créer un dossier pour des appareils choisis, accepter ou ignorer un dossier proposé,
-retirer un appareil du groupe, adopter un appareil sans écran.
+The `shell/` folder is a bar plugin (status icon, number of problems, panel with the actions,
+pairing by QR code). Its "Gérer les dossiers et les appareils" (Manage folders and devices) button
+opens a window that does the rest without a command line: share a folder with a device or remove it
+from that device, create a folder for chosen devices, accept or ignore an offered folder, remove a
+device from the group, adopt a headless device.
 
 ```sh
-ln -s "$PWD/shell" ~/.config/omarchy/plugins/fr.rvier.hlekkr    # ou /usr/share/hlekkr/shell
+ln -s "$PWD/shell" ~/.config/omarchy/plugins/fr.rvier.hlekkr    # or /usr/share/hlekkr/shell
 omarchy plugin enable fr.rvier.hlekkr
 ```
 
-Après une mise à jour du plugin, `omarchy restart shell` : Omarchy ne voit pas les fichiers
-ajoutés à un plugin avant de redémarrer.
+After an update of the plugin, `omarchy restart shell`: Omarchy does not see files added to a plugin
+until it restarts.
 
-![Panneau](docs/img/panneau.png)
+![Panel](docs/img/panneau.png)
 
-## Interface en terminal
+## Terminal interface
 
-`hlekkrctl ui` ouvre la même gestion en plein écran dans un terminal, aussi par SSH sur le pivot
-ou un nœud sans écran : dossiers, dossiers proposés, appareils et problèmes à gauche, fiche de
-l'élément choisi à droite, touches utiles en bas de l'écran. L'en-tête donne la version du démon ; si
-elle diffère de celle de `hlekkrctl` (paquet mis à jour sans redémarrer le démon), il le dit.
+`hlekkrctl ui` opens the same management full screen in a terminal, also over SSH on the hub or a
+headless node: folders, offered folders, devices and problems on the left, details of the selected
+item on the right, useful keys at the bottom of the screen. The header gives the daemon's version;
+if it differs from that of `hlekkrctl` (package updated without restarting the daemon), it says so.
 
-| Touche | Action |
+| Key | Action |
 |---|---|
-| ↑ ↓ (ou j k) | choisir ; Entrée agit sur un problème, un dossier proposé, « Nouveau dossier », « Ajouter un appareil » |
-| s, u | dossier : le partager avec des appareils, le retirer à l'un ; appareil : lui partager des dossiers, lui en retirer un |
-| p, r | suspendre ou reprendre, rescanner un dossier |
-| c, d | résoudre un conflit, appliquer les suppressions en attente |
-| x | arrêter un dossier (ses fichiers restent), retirer un appareil du groupe, ignorer un dossier proposé, après confirmation |
-| q | quitter |
+| ↑ ↓ (or j k) | select; Enter acts on a problem, an offered folder, "Nouveau dossier" (New folder), "Ajouter un appareil" (Add a device) |
+| s, u | folder: share it with devices, remove it from one; device: share folders with it, remove one from it |
+| p, r | pause or resume, rescan a folder |
+| c, d | resolve a conflict, apply the pending deletions |
+| x | stop a folder (its files stay), remove a device from the group, ignore an offered folder, after confirmation |
+| q | quit |
 
-## Ce qui est garanti
+## What is guaranteed
 
-- Rien n'est jamais écrasé ni supprimé sans passer par la corbeille du dossier
-  (`.hlekkr/trash/`, conservée un an). Elle a un sous-dossier par date, en heure UTC, comme
-  les dates des copies de conflit : `20261205-144723` pour 15 h 47 min 23 s à Paris en hiver.
-- Un fichier modifié des deux côtés garde les deux versions : la seconde devient
-  `nom.conflict-<appareil>-<date>.ext`, sur tous les appareils.
-- Un dossier dont le disque n'est pas monté ne propage aucune suppression.
-- Plus de 500 suppressions d'un coup (ou plus de la moitié du dossier) attendent
-  `hlekkrctl confirm-deletions <dossier>`.
-- Toute anomalie est visible dans `hlekkrctl status` et le panneau, avec la commande qui la
-  résout, et fait l'objet d'une notification de bureau : fichier en erreur, conflit, appareil
-  absent, fichiers en attente d'un appareil absent, version incompatible, déclaration d'un
-  appareil non fiable, clé de dossier à renouveler, pivot injoignable à son adresse publique,
-  échec du DNS dynamique, données altérées par un nœud non fiable, fiche de secours à imprimer
-  (`docs/API.md`).
-- Un nœud non fiable ne voit ni les noms ni les contenus ; tout ce qu'il renvoie est vérifié
-  avant d'être utilisé.
-- `hlekkrctl conflicts <dossier>` montre les deux versions de chaque conflit (taille, date,
-  appareil) ; un conflit se résout par `hlekkrctl resolve <dossier> <copie> --keep
-  original|conflict|both`, ou dans l'application Android ; ce qui est écarté va dans la
-  corbeille.
+- Nothing is ever overwritten or deleted without going through the folder's trash (`.hlekkr/trash/`,
+  kept for one year). It has one subfolder per date, in UTC time, like the dates of the conflict
+  copies: `20261205-144723` for 15:47:23 in Paris in winter.
+- A file modified on both sides keeps both versions: the second becomes
+  `name.conflict-<device>-<date>.ext`, on all devices.
+- A folder whose disk is not mounted propagates no deletion.
+- More than 500 deletions at once (or more than half of the folder) wait for `hlekkrctl
+  confirm-deletions <folder>`.
+- Any anomaly is visible in `hlekkrctl status` and in the panel, with the command that resolves it,
+  and triggers a desktop notification: file in error, conflict, absent device, files waiting for an
+  absent device, incompatible version, statement from an untrusted device, folder key to renew, hub
+  unreachable at its public address, dynamic DNS failure, data tampered with by an untrusted node,
+  recovery sheet to print (`docs/API.md`).
+- An untrusted node sees neither the names nor the contents; everything it sends back is verified
+  before being used.
+- `hlekkrctl conflicts <folder>` shows both versions of each conflict (size, date, device); a
+  conflict is resolved with `hlekkrctl resolve <folder> <copy> --keep original|conflict|both`, or in
+  the Android application; whatever is discarded goes to the trash.
 
-## Fichiers
+## Files
 
-| Fichier | Rôle |
+| File | Role |
 |---|---|
-| `~/.config/hlekkr/config.toml` | configuration (réécrite par le démon lors des changements par l'API) |
-| `~/.local/state/hlekkr/identity.key` | clés de l'appareil (droits `0600`) |
-| `~/.local/state/hlekkr/folder-keys` | clés des dossiers (droits `0600`) |
-| `~/.local/state/hlekkr/group.json` | clés publiques, annonces et révocations du groupe |
-| `~/.local/state/hlekkr/index/<dossier>.db` | index SQLite de chaque dossier (entrées scellées sur un nœud non fiable) |
-| `~/.local/state/hlekkr/vault/<dossier>/` | blocs chiffrés d'un coffre (nœud non fiable) |
-| `~/.local/state/hlekkr/recovery-pending` | secret d'une restauration en cours, effacé quand les nœuds l'ont acceptée |
-| `$XDG_RUNTIME_DIR/hlekkr.sock` | API locale (droits `0600`) |
+| `~/.config/hlekkr/config.toml` | configuration (rewritten by the daemon on changes made through the API) |
+| `~/.local/state/hlekkr/identity.key` | device keys (permissions `0600`) |
+| `~/.local/state/hlekkr/folder-keys` | folder keys (permissions `0600`) |
+| `~/.local/state/hlekkr/group.json` | public keys, announcements and revocations of the group |
+| `~/.local/state/hlekkr/index/<folder>.db` | SQLite index of each folder (sealed entries on an untrusted node) |
+| `~/.local/state/hlekkr/vault/<folder>/` | encrypted blocks of a vault (untrusted node) |
+| `~/.local/state/hlekkr/recovery-pending` | secret of a restore in progress, erased once the nodes have accepted the restore |
+| `$XDG_RUNTIME_DIR/hlekkr.sock` | local API (permissions `0600`) |
 
-## Licence
+## License
 
-MIT : voir [`LICENSE`](LICENSE). Les composants tiers contenus dans les binaires gardent leur
-licence : [`NOTICES`](NOTICES) pour les modules Go (`make notices`), l'écran Réglages, Licences
-de l'application pour les bibliothèques Android.
+MIT: see [`LICENSE`](LICENSE). Third-party components contained in the binaries keep their license:
+[`NOTICES`](NOTICES) for the Go modules (`make notices`), the application's Réglages, Licences
+(Settings, Licenses) screen for the Android libraries.

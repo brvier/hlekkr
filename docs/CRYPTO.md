@@ -1,513 +1,507 @@
-# Construction cryptographique
+# Cryptographic construction
 
-Ce document décrit **avant implémentation** chaque assemblage de primitives utilisé par Hlekkr
-(`SPEC.md` §0.3). Toute modification du code cryptographique commence par une modification de ce
-document. Projet non audité : ce document dit ce qui est construit, pas que c'est sûr.
+This document describes, **before implementation**, every assembly of primitives used by Hlekkr
+(`SPEC.md` §0.3). Any change to the cryptographic code starts with a change to this document.
+Unaudited project: this document says what is built, not that it is secure.
 
-Primitives, toutes issues de la bibliothèque standard Go (1.27) :
+Primitives, all from the Go standard library (1.27):
 
-| Usage | Primitive | Paquet |
+| Use | Primitive | Package |
 |---|---|---|
-| Échange de clés | X25519MLKEM768 (hybride) | `crypto/tls` |
-| Signature classique | Ed25519 | `crypto/ed25519` |
-| Signature post-quantique | ML-DSA-65 (FIPS 204) | `crypto/mldsa` |
-| Hachage | SHA-256 | `crypto/sha256` |
+| Key exchange | X25519MLKEM768 (hybrid) | `crypto/tls` |
+| Classical signature | Ed25519 | `crypto/ed25519` |
+| Post-quantum signature | ML-DSA-65 (FIPS 204) | `crypto/mldsa` |
+| Hashing | SHA-256 | `crypto/sha256` |
 | MAC, PRF | HMAC-SHA-256 | `crypto/hmac` |
-| Dérivation | HKDF-SHA-256 | `crypto/hkdf` |
-| Chiffrement authentifié | AES-256-GCM | `crypto/aes`, `crypto/cipher` |
-| Aléa | CSPRNG du système | `crypto/rand` |
+| Key derivation | HKDF-SHA-256 | `crypto/hkdf` |
+| Authenticated encryption | AES-256-GCM | `crypto/aes`, `crypto/cipher` |
+| Randomness | System CSPRNG | `crypto/rand` |
 
-Toutes les étiquettes ci-dessous sont des constantes de `core/brand` ou du paquet concerné ; elles
-contiennent toutes le préfixe `hlekkr-` et un numéro de version.
+All the labels below are constants of `core/brand` or of the package concerned; they all contain
+the `hlekkr-` prefix and a version number.
 
-## 1. Identité d'appareil
+## 1. Device identity
 
-- Deux paires de clés générées au premier lancement : Ed25519 et ML-DSA-65. Seules les graines
-  (32 octets chacune) sont stockées ; les clés sont recalculées au chargement.
-- `DeviceID = SHA-256(pubEd25519 ‖ pubMLDSA65)` (32 + 1952 octets hachés).
-- Affichage : base32 (RFC 4648, majuscules, sans bourrage) des 32 octets, soit 52 caractères, en
-  13 groupes de 4 séparés par `-`. Forme courte (journaux, noms de conflits) : les 7 premiers
-  caractères.
-- Identifiant court pour les vecteurs de versions : les 8 premiers octets du `DeviceID` (entier
-  non signé gros-boutiste). Collision tolérée au sens où elle ne casse que l'ordre des versions de
-  deux appareils d'un même groupe, avec une probabilité négligeable (2⁻⁶⁴ par paire).
-- Fichier de clés `identity.key` : en-tête `hlekkr-identity-v1\n`, puis les deux graines.
-  Linux : droits `0600` dans `$XDG_STATE_HOME/hlekkr/`. Android : le cœur passe par une interface
-  de stockage de secrets implémentée en Kotlin, qui chiffre le fichier en AES-256-GCM avec une clé
-  non exportable du Keystore Android.
-- Format Android (`KeystoreSecretStore`) : une clé AES-256 générée dans le Keystore
-  (`AndroidKeyStore`, alias `secrets-v1`, usage chiffrement et déchiffrement, mode GCM sans
-  bourrage, nonce imposé aléatoire par le Keystore). Un fichier par secret dans le répertoire privé
-  exclu des sauvegardes (`noBackupFilesDir/secrets/<nom>`) : nonce de 12 octets, puis texte chiffré
-  et étiquette de 16 octets ; données associées : le nom du secret (un fichier renommé ne se
-  déchiffre pas). Écriture dans un fichier temporaire, `fsync`, puis renommage. Un secret vide
-  supprime le fichier. Seul ce chiffrement au repos est fait en Kotlin, avec les primitives du
-  système : toute la cryptographie du protocole reste dans le cœur Go.
+- Two key pairs generated at first launch: Ed25519 and ML-DSA-65. Only the seeds (32 bytes each)
+  are stored; the keys are recomputed on load.
+- `DeviceID = SHA-256(pubEd25519 ‖ pubMLDSA65)` (32 + 1952 bytes hashed).
+- Display: base32 (RFC 4648, uppercase, no padding) of the 32 bytes, i.e. 52 characters, in 13
+  groups of 4 separated by `-`. Short form (logs, conflict names): the first 7 characters.
+- Short identifier for version vectors: the first 8 bytes of the `DeviceID` (big-endian unsigned
+  integer). A collision is tolerated in the sense that it only breaks the ordering of the versions
+  of two devices of the same group, with negligible probability (2⁻⁶⁴ per pair).
+- Key file `identity.key`: header `hlekkr-identity-v1\n`, then the two seeds. Linux: permissions
+  `0600` in `$XDG_STATE_HOME/hlekkr/`. Android: the core goes through a secret storage interface
+  implemented in Kotlin, which encrypts the file with AES-256-GCM under a non-exportable key of
+  the Android Keystore.
+- Android format (`KeystoreSecretStore`): an AES-256 key generated in the Keystore
+  (`AndroidKeyStore`, alias `secrets-v1`, purpose encryption and decryption, GCM mode with no
+  padding, random nonce enforced by the Keystore). One file per secret in the private directory
+  excluded from backups (`noBackupFilesDir/secrets/<name>`): 12-byte nonce, then ciphertext and
+  16-byte tag; associated data: the name of the secret (a renamed file does not decrypt). Written
+  to a temporary file, `fsync`, then renamed. An empty secret deletes the file. Only this
+  encryption at rest is done in Kotlin, with the system's primitives: all the cryptography of the
+  protocol stays in the Go core.
 
-### Double signature
+### Dual signature
 
-Primitive unique utilisée partout où l'identité signe (§3, §4) : pour un contexte `ctx` (au plus
-255 octets, limite de ML-DSA) et un message `m` :
+Single primitive used wherever the identity signs (§3, §4): for a context `ctx` (at most
+255 bytes, the ML-DSA limit) and a message `m`:
 
 ```
-DoubleSign(ctx, m) = ( Ed25519.Sign(clé, ctx ‖ 0x00 ‖ m),
-                       ML-DSA-65.Sign(clé, m, contexte = ctx) )
+DoubleSign(ctx, m) = ( Ed25519.Sign(key, ctx ‖ 0x00 ‖ m),
+                       ML-DSA-65.Sign(key, m, context = ctx) )
 ```
 
-La vérification exige les deux signatures. Le contexte sépare les usages pour les deux
-algorithmes : Ed25519 n'a pas de paramètre de contexte, il est donc préfixé au message.
-Implémentation : `identity.SignDual`, `identity.VerifyDual`.
+Verification requires both signatures. The context provides domain separation between uses for
+both algorithms: Ed25519 has no context parameter, so the context is prefixed to the message.
+Implementation: `identity.SignDual`, `identity.VerifyDual`.
 
 ## 2. Transport
 
-- TLS 1.3 uniquement (`MinVersion = MaxVersion = TLS 1.3`), `CurvePreferences = [X25519MLKEM768]`.
-  Un pair qui ne propose pas ce groupe échoue à la poignée de main ; il n'existe aucun repli.
-  Vérifié par l'essai `poc/tlspq` (phase 0) et par les tests de `core/transport`.
-- Chaque côté présente un certificat X.509 auto-signé portant sa clé d'identité Ed25519, régénéré à
-  chaque démarrage. `ClientAuth = RequireAnyClientCert`. La chaîne n'est pas validée
-  (`InsecureSkipVerify`) : seule compte la vérification d'identité ci-dessous, faite avant tout
-  message applicatif. Le certificat doit porter une clé Ed25519, sinon la connexion est fermée.
-- Le certificat a un sujet vide et un numéro de série aléatoire : il ne nomme ni le logiciel ni
-  l'appareil. Un client qui passe le préambule (ci-dessous) et propose le bon groupe obtient la
-  clé publique Ed25519 du serveur (ce qu'impose TLS 1.3), pas son `DeviceID` (qui dépend aussi de
-  la clé ML-DSA), ni son nom, ni sa version : le nom n'est échangé qu'après la vérification
-  d'identité (§3).
-- Aucune ALPN ni extension propre au projet : un client TLS quelconque n'apprend rien, pas même
-  la poignée de main, puisqu'il ne connaît pas le préambule (`SPEC.md` phase 3).
-- Avant toute poignée de main, chaque adresse source (adresse IPv4, préfixe /64 en IPv6) a un
-  crédit de connexions (10, renouvelé d'une connexion toutes les 2 s) et au plus 4 poignées de
-  main simultanées ; le serveur en mène au plus 128 à la fois. Au-delà, la connexion TCP est
-  fermée sans un octet envoyé.
+- TLS 1.3 only (`MinVersion = MaxVersion = TLS 1.3`), `CurvePreferences = [X25519MLKEM768]`.
+  A peer that does not offer this group fails the handshake; there is no fallback.
+  Verified by the `poc/tlspq` experiment (phase 0) and by the tests of `core/transport`.
+- Each side presents a self-signed X.509 certificate carrying its Ed25519 identity key,
+  regenerated at each start. `ClientAuth = RequireAnyClientCert`. The chain is not validated
+  (`InsecureSkipVerify`): only the identity verification below counts, done before any
+  application message. The certificate must carry an Ed25519 key, otherwise the connection is
+  closed.
+- The certificate has an empty subject and a random serial number: it names neither the software
+  nor the device. A client that gets past the preamble (below) and offers the right group obtains
+  the server's Ed25519 public key (as TLS 1.3 requires), not its `DeviceID` (which also depends on
+  the ML-DSA key), nor its name, nor its version: the name is only exchanged after identity
+  verification (§3).
+- No ALPN and no project-specific extension: an arbitrary TLS client learns nothing, not even the
+  handshake, since it does not know the preamble (`SPEC.md` phase 3).
+- Before any handshake, each source address (IPv4 address, /64 prefix in IPv6) has a connection
+  credit (10, replenished by one connection every 2 s) and at most 4 simultaneous handshakes; the
+  server runs at most 128 at a time. Beyond that, the TCP connection is closed without a single
+  byte sent.
 
-### Préambule
+### Preamble
 
-Avant TLS, chaque côté d'une connexion TCP envoie 32 octets :
+Before TLS, each side of a TCP connection sends 32 bytes:
 
 ```
-préambule(rôle, id) = nonce ‖ SHA-256("hlekkr-preamble-v1" ‖ 0x00 ‖ rôle ‖ 0x00 ‖ id ‖ nonce)[0:16]
-nonce : 16 octets aléatoires        rôle ∈ {"dial", "accept"}
+preamble(role, id) = nonce ‖ SHA-256("hlekkr-preamble-v1" ‖ 0x00 ‖ role ‖ 0x00 ‖ id ‖ nonce)[0:16]
+nonce: 16 random bytes              role ∈ {"dial", "accept"}
 ```
 
-- Celui qui appelle l'appareil `B` envoie aussitôt `préambule("dial", DeviceID de B)`.
-- Celui qui accepte une connexion lit d'abord 32 octets et vérifie l'étiquette avec son propre
-  `DeviceID`. Si elle est fausse, il ferme sans avoir rien envoyé. Sinon il répond
-  `préambule("accept", son propre DeviceID)` et sera le serveur TLS ; l'appelant, qui vérifie
-  cette réponse avec le `DeviceID` qu'il a appelé, sera le client.
-- Deux appareils qui s'appellent au même moment peuvent obtenir une seule connexion TCP, ouverte
-  des deux côtés à la fois (`PROTOCOL.md`, traversée des pare-feu). Chacun reçoit alors un
-  préambule `dial` portant son propre `DeviceID` ; le client TLS est celui dont le nonce est le
-  plus grand (ordre des octets). Nonces égaux : fermeture.
+- Whoever calls device `B` immediately sends `preamble("dial", DeviceID of B)`.
+- Whoever accepts a connection first reads 32 bytes and checks the tag with its own `DeviceID`.
+  If it is wrong, it closes without having sent anything. Otherwise it replies
+  `preamble("accept", its own DeviceID)` and will be the TLS server; the caller, which checks
+  this reply with the `DeviceID` it called, will be the client.
+- Two devices that call each other at the same moment can end up with a single TCP connection,
+  opened from both sides at once (`PROTOCOL.md`, firewall traversal). Each then receives a `dial`
+  preamble carrying its own `DeviceID`; the TLS client is the one whose nonce is the larger
+  (bytewise order). Equal nonces: close.
 
-Le préambule n'est pas authentifié et n'a pas à l'être : il ne choisit que les rôles TLS. Un
-intermédiaire qui le modifie ne peut que faire échouer la connexion, ce qu'il peut déjà, ou
-intervertir les rôles, que l'`Auth` signe ensuite avec le canal (§3). Il ne contient pas de
-secret : le `DeviceID` n'en est pas un, et qui le connaît peut reconnaître une connexion vers cet
-appareil. Il apporte trois choses :
+The preamble is not authenticated and does not need to be: it only chooses the TLS roles. An
+intermediary that modifies it can only make the connection fail, which it can already do, or swap
+the roles, which the `Auth` then signs together with the channel (§3). It contains no secret: the
+`DeviceID` is not one, and whoever knows it can recognize a connection to that device. It
+provides three things:
 
-1. les rôles TLS, que TCP ne donne plus quand les deux côtés ont appelé ;
-2. un client qui ignore le `DeviceID` de l'appareil (un balayage d'Internet contre le pivot)
-   n'obtient rien, pas même la poignée de main TLS ;
-3. aucune chaîne constante sur le réseau : pour qui ignore le `DeviceID`, le préambule est
-   aléatoire.
+1. the TLS roles, which TCP no longer provides when both sides have called;
+2. a client that does not know the device's `DeviceID` (an Internet scan against the hub) gets
+   nothing, not even the TLS handshake;
+3. no constant string on the network: to anyone who does not know the `DeviceID`, the preamble
+   is random.
 
-Un appareil qui répond à une adresse à la place de l'appareil appelé (adresse périmée) ferme sans
-répondre : l'appel échoue comme vers une adresse injoignable.
+A device that answers at an address in place of the called device (stale address) closes
+without replying: the call fails as it would to an unreachable address.
 
-## 3. Authentification de session
+## 3. Session authentication
 
-Après la poignée de main, valeur liée au canal :
+After the handshake, channel-bound value:
 
 ```
 ekm = ExportKeyingMaterial("EXPORTER-hlekkr-auth-v1", nil, 32)
 msg(role) = "hlekkr-auth-v1" ‖ 0x00 ‖ role ‖ 0x00 ‖ ekm        role ∈ {"client", "server"}
 ```
 
-Message `Auth` (premier message de chaque côté) :
+`Auth` message (first message from each side):
 
-- versions de protocole acceptées (minimum, maximum) ;
-- clé publique ML-DSA-65 ;
+- accepted protocol versions (minimum, maximum);
+- ML-DSA-65 public key;
 - `DoubleSign("hlekkr-auth-v1-" ‖ role, msg(role))` (§1).
 
-Le rôle, présent dans le message et dans le contexte, empêche de renvoyer à un pair sa propre
-signature.
+The role, present in the message and in the context, prevents reflecting a peer's own signature
+back to it.
 
-Ordre : le client envoie `Auth` le premier. Le serveur vérifie, puis répond par son propre
-`Auth`. Un client inconnu (hors session d'appairage) est donc rejeté sans avoir appris la clé
-ML-DSA du serveur.
+Order: the client sends `Auth` first. The server verifies it, then replies with its own `Auth`.
+An unknown client (outside a pairing session) is therefore rejected without having learned the
+server's ML-DSA key.
 
-Versions de protocole : les intervalles `[minimum, maximum]` des deux côtés doivent se
-recouvrir ; la version utilisée est le plus petit des deux maximums. Le serveur répond par son
-`Auth` même si les intervalles sont disjoints (le client est alors déjà authentifié), pour que
-chaque côté puisse signaler « version de protocole incompatible » avec l'identité du pair, puis
-ferme.
+Protocol versions: the `[minimum, maximum]` ranges of both sides must overlap; the version used
+is the smaller of the two maximums. The server replies with its `Auth` even if the ranges are
+disjoint (the client is then already authenticated), so that each side can report
+"version de protocole incompatible" (incompatible protocol version) with the peer's identity,
+then closes.
 
-Vérification par le destinataire :
+Verification by the recipient:
 
-1. clé Ed25519 = clé du certificat TLS du pair ;
-2. `SHA-256(clé Ed25519 ‖ clé ML-DSA reçue)` = `DeviceID` attendu (appareil connu, ou `DeviceID`
-   du QR code pendant un appairage) ;
-3. les deux signatures sont valides sur `msg(role du pair)` ;
-4. l'appareil n'est pas révoqué.
+1. Ed25519 key = key of the peer's TLS certificate;
+2. `SHA-256(Ed25519 key ‖ received ML-DSA key)` = expected `DeviceID` (known device, or `DeviceID`
+   from the QR code during a pairing);
+3. both signatures are valid over `msg(peer role)`;
+4. the device is not revoked.
 
-Tout échec ferme la connexion sans message d'erreur détaillé.
+Any failure closes the connection without a detailed error message.
 
-Auto-test d'un pivot : un pivot se connecte à sa propre adresse publique et attend sa propre
-identité (`DeviceID` attendu = le sien). Le serveur accepte un client authentifié avec sa propre
-identité et ferme aussitôt, sans session. Seul le détenteur des clés de l'appareil peut passer
-cette vérification : elle n'ouvre rien à un tiers.
+Hub self-test: a hub connects to its own public address and expects its own identity (expected
+`DeviceID` = its own). The server accepts a client authenticated with its own identity and closes
+immediately, without a session. Only the holder of the device's keys can pass this check: it
+opens nothing to a third party.
 
-## 4. Déclarations signées (annonce, révocation)
+## 4. Signed statements (announcement, revocation)
 
-Une déclaration est un message protobuf sérialisé une fois (`body`), transporté avec ses
-signatures, et jamais re-sérialisé avant vérification :
+A statement is a protobuf message serialized once (`body`), carried with its signatures, and
+never re-serialized before verification:
 
 ```
 SignedStatement { body, sig_ed25519, sig_mldsa }
 (sig_ed25519, sig_mldsa) = DoubleSign("hlekkr-statement-v1", body)       (§1)
 ```
 
-`body` (`StatementBody`) contient : type (annonce, révocation), `DeviceID` de l'émetteur, appareil
-visé (`DeviceID` et, pour une annonce, ses deux clés publiques complètes), nom, niveau de confiance,
-option `hub`, adresses, date d'émission (secondes Unix, horloge de l'émetteur), aléa de 16 octets.
-Taille maximale d'un `body` : 8 Kio.
+`body` (`StatementBody`) contains: type (announcement, revocation), `DeviceID` of the issuer,
+target device (`DeviceID` and, for an announcement, its two complete public keys), name, trust
+level, `hub` option, addresses, issue date (Unix seconds, issuer's clock), 16 random bytes.
+Maximum size of a `body`: 8 KiB.
 
-### Registre des clés publiques
+### Public key registry
 
-Chaque appareil conserve les clés publiques (Ed25519, ML-DSA-65) des appareils qu'il connaît. Une
-clé n'entre dans le registre que par l'un de ces deux chemins :
+Each device keeps the public keys (Ed25519, ML-DSA-65) of the devices it knows. A key enters the
+registry only through one of these two paths:
 
-- une session authentifiée (§3) : les clés ont été vérifiées contre le `DeviceID` du pair ;
-- une annonce acceptée : `SHA-256(clé Ed25519 ‖ clé ML-DSA)` de l'annonce = `DeviceID` visé.
+- an authenticated session (§3): the keys were verified against the peer's `DeviceID`;
+- an accepted announcement: `SHA-256(Ed25519 key ‖ ML-DSA key)` of the announcement = target
+  `DeviceID`.
 
-Le registre permet de vérifier une déclaration émise par un appareil jamais rencontré directement.
+The registry makes it possible to verify a statement issued by a device never met directly.
 
-### Acceptation
+### Acceptance
 
-Une déclaration reçue (directement, dans une `ClusterConfig` ou dans une réponse d'appairage) est
-acceptée si et seulement si :
+A received statement (directly, in a `ClusterConfig` or in a pairing response) is accepted if and
+only if:
 
-1. `body` se décode et ne dépasse pas la taille maximale ;
-2. les clés de l'émetteur figurent dans le registre (l'émetteur peut être l'appareil local) ;
-3. les deux signatures sont valides ;
-4. l'émetteur est, pour le destinataire, un appareil de confiance non révoqué, ou le destinataire
-   lui-même ;
-5. pour une annonce : les clés de l'appareil visé redonnent son `DeviceID`, et l'appareil visé
-   n'est pas le destinataire.
+1. `body` decodes and does not exceed the maximum size;
+2. the issuer's keys are in the registry (the issuer may be the local device);
+3. both signatures are valid;
+4. the issuer is, for the recipient, a non-revoked trusted device, or the recipient itself;
+5. for an announcement: the keys of the target device yield its `DeviceID` again, and the target
+   device is not the recipient.
 
-Un émetteur connu mais non fiable : la déclaration est ignorée et produit un événement et un état
-`warning` visibles (`SPEC.md` §5). Un émetteur inconnu : la déclaration est ignorée sans bruit ;
-elle sera reproposée par la prochaine `ClusterConfig`, une fois l'émetteur connu. Un lot de
-déclarations est donc traité jusqu'à un point fixe, quel que soit son ordre.
+An issuer that is known but untrusted: the statement is ignored and produces a visible event and
+`warning` state (`SPEC.md` §5). An unknown issuer: the statement is silently ignored; it will be
+offered again by the next `ClusterConfig`, once the issuer is known. A batch of statements is
+therefore processed until a fixed point is reached, whatever its order.
 
-Effets :
+Effects:
 
-- **annonce** d'un appareil inconnu : il est ajouté avec le nom, le niveau de confiance, l'option
-  `hub` et les adresses de l'annonce, et « introduit par » l'émetteur ; événement visible. Une
-  annonce ne modifie jamais le niveau de confiance d'un appareil déjà connu : seul un appairage
-  explicite sur l'appareil local le fixe (`SPEC.md` §14) ;
-- **révocation** : l'appareil visé est retiré de la configuration et de tous les dossiers, et ses
-  sessions sont fermées. Une révocation qui vise l'appareil local est conservée et signalée, sans
-  autre effet local.
+- **announcement** of an unknown device: it is added with the name, the trust level, the `hub`
+  option and the addresses of the announcement, and "introduced by" the issuer; visible event. An
+  announcement never changes the trust level of an already known device: only an explicit pairing
+  on the local device sets it (`SPEC.md` §14);
+- **revocation**: the target device is removed from the configuration and from all folders, and
+  its sessions are closed. A revocation that targets the local device is kept and reported, with
+  no other local effect.
 
-Une révocation est définitive contre toute annonce antérieure ou égale (date d'émission) du même
-appareil : rejouer une ancienne annonce ne le réintroduit pas. Seule une annonce **postérieure** à
-la révocation, donc issue d'un nouvel appairage explicite sur un appareil de confiance, le
-réintroduit. Les dates viennent de l'horloge de l'émetteur : un décalage d'horloge entre deux
-appareils de confiance peut faire ignorer une réintroduction légitime (il suffit alors de refaire
-l'appairage).
+A revocation is final against any announcement of the same device that is earlier or equal
+(issue date): replaying an old announcement does not reintroduce it. Only an announcement
+**later** than the revocation, hence resulting from a new explicit pairing on a trusted device,
+reintroduces it. Dates come from the issuer's clock: a clock skew between two trusted devices can
+cause a legitimate reintroduction to be ignored (it is then enough to redo the pairing).
 
-Les déclarations acceptées sont conservées (pour chaque appareil visé : la dernière annonce et la
-dernière révocation) et relayées par tous les nœuds, y compris non fiables : envoi immédiat aux
-pairs connectés (`DeviceAnnounce`, `DeviceRevoke`) et liste complète dans chaque `ClusterConfig`
-(au plus 1 000 déclarations).
+Accepted statements are kept (for each target device: the latest announcement and the latest
+revocation) and relayed by all nodes, untrusted ones included: immediate sending to connected
+peers (`DeviceAnnounce`, `DeviceRevoke`) and complete list in each `ClusterConfig` (at most
+1,000 statements).
 
-## 5. Appairage
+## 5. Pairing
 
-### Jetons et charges utiles
+### Tokens and payloads
 
-- Jeton : 32 octets aléatoires, usage unique, validité 5 minutes, encodé en base32 dans la charge
-  utile. Le créateur du jeton conserve seulement `SHA-256(jeton)`, le niveau de confiance et les
-  dossiers à partager, et compare en temps constant. Une tentative avec un jeton faux ne consomme
-  pas le jeton (256 bits ne se devinent pas) mais produit un événement.
-- Deux sens (`SPEC.md` §5) :
-  - `hlekkr://pair?id=…&token=…&addr=…&hub=…` : créé par un membre A, utilisé par le nouvel
-    appareil B ;
-  - `hlekkr://join?id=…&token=…&addr=…` : créé par le nouvel appareil N, utilisé par un membre A
-    (« adopter »).
-- `id` est le `DeviceID` du créateur ; `addr` ses adresses ; `hub` des adresses publiques de pivots
-  connus du créateur, essayées après `addr`.
+- Token: 32 random bytes, single use, valid for 5 minutes, encoded in base32 in the payload. The
+  creator of the token keeps only `SHA-256(token)`, the trust level and the folders to share, and
+  compares in constant time. An attempt with a wrong token does not consume the token (256 bits
+  cannot be guessed) but produces an event.
+- Two directions (`SPEC.md` §5):
+  - `hlekkr://pair?id=…&token=…&addr=…&hub=…`: created by a member A, used by the new
+    device B;
+  - `hlekkr://join?id=…&token=…&addr=…`: created by the new device N, used by a member A
+    ("adopt").
+- `id` is the creator's `DeviceID`; `addr` its addresses; `hub` public addresses of hubs known to
+  the creator, tried after `addr`.
 
-### Fenêtre d'appairage
+### Pairing window
 
-Tant qu'un jeton est valide, le créateur accepte un appareil authentifié (§3) mais inconnu : en
-serveur quand celui-ci l'appelle, ou en client quand le créateur le rappelle (ci-dessous). Une
-telle session ne peut porter qu'un seul message, `PairRequest`, dans le délai de 20 s ;
-tout autre message ou tout échec ferme la connexion sans détail. Fuite assumée : pendant la
-fenêtre, un client quelconque apprend la clé ML-DSA et le nom du créateur (son `Auth`). Hors
-fenêtre, un client inconnu est rejeté avant que le serveur n'envoie quoi que ce soit (§3).
+While a token is valid, the creator accepts an authenticated (§3) but unknown device: as server
+when that device calls it, or as client when the creator calls it back (below). Such a session
+can carry only one message, `PairRequest`, within 20 s; any other message or any failure closes
+the connection without detail. Accepted leak: during the window, any client learns the ML-DSA key
+and the name of the creator (its `Auth`). Outside the window, an unknown client is rejected
+before the server sends anything (§3).
 
-### Déroulement
+### Flow
 
-Dans les deux sens, celui qui utilise la charge utile appelle le créateur avec `DeviceID` attendu =
-`id` de la charge utile (§3, étapes 1 à 3), et **n'envoie le jeton qu'après** cette vérification.
-Un intermédiaire réseau ne peut donc ni obtenir le jeton ni se faire passer pour le créateur.
+In both directions, whoever uses the payload calls the creator with expected `DeviceID` = `id`
+from the payload (§3, steps 1 to 3), and **sends the token only after** this verification. A
+network intermediary can therefore neither obtain the token nor impersonate the creator.
 
-Sens `pair` (A crée, B utilise) :
+`pair` direction (A creates, B uses):
 
-1. B → A : `PairRequest { jeton, nom, adresses, hub }`.
-2. A vérifie le jeton, enregistre B avec le niveau de confiance du jeton, émet l'annonce signée de
-   B (§4) et répond `PairResponse { accepté, confiance, déclarations, nom, adresses, hub }`. Les
-   déclarations décrivent le groupe : pour chaque appareil connu de A, une annonce valide ; A en
-   signe une pour chaque appareil dont il connaît les clés et qui n'en a pas encore.
-3. B enregistre A comme appareil de confiance, puis traite les déclarations (§4).
+1. B → A: `PairRequest { token, name, addresses, hub }`.
+2. A checks the token, records B with the trust level of the token, issues the signed
+   announcement of B (§4) and replies `PairResponse { accepted, trust, statements, name,
+   addresses, hub }`. The statements describe the group: for each device known to A, a valid
+   announcement; A signs one for each device whose keys it knows and that does not have one yet.
+3. B records A as a trusted device, then processes the statements (§4).
 
-Sens `join` (N crée, A utilise) :
+`join` direction (N creates, A uses):
 
-1. A connaît les clés de N par la poignée de main ; il signe l'annonce de N avec le niveau de
-   confiance choisi sur A.
-2. A → N : `PairRequest { jeton, nom, adresses, hub, confiance accordée à N, déclarations }`.
-3. N vérifie le jeton, enregistre A comme appareil de confiance, traite les déclarations (§4) et
-   répond `PairResponse { accepté, nom, adresses, hub }`.
-4. A enregistre N avec le niveau choisi et diffuse l'annonce.
+1. A knows the keys of N from the handshake; it signs the announcement of N with the trust level
+   chosen on A.
+2. A → N: `PairRequest { token, name, addresses, hub, trust granted to N, statements }`.
+3. N checks the token, records A as a trusted device, processes the statements (§4) and replies
+   `PairResponse { accepted, name, addresses, hub }`.
+4. A records N with the chosen level and broadcasts the announcement.
 
-Rappel par le créateur (traversée des pare-feu, `PROTOCOL.md`) : pendant qu'il utilise une
-charge utile, l'appareil l'annonce sur le réseau local (mDNS, `pair=<DeviceID du créateur>`). Le
-créateur, tant qu'un jeton est valide, appelle en retour l'appareil qui l'annonce, en attendant
-le `DeviceID` annoncé. La connexion obtenue, quel que soit le rôle TLS de chacun, suit les règles
-ci-dessus : l'utilisateur de la charge utile vérifie l'identité du créateur avant d'envoyer le
-jeton, et le créateur n'accepte qu'une `PairRequest`. L'annonce ne donne qu'une adresse à
-appeler : un appareil qui l'annonce faussement obtient au plus l'`Auth` du créateur (la fuite de
-la fenêtre d'appairage, ci-dessus) et rien sans le jeton. Le créateur rappelle chaque appareil
-au plus une fois toutes les 5 s, et quatre au plus à la fois.
+Callback by the creator (firewall traversal, `PROTOCOL.md`): while it uses a payload, the device
+announces it on the local network (mDNS, `pair=<DeviceID of the creator>`). The creator, while a
+token is valid, calls back the device that announces it, expecting the announced `DeviceID`. The
+resulting connection, whatever the TLS role of each side, follows the rules above: the user of
+the payload verifies the identity of the creator before sending the token, and the creator
+accepts only a `PairRequest`. The announcement only gives an address to call: a device that
+announces it falsely obtains at most the `Auth` of the creator (the leak of the pairing window,
+above) and nothing without the token. The creator calls back each device at most once every 5 s,
+and at most four at a time.
 
-Le niveau de confiance accordé au nouvel appareil est toujours fixé par le membre (à la création du
-jeton en sens `pair`, à l'adoption en sens `join`), jamais par le nouvel appareil. Après
-l'appairage, la connexion est fermée ; les sessions ordinaires (§3) prennent le relais.
+The trust level granted to the new device is always set by the member (when creating the token in
+the `pair` direction, when adopting in the `join` direction), never by the new device. After the
+pairing, the connection is closed; ordinary sessions (§3) take over.
 
-## 6. Nœuds non fiables
+## 6. Untrusted nodes
 
-Vocabulaire : le **nœud** est l'appareil non fiable, en mode `vault` ; un **appareil de
-confiance** est tout autre membre du groupe. Implémentation : `core/vault`.
+Vocabulary: the **node** is the untrusted device, in `vault` mode; a **trusted device** is any
+other member of the group. Implementation: `core/vault`.
 
-### 6.1 Clés de dossier
+### 6.1 Folder keys
 
-- `K` : 32 octets aléatoires. Une clé appartient à une génération `g` (entier, 1 à la création du
-  dossier) et se désigne par son identifiant `id_clé` (16 octets, voir ci-dessous).
-- Dérivations, avec `info(étiquette) = étiquette ‖ 0x00 ‖ id du dossier ‖ 0x00 ‖ g (32 bits
-  gros-boutiste)` :
+- `K`: 32 random bytes. A key belongs to a generation `g` (integer, 1 when the folder is created)
+  and is designated by its identifier `key_id` (16 bytes, see below).
+- Derivations, with `info(label) = label ‖ 0x00 ‖ folder id ‖ 0x00 ‖ g (32-bit big-endian)`:
 
 ```
-id_clé    = HKDF-SHA-256(K, sel = "hlekkr-folder-v1", info("id"), 16 octets)
-K_noms    = HKDF-SHA-256(K, sel = "hlekkr-folder-v1", info("names"), 32 octets)
-K_meta    = HKDF-SHA-256(K, sel = "hlekkr-folder-v1", info("meta"), 32 octets)
-K_donnees = HKDF-SHA-256(K, sel = "hlekkr-folder-v1", info("data"), 32 octets)
+key_id  = HKDF-SHA-256(K, salt = "hlekkr-folder-v1", info("id"), 16 bytes)
+K_names = HKDF-SHA-256(K, salt = "hlekkr-folder-v1", info("names"), 32 bytes)
+K_meta  = HKDF-SHA-256(K, salt = "hlekkr-folder-v1", info("meta"), 32 bytes)
+K_data  = HKDF-SHA-256(K, salt = "hlekkr-folder-v1", info("data"), 32 bytes)
 ```
 
-- `id_clé` est public (il figure dans chaque enveloppe) : HKDF étant une fonction pseudo-aléatoire,
-  il ne dit rien de `K`.
-- `K` n'est transmise qu'aux appareils de confiance, dans `ClusterConfig`, sur une session
-  authentifiée (§3), toutes clés connues du dossier comprises. Elle n'est jamais transmise à un
-  nœud ni relayée par lui. Réception : seulement d'un appareil de confiance (sinon : ignorée,
-  événement visible).
-- Création : à l'ajout d'un dossier qui n'est proposé par aucun pair. Un dossier accepté depuis une
-  proposition attend la clé d'un appareil de confiance.
-- **Plusieurs clés par génération** (D11, révisé en phase 4). Deux appareils qui créent le même
-  dossier avant d'échanger leurs clés, ou qui renouvellent la clé en même temps, produisent deux
-  clés de même génération. Chaque appareil garde **toutes** les clés reçues : une entrée scellée
-  avec l'une reste lisible. La **clé courante**, celle qui sert à sceller, est la clé de plus haute
-  génération, puis la plus petite (ordre des octets) : dès qu'ils connaissent les mêmes clés, tous
-  les appareils choisissent la même. Un événement signale deux clés de même génération.
-- Stockage : secret `folder-keys` (§1 : fichier `0600` sous Linux, Keystore sous Android).
+- `key_id` is public (it appears in every envelope): HKDF being a pseudorandom function, it
+  reveals nothing about `K`.
+- `K` is transmitted only to trusted devices, in `ClusterConfig`, over an authenticated session
+  (§3), together with all the known keys of the folder. It is never transmitted to a node nor
+  relayed by one. Reception: only from a trusted device (otherwise: ignored, visible event).
+- Creation: when adding a folder that no peer offers. A folder accepted from an offer waits for
+  the key from a trusted device.
+- **Several keys per generation** (D11, revised in phase 4). Two devices that create the same
+  folder before exchanging their keys, or that rotate the key at the same time, produce two keys
+  of the same generation. Each device keeps **all** the keys it receives: an entry sealed with any
+  of them stays readable. The **current key**, the one used for sealing, is the key of the highest
+  generation, then the smallest (bytewise order): as soon as they know the same keys, all devices
+  choose the same one. An event reports two keys of the same generation.
+- Storage: `folder-keys` secret (§1: `0600` file on Linux, Keystore on Android).
 
-### 6.2 Identifiant opaque de fichier
+### 6.2 Opaque file identifier
 
-`id = HMAC-SHA-256(K_noms, chemin)` où `chemin` est le chemin relatif normalisé (NFC, `/`).
-Déterministe : tous les appareils de confiance calculent le même identifiant pour un même fichier
-et une même clé, d'une version à l'autre. Il change avec la clé.
+`id = HMAC-SHA-256(K_names, path)` where `path` is the normalized relative path (NFC, `/`).
+Deterministic: all trusted devices compute the same identifier for the same file and the same
+key, from one version to the next. It changes with the key.
 
-### 6.3 Blocs chiffrés
+### 6.3 Encrypted blocks
 
-Pour un bloc en clair `P` (au plus 1 Mio) de haché `h = SHA-256(P)` :
-
-```
-k_b     = HMAC-SHA-256(K_donnees, h)
-C       = AES-256-GCM(clé = k_b, nonce = 0¹², clair = P, données associées = "hlekkr-block-v1")
-id_bloc = SHA-256(C)
-```
-
-- Chiffrement convergent à clé secrète : un même bloc donne le même chiffré sur tous les appareils
-  de confiance, ce qui permet la déduplication, l'envoi des seuls blocs modifiés et la reprise.
-- Le nonce nul est sûr parce que chaque clé `k_b` ne chiffre qu'un seul clair (celui dont elle
-  dérive) : deux chiffrements avec la même clé produisent le même chiffré. Une réutilisation avec
-  deux clairs différents exigerait une collision de SHA-256.
-- Fuite assumée : le nœud voit l'égalité de deux blocs et leur taille (taille du clair + 16).
-- Lecture : vérifier `SHA-256(C) = id_bloc` attendu, déchiffrer (étiquette GCM), puis vérifier
-  `SHA-256(P) = h` attendu. Tout échec est une altération.
-- Un appareil de confiance garde, par dossier, la correspondance `(id_clé, h) → id_bloc` des blocs
-  qu'il a chiffrés. Quand le nœud lui demande `id_bloc`, il retrouve `h`, relit le bloc dans un
-  fichier local (haché vérifié), le chiffre et vérifie que le résultat a bien pour haché
-  `id_bloc` avant de l'envoyer.
-
-### 6.4 Entrées scellées
-
-Le nœud stocke, par fichier, une **enveloppe** en clair et une **entrée scellée** :
+For a plaintext block `P` (at most 1 MiB) with hash `h = SHA-256(P)`:
 
 ```
-Envelope { id_dossier, id_fichier (32 o), génération, id_clé (16 o), vecteur de versions,
-           supprimé, blocs chiffrés [ (id_bloc, taille) ] }
-sealed  = AES-256-GCM(K_meta, nonce aléatoire de 12 octets,
-                      clair = FileInfo complet, données associées = octets de l'enveloppe)
+k_b      = HMAC-SHA-256(K_data, h)
+C        = AES-256-GCM(key = k_b, nonce = 0¹², plaintext = P, associated data = "hlekkr-block-v1")
+block_id = SHA-256(C)
 ```
 
-- L'enveloppe est sérialisée une seule fois par l'appareil qui scelle ; ses octets sont stockés et
-  retransmis tels quels, et servent de données associées. Le nœud peut la lire (il en a besoin
-  pour comparer les versions et savoir quels blocs conserver) mais pas la modifier.
-- `FileInfo` en clair contient : chemin, type, taille, date de modification, droits, supprimé,
-  vecteur de versions, appareil auteur de la version, cible de lien symbolique, liste des blocs
-  `(h, taille, id_bloc)`.
-- Nonce aléatoire (`cipher.NewGCMWithRandomNonce`) : la borne de 2³² chiffrements par clé est
-  très au-delà d'un usage personnel ; la clé change à chaque génération.
-- Les entrées marquées invalides (modification locale d'un dossier en réception seule) ne sont pas
-  scellées : elles ne sont envoyées à personne.
+- Convergent encryption under a secret key: the same block yields the same ciphertext on all
+  trusted devices, which enables deduplication, sending only the modified blocks, and resuming.
+- The zero nonce is safe because each key `k_b` encrypts only a single plaintext (the one it is
+  derived from): two encryptions with the same key produce the same ciphertext. Reuse with two
+  different plaintexts would require a SHA-256 collision.
+- Accepted leak: the node sees the equality of two blocks and their size (plaintext size + 16).
+- Reading: check `SHA-256(C) = block_id` (expected value), decrypt (GCM tag), then check
+  `SHA-256(P) = h` (expected value). Any failure is tampering.
+- A trusted device keeps, per folder, the mapping `(key_id, h) → block_id` of the blocks it has
+  encrypted. When the node requests `block_id` from it, it looks up `h`, rereads the block from a
+  local file (hash verified), encrypts it and checks that the result does hash to `block_id`
+  before sending it.
 
-Descellement par un appareil de confiance, chaque point étant vérifié :
+### 6.4 Sealed entries
 
-1. clé `(génération, id_clé)` connue ; sinon l'entrée est **illisible** (clé pas encore reçue),
-   comptée et signalée, mais ce n'est pas une altération ;
-2. déchiffrement GCM réussi avec l'enveloppe comme données associées ;
-3. `id_dossier` de l'enveloppe = dossier attendu ;
-4. `HMAC(K_noms, chemin du FileInfo)` = `id_fichier` de l'enveloppe ;
-5. vecteur de versions, indicateur de suppression et liste des blocs (`id_bloc` et taille du
-   chiffré = taille du clair + 16) identiques entre enveloppe et `FileInfo` ;
-6. pas de régression : l'appareil de confiance garde, pour chaque nœud et chaque chemin, l'entrée
-   retenue et la clé qui l'a scellée. Même clé (donc même `id_fichier`) et version strictement
-   antérieure : altération (le nœud ne remplace une entrée que par une version qui la domine).
-
-Tout échec des points 2 à 6 produit l'événement et le problème « altération détectée » ; l'entrée
-est ignorée et aucune donnée locale n'est modifiée.
-
-Une entrée descellée est traitée comme une entrée d'index **du nœud** : le nœud est, pour la
-décision (`SPEC.md` §8), un appareil distant comme un autre, garde-fous compris. Les champs propres
-au scellement (`id_bloc`, clé) sont rangés à part et ne se retrouvent jamais dans une entrée locale
-ni dans un index envoyé à un appareil de confiance. Deux entrées d'un même chemin scellées avec des
-clés différentes (renouvellement en cours) : la plus récente est retenue ; à versions égales ou
-concurrentes, celle de la clé courante.
-
-### 6.5 Ce que fait le nœud
-
-- Il garde, par `id_fichier`, une seule entrée : la dernière reçue dont la version **domine**
-  strictement celle qu'il a. Il ne l'adopte qu'après avoir obtenu tous ses blocs chiffrés (haché
-  vérifié), auprès de l'appareil qui l'a annoncée ou d'un autre appareil de confiance.
-- Version concurrente : il garde celle qu'il a. L'auteur de l'autre version la lit sur le nœud,
-  voit le conflit et le règle comme tout conflit (`SPEC.md` §8), ce qui produit une version qui
-  domine les deux.
-- Il ne scanne rien et ne décide rien d'autre. Il transmet ses entrées aux appareils de confiance
-  qui partagent le dossier.
-- Blocs que plus aucune entrée ne référence : conservés pendant la durée de rétention de la
-  corbeille (`SPEC.md` §8), puis supprimés.
-- Stockage : un index SQLite (enveloppes, entrées scellées, identifiants) et un magasin de blocs
-  (un fichier par `id_bloc`), sans aucune arborescence en clair.
-
-Il ne peut ni lire, ni forger, ni modifier une entrée ou un bloc sans détection (§6.3, §6.4), ni
-déplacer une entrée d'un fichier à un autre (l'identifiant est dans les données associées), ni
-fabriquer une suppression (elle exige une entrée scellée), ni annoncer ou révoquer un appareil
-(§4), ni ajouter une clé de dossier ou de restauration (acceptées des seuls appareils de
-confiance). Il peut retenir des données, en servir d'anciennes à un appareil qui ne connaît rien de
-plus récent, ou tout effacer. Il voit : identifiants opaques, identifiants de clés, nombre de
-fichiers, tailles, égalité de blocs, vecteurs de versions (donc quels appareils modifient et à quel
-rythme), horaires d'activité, identifiants des dossiers et des appareils.
-
-Il ne reçoit pas les listes de problèmes des appareils de confiance (`ProblemReport`,
-`docs/PROTOCOL.md`), qui nomment des fichiers. Il envoie la sienne ; un appareil de confiance ne
-l'accepte que si elle est la sienne, et refuse ses demandes d'effacement d'avertissements.
-
-### 6.6 Changement de clé courante, renouvellement, purge
-
-Quand la clé courante d'un appareil de confiance change (renouvellement fait sur place, clé d'une
-génération plus récente reçue, ou plus petite clé de même génération reçue), il renvoie **toutes**
-ses entrées, scellées avec la nouvelle clé, à chaque nœud qui partage le dossier. L'appareil retient,
-par dossier et par nœud, la clé avec laquelle il a tout envoyé.
-
-Purge : un appareil de confiance demande au nœud d'oublier les autres clés quand, pour ce dossier,
-
-1. il n'a plus rien à recevoir ;
-2. chacune de ses entrées locales est présente sur le nœud, scellée avec la clé courante `K` (de
-   génération `g`), avec la même version ;
-3. aucune entrée du nœud n'est restée illisible pendant la session.
-
-Il envoie alors `VaultPurge { dossier, id_clé de K, g }`, une fois par clé. Le nœud supprime toute
-entrée scellée avec une autre clé de génération inférieure ou égale à `g`, et aussitôt les blocs
-qui ne sont plus référencés (ils restent lisibles avec l'ancienne clé). Il retient ces clés comme
-**retirées** : toute entrée scellée avec une clé retirée, ou d'une génération inférieure à `g`, est
-ensuite refusée. Il annonce les clés retirées dans sa `ClusterConfig` : un appareil de confiance
-dont la clé courante est retirée affiche un avertissement (clé dépassée, à recevoir d'un appareil
-de confiance en connexion directe).
-
-Les entrées supprimées par une purge appartiennent à des appareils dont la clé courante n'est pas
-`K` ; quand ils l'adoptent, ils renvoient tout. Leurs données ne sont donc jamais perdues : elles
-restent chez eux, et reviennent sur le nœud dès qu'ils ont la clé courante.
-
-Renouvellement après révocation d'un appareil de confiance (`SPEC.md` §14) : nouvelle génération
-`g+1` créée par un appareil de confiance, distribuée aux appareils de confiance restants, puis le
-mécanisme ci-dessus (renvoi complet, purge). Déclenchement manuel en version 1. Limite : une clé
-ne circule qu'entre appareils de confiance en connexion directe ; un appareil qui ne joint ses
-pairs que par le nœud ne reçoit pas la nouvelle clé (il le signale).
-
-Après un changement de clé, un appareil de confiance redemande au nœud tout son index (`resend`
-dans `ClusterConfig`) pour lire les entrées qui lui étaient illisibles.
-
-### 6.7 Fiche de secours
-
-Contenu, produit par un appareil de confiance :
-
-- un secret de restauration `R`, 32 octets aléatoires, propre à chaque fiche ;
-- pour chaque dossier confié à un nœud : identifiant, libellé, toutes ses clés (génération et
-  `K`) ;
-- pour chaque nœud : `DeviceID` et adresses connues ;
-- la date de production.
-
-Texte : `HLEKKR-RECOVERY-V1:` suivi du base32 (RFC 4648, majuscules, sans bourrage) du message
-protobuf `RecoverySheet`, imprimé par groupes de six caractères ; le même texte en QR code quand il
-y tient. À la lecture, la casse, les espaces, les retours à la ligne et tout texte qui précède le
-préfixe sont ignorés : une fiche retapée, ou la sortie complète de la commande qui l'a imprimée, se
-relit. La fiche donne accès à toutes les données : elle se conserve comme une clé de coffre.
-
-Paire de clés de restauration, dérivée de `R` (même construction que l'identité, §1) :
+The node stores, per file, a plaintext **envelope** and a **sealed entry**:
 
 ```
-graine_ed = HKDF-SHA-256(R, sel = "hlekkr-recovery-v1", info = "ed25519", 32 octets)
-graine_ml = HKDF-SHA-256(R, sel = "hlekkr-recovery-v1", info = "mldsa65", 32 octets)
+Envelope { folder_id, file_id (32 B), generation, key_id (16 B), version vector,
+           deleted, encrypted blocks [ (block_id, size) ] }
+sealed  = AES-256-GCM(K_meta, random 12-byte nonce,
+                      plaintext = complete FileInfo, associated data = envelope bytes)
 ```
 
-L'appareil qui produit la fiche n'en garde que l'**enregistrement** public
-`RecoveryRecord { clé publique Ed25519, clé publique ML-DSA-65, date, [(dossier, id_clé)]
-couverts }`. Les enregistrements circulent dans `ClusterConfig` vers tous les appareils, nœuds
-compris, et ne sont acceptés que d'un appareil de confiance (seize au plus, les plus récents).
+- The envelope is serialized only once, by the device that seals; its bytes are stored and
+  retransmitted as is, and serve as associated data. The node can read it (it needs to, to
+  compare versions and know which blocks to keep) but not modify it.
+- The plaintext `FileInfo` contains: path, type, size, modification time, permissions, deleted,
+  version vector, device that authored the version, symbolic link target, list of blocks
+  `(h, size, block_id)`.
+- Random nonce (`cipher.NewGCMWithRandomNonce`): the bound of 2³² encryptions per key is far
+  beyond personal use; the key changes with each generation.
+- Entries marked invalid (local modification of a receive-only folder) are not sealed: they are
+  sent to no one.
 
-Restauration : le nouvel appareil se connecte au nœud avec, dans `Auth.recovery_proof`, le message
-`RecoveryProof { clé publique Ed25519, DoubleSign("hlekkr-recovery-v1", "hlekkr-recovery-v1" ‖
-0x00 ‖ ekm) }` (§1, §3). Le nœud, face à un client inconnu, cherche l'enregistrement de cette clé
-publique et vérifie les deux signatures avec ses clés. La preuve est liée au canal (`ekm`) : elle
-ne se rejoue pas. En cas de succès, le client est enregistré comme appareil de confiance pour ce
-seul nœud (qui n'a aucun pouvoir sur les autres appareils ; il n'est annoncé à personne), et les
-coffres des dossiers que l'enregistrement couvre lui sont partagés. Il lit alors les entrées
-scellées avec les clés de la fiche et reconstitue les dossiers, chacun dans un répertoire vide.
-Seul un nœud qui garde au moins un coffre examine une preuve ; un appareil de confiance n'en
-accepte jamais.
+Unsealing by a trusted device, each point being checked:
 
-Côté appareil qui restaure, le secret `R` reste dans le stockage des secrets tant qu'un nœud de la
-fiche ne l'a pas accepté (avertissement « restauration en attente ») ; il est effacé dès que tous
-l'ont accepté. La preuve n'est envoyée qu'aux nœuds listés sur la fiche.
+1. key `(generation, key_id)` known; otherwise the entry is **unreadable** (key not yet
+   received), counted and reported, but this is not tampering;
+2. GCM decryption succeeds with the envelope as associated data;
+3. `folder_id` of the envelope = expected folder;
+4. `HMAC(K_names, FileInfo path)` = `file_id` of the envelope;
+5. version vector, deletion flag and block list (`block_id` and ciphertext size = plaintext
+   size + 16) identical between the envelope and the `FileInfo`;
+6. no regression: the trusted device keeps, for each node and each path, the retained entry and
+   the key that sealed it. Same key (hence same `file_id`) and strictly earlier version:
+   tampering (the node only replaces an entry with a version that dominates it).
 
-Limite : un appareil neuf n'a rien vu avant la restauration ; il ne peut pas distinguer une
-ancienne version valide, présentée par le nœud à la place de la dernière, de la dernière. Les
-contrôles du §6.4 (régression) ne protègent que les appareils qui ont déjà vu une version plus
-récente.
+Any failure of points 2 to 6 produces the event and the problem "altération détectée" (tampering
+detected); the entry is ignored and no local data is modified.
 
-Ce que contient l'état d'un appareil, nœud compris : des clés publiques de restauration seulement.
-Seule la fiche permet la restauration. Sans fiche et sans appareil de confiance survivant, les
-données du nœud sont irrécupérables.
+An unsealed entry is treated as an index entry **of the node**: for the decision (`SPEC.md` §8),
+the node is a remote device like any other, safeguards included. The fields specific to sealing
+(`block_id`, key) are stored separately and never end up in a local entry nor in an index sent to
+a trusted device. Two entries for the same path sealed with different keys (rotation in
+progress): the more recent one is retained; with equal or concurrent versions, the one with the
+current key.
 
-Problème « aucune fiche de secours » : un dossier partagé avec un nœud dont la clé courante
-`(dossier, id_clé)` n'est couverte par aucun enregistrement connu. Après un renouvellement de clé,
-la fiche est donc à refaire.
+### 6.5 What the node does
+
+- It keeps, per `file_id`, a single entry: the latest one received whose version strictly
+  **dominates** the one it has. It adopts it only after obtaining all its encrypted blocks (hash
+  verified), from the device that announced it or from another trusted device.
+- Concurrent version: it keeps the one it has. The author of the other version reads it on the
+  node, sees the conflict and resolves it like any conflict (`SPEC.md` §8), which produces a
+  version that dominates both.
+- It scans nothing and decides nothing else. It transmits its entries to the trusted devices that
+  share the folder.
+- Blocks that no entry references any more: kept for the trash retention period (`SPEC.md` §8),
+  then deleted.
+- Storage: an SQLite index (envelopes, sealed entries, identifiers) and a block store (one file
+  per `block_id`), with no plaintext directory tree at all.
+
+It can neither read, nor forge, nor modify an entry or a block without detection (§6.3, §6.4),
+nor move an entry from one file to another (the identifier is in the associated data), nor
+fabricate a deletion (that requires a sealed entry), nor announce or revoke a device (§4), nor
+add a folder key or a restore key (accepted only from trusted devices). It can withhold data,
+serve old data to a device that knows nothing more recent, or erase everything. It sees: opaque
+identifiers, key identifiers, number of files, sizes, block equality, version vectors (hence
+which devices make changes and how often), activity times, folder and device identifiers.
+
+It does not receive the problem lists of the trusted devices (`ProblemReport`,
+`docs/PROTOCOL.md`), which name files. It sends its own; a trusted device accepts it only if it
+is the node's own list, and refuses its requests to clear warnings.
+
+### 6.6 Current key change, rotation, purge
+
+When the current key of a trusted device changes (rotation done locally, key of a more recent
+generation received, or smaller key of the same generation received), it resends **all** its
+entries, sealed with the new key, to each node that shares the folder. The device records, per
+folder and per node, the key with which it has sent everything.
+
+Purge: a trusted device asks the node to forget the other keys when, for that folder,
+
+1. it has nothing left to receive;
+2. each of its local entries is present on the node, sealed with the current key `K` (of
+   generation `g`), with the same version;
+3. no entry of the node remained unreadable during the session.
+
+It then sends `VaultPurge { folder, key_id of K, g }`, once per key. The node deletes every
+entry sealed with another key of a generation lower than or equal to `g`, and right away, without
+waiting for the trash retention, the blocks no longer referenced: they would remain readable with
+the old key. It records these
+keys as **retired**: any entry sealed with a retired key, or of a generation lower than `g`, is
+refused from then on. It announces the retired keys in its `ClusterConfig`: a trusted device
+whose current key is retired displays a warning (outdated key, to be received from a trusted
+device over a direct connection).
+
+The entries deleted by a purge belong to devices whose current key is not `K`; when they adopt
+it, they resend everything. Their data is therefore never lost: it stays on those devices, and
+comes back to the node as soon as they have the current key.
+
+Rotation after the revocation of a trusted device (`SPEC.md` §14): new generation `g+1` created
+by a trusted device, distributed to the remaining trusted devices, then the mechanism above (full
+resend, purge). Manual trigger in version 1. Limit: a key only travels between trusted devices
+over a direct connection; a device that reaches its peers only through the node does not receive
+the new key (it reports this).
+
+After a key change, a trusted device asks the node again for its whole index (`resend` in
+`ClusterConfig`) to read the entries that were unreadable to it.
+
+### 6.7 Recovery sheet
+
+Contents, produced by a trusted device:
+
+- a restore secret `R`, 32 random bytes, specific to each sheet;
+- for each folder entrusted to a node: identifier, label, all its keys (generation and `K`);
+- for each node: `DeviceID` and known addresses;
+- the date of production.
+
+Text: `HLEKKR-RECOVERY-V1:` followed by the base32 (RFC 4648, uppercase, no padding) of the
+protobuf message `RecoverySheet`, printed in groups of six characters; the same text as a QR code
+when it fits. When reading, case, spaces, line breaks and any text preceding the prefix are
+ignored: a retyped sheet, or the complete output of the command that printed it, can be read
+back. The sheet gives access to all the data: keep it like the key to a safe.
+
+Restore key pair, derived from `R` (same construction as the identity, §1):
+
+```
+seed_ed = HKDF-SHA-256(R, salt = "hlekkr-recovery-v1", info = "ed25519", 32 bytes)
+seed_ml = HKDF-SHA-256(R, salt = "hlekkr-recovery-v1", info = "mldsa65", 32 bytes)
+```
+
+The device that produces the sheet keeps only its public **record**
+`RecoveryRecord { Ed25519 public key, ML-DSA-65 public key, date, covered [(folder, key_id)] }`.
+The records travel in `ClusterConfig` to all devices, nodes included, and are accepted only from
+a trusted device (sixteen at most, the most recent ones).
+
+Restore: the new device connects to the node with, in `Auth.recovery_proof`, the message
+`RecoveryProof { Ed25519 public key, DoubleSign("hlekkr-recovery-v1", "hlekkr-recovery-v1" ‖
+0x00 ‖ ekm) }` (§1, §3). The node, facing an unknown client, looks up the record of this public
+key and verifies both signatures with its keys. The proof is bound to the channel (`ekm`): it
+cannot be replayed. On success, the client is registered as a trusted device for this node only
+(which has no power over the other devices; it is announced to no one), and the vaults of the
+folders the record covers are shared with it. It then reads the sealed entries with the keys of
+the sheet and rebuilds the folders, each in an empty directory. Only a node that holds at least
+one vault examines a proof; a trusted device never accepts one.
+
+On the side of the restoring device, the secret `R` stays in the secret storage as long as a node
+of the sheet has not accepted it (warning "restauration en attente", i.e. restore pending); it is
+erased as soon as all of them have accepted it. The proof is sent only to the nodes listed on
+the sheet.
+
+Limit: a new device has seen nothing before the restore; it cannot tell an old valid version,
+presented by the node in place of the latest one, from the latest one. The checks of §6.4
+(regression) only protect the devices that have already seen a more recent version.
+
+What the state of a device contains, node included: restore public keys only. Only the sheet
+allows a restore. Without a sheet and without a surviving trusted device, the data of the node is
+unrecoverable.
+
+Problem "no recovery sheet": a folder shared with a node whose current key `(folder, key_id)`
+is covered by no known record. After a key rotation, the sheet therefore has to be made again.

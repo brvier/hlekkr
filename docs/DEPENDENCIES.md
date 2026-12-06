@@ -1,37 +1,37 @@
-# Dépendances externes
+# External dependencies
 
-Chaque dépendance hors bibliothèque standard Go est justifiée ici (`SPEC.md` §0.5). Toute la
-cryptographie reste dans la bibliothèque standard : aucune dépendance ci-dessous n'en fournit.
-Licences des dépendances et avis à reproduire : D15, `NOTICES` (`make notices`) et, pour
-l'application, l'écran Réglages, Licences.
+Each dependency outside the Go standard library is justified here (`SPEC.md` §0.5). All the
+cryptography stays in the standard library: none of the dependencies below provides any. Licenses of
+the dependencies and notices to reproduce: D15, `NOTICES` (`make notices`) and, for the application,
+the Réglages, Licences (Settings, Licenses) screen.
 
 ## Go
 
-| Module | Utilisé par | Raison | Alternative écartée |
+| Module | Used by | Reason | Rejected alternative |
 |---|---|---|---|
-| `github.com/ncruces/go-sqlite3` | `core/index`, `core/vault` | SQLite sans cgo, fonctionne sur `linux/arm64` et Android, y compris l'émulateur x86_64 (D2) | `modernc.org/sqlite` (tué par seccomp sur Android x86_64), `mattn/go-sqlite3` (cgo) |
-| `google.golang.org/protobuf` | `core/protocol` | encodage du protocole (D6) ; `protoc-gen-go` est déclaré comme outil du module | encodage maison |
-| `golang.org/x/text` | `core/engine`, `internal/tui` | normalisation NFC des chemins (`SPEC.md` §7) ; largeur des caractères à l'écran du terminal | aucune dans la bibliothèque standard |
-| `golang.org/x/sys` | `core/fsys`, inotify, `internal/tui` | appels système absents de `syscall` (`utimensat` sur lien symbolique, inotify, mode brut du terminal) | `syscall` gelé |
-| `github.com/BurntSushi/toml` | `core/config` | lecture et écriture de la configuration TOML (`SPEC.md` §11) ; aucune dépendance transitive | `pelletier/go-toml/v2` (équivalent, choix arbitraire) |
-| `golang.org/x/mobile` (outil `gobind`) | `mobile/` | exigé par `gomobile bind` (D3) | aucune |
-| `golang.org/x/net` | `core/discovery` | `dns/dnsmessage` (paquets mDNS) et `ipv4`/`ipv6` (adhésion aux groupes multicast par interface, interface de réception) ; mêmes auteurs que la bibliothèque standard, qui en vendorise une partie (D12) | `hashicorp/mdns`, `grandcat/zeroconf` (plus larges) ; analyse DNS maison (à fuzzer) |
-| `rsc.io/qr` | `core/pairing` | génération des QR codes d'appairage (niveau M) pour le terminal, le panneau (matrice) et le SVG ; aucune dépendance transitive | `skip2/go-qrcode` (plus gros, inactif) ; encodeur maison (Reed-Solomon à réécrire) |
+| `github.com/ncruces/go-sqlite3` | `core/index`, `core/vault` | SQLite without cgo, works on `linux/arm64` and Android, including the x86_64 emulator (D2) | `modernc.org/sqlite` (killed by seccomp on Android x86_64), `mattn/go-sqlite3` (cgo) |
+| `google.golang.org/protobuf` | `core/protocol` | protocol encoding (D6); `protoc-gen-go` is declared as a tool of the module | home-made encoding |
+| `golang.org/x/text` | `core/engine`, `internal/tui` | NFC normalization of paths (`SPEC.md` §7); on-screen width of characters in the terminal | none in the standard library |
+| `golang.org/x/sys` | `core/fsys`, inotify, `internal/tui` | system calls missing from `syscall` (`utimensat` on a symbolic link, inotify, terminal raw mode) | frozen `syscall` |
+| `github.com/BurntSushi/toml` | `core/config` | reading and writing the TOML configuration (`SPEC.md` §11); no transitive dependency | `pelletier/go-toml/v2` (equivalent, arbitrary choice) |
+| `golang.org/x/mobile` (`gobind` tool) | `mobile/` | required by `gomobile bind` (D3) | none |
+| `golang.org/x/net` | `core/discovery` | `dns/dnsmessage` (mDNS packets) and `ipv4`/`ipv6` (joining multicast groups per interface, receiving interface); same authors as the standard library, which vendors part of it (D12) | `hashicorp/mdns`, `grandcat/zeroconf` (broader); home-made DNS parsing (to be fuzzed) |
+| `rsc.io/qr` | `core/pairing` | generation of the pairing QR codes (level M) for the terminal, the panel (matrix) and SVG; no transitive dependency | `skip2/go-qrcode` (bigger, inactive); home-made encoder (Reed-Solomon to rewrite) |
 
-Dépendances transitives notables de `ncruces/go-sqlite3` : `ncruces/go-sqlite3-wasm` (SQLite
-traduit en Go), `ncruces/julianday`, `golang.org/x/sys`.
+Notable transitive dependencies of `ncruces/go-sqlite3`: `ncruces/go-sqlite3-wasm` (SQLite
+translated to Go), `ncruces/julianday`, `golang.org/x/sys`.
 
 ## Android
 
-| Bibliothèque | Raison | Alternative écartée |
+| Library | Reason | Rejected alternative |
 |---|---|---|
-| AndroidX Compose (BOM), `activity-compose`, Material 3 | interface, imposée par `SPEC.md` §10 | — |
-| `lifecycle-runtime-compose` | `LocalLifecycleOwner` pour lier l'aperçu de la caméra à l'écran | — |
-| `core-ktx` (avec `androidx.core`) | autorisations et notifications compatibles avec les anciennes versions d'Android (`ContextCompat`, `NotificationManagerCompat`), `toUri()`, `SharedPreferences.edit { }` ; déjà dans l'APK, apporté par Compose, WorkManager et CameraX ; déclaré parce que l'application l'appelle (D44) | — |
-| `work-runtime-ktx` (WorkManager) | synchronisation en arrière-plan : déclencheur MediaStore (nouvelle photo ou vidéo), contrainte de réseau (Wi-Fi seulement), service au premier plan pendant un transfert ; seule voie permise par Android pour se réveiller sur un changement de MediaStore sans service permanent | `JobScheduler` direct (même mécanisme, plus de code), service permanent (batterie, refusé par Android 14+) |
-| CameraX (`camera-camera2`, `camera-lifecycle`, `camera-view`) | aperçu de la caméra pour lire les QR codes d'appairage et de fiche de secours | API `camera2` directe (plusieurs centaines de lignes) ; ML Kit et l'application de scan de Google (services Google, exclus par `SPEC.md` §10) |
-| `com.google.zxing:core` | décodage des QR codes sur les images de CameraX ; pur Java, sans services Google ni dépendance | décodeur maison |
+| AndroidX Compose (BOM), `activity-compose`, Material 3 | user interface, required by `SPEC.md` §10 | none |
+| `lifecycle-runtime-compose` | `LocalLifecycleOwner` to bind the camera preview to the screen | none |
+| `core-ktx` (with `androidx.core`) | permissions and notifications compatible with older Android versions (`ContextCompat`, `NotificationManagerCompat`), `toUri()`, `SharedPreferences.edit { }`; already in the APK, brought in by Compose, WorkManager and CameraX; declared because the application calls it (D44) | none |
+| `work-runtime-ktx` (WorkManager) | background synchronization: MediaStore trigger (new photo or video), network constraint (Wi-Fi only), foreground service during a transfer; the only way Android permits to wake up on a MediaStore change without a permanent service | direct `JobScheduler` (same mechanism, more code), permanent service (battery, refused by Android 14+) |
+| CameraX (`camera-camera2`, `camera-lifecycle`, `camera-view`) | camera preview to read the pairing and recovery sheet QR codes | direct `camera2` API (several hundred lines); ML Kit and Google's scanner app (Google services, excluded by `SPEC.md` §10) |
+| `com.google.zxing:core` | decoding of QR codes in CameraX images; pure Java, without Google services or dependencies | home-made decoder |
 
-La plateforme fournit le reste : `NsdManager` (découverte locale), `ConnectivityManager`
-(réseau facturé ou non), le Keystore (secrets, `docs/CRYPTO.md` §1). Aucune bibliothèque Android
-ne fait de cryptographie pour le cœur : TLS, signatures et chiffrement restent dans le cœur Go.
+The platform provides the rest: `NsdManager` (local discovery), `ConnectivityManager` (metered
+network or not), the Keystore (secrets, `docs/CRYPTO.md` §1). No Android library does cryptography
+for the core: TLS, signatures and encryption stay in the Go core.

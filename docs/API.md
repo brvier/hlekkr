@@ -1,190 +1,189 @@
-# API locale
+# Local API
 
-Le démon expose une API HTTP/JSON sur un socket Unix, `$XDG_RUNTIME_DIR/hlekkr.sock`, avec les
-droits `0600` : seul l'utilisateur qui lance le démon y a accès. Il n'y a pas d'authentification
-en plus ; aucune API n'écoute sur le réseau.
+The daemon exposes an HTTP/JSON API on a Unix socket, `$XDG_RUNTIME_DIR/hlekkr.sock`, with
+permissions `0600`: only the user who runs the daemon has access to it. There is no further
+authentication; no API listens on the network.
 
-`hlekkrctl` en est le client, et `hlekkrctl --json …` affiche les réponses telles quelles. Le
-panneau Omarchy l'utilise de cette façon ; l'application Android appelle les mêmes routes par
-`mobile.Call` sans passer par un socket.
+`hlekkrctl` is its client, and `hlekkrctl --json …` prints the responses as they are. The
+Omarchy panel uses it this way; the Android app calls the same routes through `mobile.Call`
+without going through a socket.
 
 ```sh
 curl --unix-socket "$XDG_RUNTIME_DIR/hlekkr.sock" http://x/status
 ```
 
-En cas d'échec, la réponse a un code 4xx ou 5xx et le corps `{"error": "…"}` :
+On failure, the response has a 4xx or 5xx code and the body `{"error": "…"}`:
 
-| Code | Cas |
+| Code | Case |
 |---|---|
-| 400 | corps ou paramètre invalide, demande refusée (dossier partagé avec un appareil non fiable avant la phase 4, jeton d'appairage refusé par l'autre appareil, déjà configuré) |
-| 404 | dossier, appareil ou fichier inconnu |
-| 500 | erreur interne (écriture de la configuration, des clés) |
+| 400 | invalid body or parameter, request refused (folder shared with an untrusted device before phase 4, pairing token refused by the other device, already configured) |
+| 404 | unknown folder, device or file |
+| 500 | internal error (writing the configuration, the keys) |
 
-## État
+## Status
 
-| Route | Réponse |
+| Route | Response |
 |---|---|
-| `GET /status` | état global : `state` (`ok`, `syncing`, `warning`, `error`), `deviceId`, `name`, `version`, nombre de dossiers et d'appareils, `problems`, `offered` (dossiers proposés par un pair et absents ici), `ignored` (dossiers proposés mis de côté : `id`, `label`, `device` ; D45), `listen`, `refusedConnections` (connexions fermées avant la poignée de main par la limite par adresse), `network` sur un téléphone (dernier réseau signalé : `unmetered`, `metered` ou `none`) avec `mobileData` (données mobiles du mois : `month`, `used` en octets, `cap`, `capReached`), et `hub` pour un pivot ou si `ddns_command` est configurée (voir ci-dessous) |
-| `GET /folders` | liste des dossiers (voir ci-dessous) |
-| `GET /folders/{id}` | un dossier |
-| `GET /devices` | liste des appareils : `id`, `name`, `trust`, `hub`, `addresses`, `connected`, `address`, `lastSeen`, `problem`, `introducedBy` |
-| `GET /events?since=N&follow=1` | événements, une ligne JSON par événement (`application/x-ndjson`) ; avec `follow`, la connexion reste ouverte et une ligne vide est envoyée toutes les 30 s |
+| `GET /status` | overall state: `state` (`ok`, `syncing`, `warning`, `error`), `deviceId`, `name`, `version`, number of folders and devices, `problems`, `offered` (folders offered by a peer and absent here), `ignored` (offered folders set aside: `id`, `label`, `device`; D45), `listen`, `refusedConnections` (connections closed before the handshake by the per-address limit), `network` on a phone (last reported network: `unmetered`, `metered` or `none`) with `mobileData` (mobile data for the month: `month`, `used` in bytes, `cap`, `capReached`), and `hub` for a hub or if `ddns_command` is configured (see below) |
+| `GET /folders` | list of folders (see below) |
+| `GET /folders/{id}` | one folder |
+| `GET /devices` | list of devices: `id`, `name`, `trust`, `hub`, `addresses`, `connected`, `address`, `lastSeen`, `problem`, `introducedBy` |
+| `GET /events?since=N&follow=1` | events, one JSON line per event (`application/x-ndjson`); with `follow`, the connection stays open and an empty line is sent every 30 s |
 
-`hub` : `hub`, `publicAddress`, `selfTest` et `selfTestOk` (dernier auto-test, dernier réussi),
-`selfTestError`, `lastExternal` (dernière session ouverte par un appareil connu depuis une
-adresse non locale), `ddns`, `ddnsOk`, `ddnsError` (`docs/PIVOT.md`).
+`hub`: `hub`, `publicAddress`, `selfTest` and `selfTestOk` (last self-test, last successful one),
+`selfTestError`, `lastExternal` (last session opened by a known device from a non-local
+address), `ddns`, `ddnsOk`, `ddnsError` (`docs/HUB.md`).
 
-Un dossier contient sa configuration (`id`, `label`, `path`, `type`, `devices`, `paused`,
-`network` : `any` ou `wifi-only`, `mobileMaxFileSize` : taille maximale par fichier en données
-mobiles, en octets, 0 pour aucune), son état (`state`, `localFiles`, `localBytes`, `needFiles`, `needBytes`, `needDeletions`,
-`pendingDeletions`, `errors`, `conflicts`, `lastScan`, `lastSync`), `waiting` (éléments attendus
-de chaque appareil absent, ou limité par la taille pour les fichiers trop gros), `waitingNetwork`
-(le réseau actuel interdit ce dossier : il n'échange rien), `sizeLimit` (taille maximale en
-vigueur ici, sur données mobiles), `heldFiles` (fichiers que la dernière réception a laissés pour
-un autre réseau, à cause de cette limite ou de celle de l'appareil qui les a), `keyGeneration` (0 tant qu'aucune clé n'est connue) et les
-informations de progression (`lastProgress`, `lastPull*`).
+A folder contains its configuration (`id`, `label`, `path`, `type`, `devices`, `paused`,
+`network`: `any` or `wifi-only`, `mobileMaxFileSize`: maximum size per file on mobile data, in
+bytes, 0 for none), its state (`state`, `localFiles`, `localBytes`, `needFiles`, `needBytes`,
+`needDeletions`, `pendingDeletions`, `errors`, `conflicts`, `lastScan`, `lastSync`), `waiting`
+(items expected from each absent device, or held back by size for files that are too large),
+`waitingNetwork` (the current network forbids this folder: it exchanges nothing), `sizeLimit`
+(maximum size in effect here, on mobile data), `heldFiles` (files that the last receive left for
+another network, because of this limit or that of the device that has them), `keyGeneration`
+(0 as long as no key is known) and the progress information (`lastProgress`, `lastPull*`).
 
-Nœud non fiable (`docs/CRYPTO.md` §6) :
+Untrusted node (`docs/CRYPTO.md` §6):
 
-- sur un appareil de confiance, `nodes` liste les nœuds non fiables qui gardent le dossier :
-  `device`, `tampered` (altérations détectées), `lastTamper`, `lastTamperAt`, `unreadable`
-  (entrées scellées avec une clé absente ici), `keyRetired` (le nœud refuse la clé courante) ;
-- sur le nœud, un coffre a `type` `vault`, pour chemin son répertoire d'état, et `vault` :
-  `entries` (suppressions comprises), `deleted`, `blocks`, `bytes`, `needed`, `neededBytes`.
-  `localFiles` y compte les entrées qui ne sont pas des suppressions.
+- on a trusted device, `nodes` lists the untrusted nodes that keep the folder: `device`,
+  `tampered` (tampering detected), `lastTamper`, `lastTamperAt`, `unreadable` (entries sealed
+  with a key absent here), `keyRetired` (the node refuses the current key);
+- on the node, a vault has `type` `vault`, its state directory as path, and `vault`: `entries`
+  (deletions included), `deleted`, `blocks`, `bytes`, `needed`, `neededBytes`. There,
+  `localFiles` counts the entries that are not deletions.
 
-### Problèmes
+### Problems
 
-Chaque problème a `level` (`warning` ou `error`), `kind`, `message`, et selon le cas `folder`,
-`name`, `device`, `since` et `action` (la commande qui le résout).
+Each problem has `level` (`warning` or `error`), `kind`, `message`, and depending on the case
+`folder`, `name`, `device`, `since` and `action` (the command that resolves it).
 
-Les problèmes de cet appareil viennent d'abord, puis ceux que les autres appareils ont signalés
-(`DECISIONS.md` D38). Ces derniers ont en plus `source` (l'appareil qui a le problème),
-`sourceName` et `reported` (l'heure de sa liste) ; ils comptent dans `state`. De leurs actions,
-seule `dismiss` reste : elle passe par `POST /problems/dismiss` avec `source`. Un problème qui
-porte sur cet appareil-ci n'est pas repris, ni un problème déjà présent qui porte sur un appareil
-ou sur un conflit, une fiche de secours.
+The problems of this device come first, then those that the other devices reported
+(`DECISIONS.md` D38). The latter also have `source` (the device that has the problem),
+`sourceName` and `reported` (the time of its list); they count in `state`. Of their actions, only
+`dismiss` remains: it goes through `POST /problems/dismiss` with `source`. A problem about this
+very device is not repeated, nor is a problem already present that concerns a device, or a
+conflict or a recovery sheet.
 
-| `kind` | Signification | `action` |
+| `kind` | Meaning | `action` |
 |---|---|---|
-| `root-missing` | la racine du dossier n'existe plus (disque non monté ?) ; rien n'est propagé | — (le dossier reprend seul) |
-| `folder-error` | le dossier ne peut pas être ouvert | — |
-| `mass-deletion` | suppressions en attente de confirmation (`SPEC.md` §8) | `confirm-deletions` |
-| `file-error` | un fichier ne peut être ni lu ni écrit | — |
-| `conflict` | copie de conflit présente | `resolve-conflict` |
-| `waiting-peer` | des changements attendent un appareil absent depuis plus de `waiting_peer_hours` | — |
-| `stale-device` | appareil non vu depuis plus de `stale_device_days` | — |
-| `protocol-incompatible` | l'appareil parle une version de protocole incompatible | — |
-| `stalled` | des éléments à recevoir d'un appareil connecté n'avancent plus depuis 10 min | — |
-| `untrusted-statement` | une annonce ou une révocation signée par un appareil non fiable a été ignorée | `dismiss` |
-| `key-rotation-needed` | un appareil de confiance qui connaissait la clé du dossier a été révoqué | `rotate-key` |
-| `self-revoked` | un membre du groupe a révoqué cet appareil | `dismiss` |
-| `hub-unreachable` | le pivot ne se trouve pas à son adresse publique (deux auto-tests ratés) et aucun appareil ne s'y est connecté depuis l'extérieur depuis une heure | — |
-| `ddns-failed` | la commande de DNS dynamique a échoué deux fois de suite | — |
-| `vault-tampered` | un nœud non fiable a présenté une entrée ou un bloc altéré, échangé, rejeté ou forgé ; rien n'a été appliqué (niveau `error`) | `dismiss` |
-| `vault-block-corrupt` | sur le nœud : un bloc chiffré ne correspond plus à son identifiant (disque abîmé ?) ; il n'est pas servi, et n'est pas réparé automatiquement (niveau `error`) | `dismiss` |
-| `vault-key-retired` | le nœud refuse la clé courante de cet appareil : une clé plus récente existe, à recevoir d'un appareil de confiance en connexion directe | — |
-| `vault-unreadable` | des entrées du nœud sont scellées avec une clé que cet appareil n'a pas | — |
-| `no-recovery-sheet` | un nœud garde ce dossier, mais aucune fiche de secours ne couvre sa clé courante | `recovery-sheet` |
-| `restore-pending` | restauration commencée : ce nœud n'a pas encore accepté cet appareil | — |
-| `mobile-data-cap` | plafond mensuel de données mobiles atteint, sur données mobiles : plus rien ne s'échange avant le mois suivant ou un réseau non facturé | — |
-| `problems-truncated` | seulement chez un autre appareil : sa liste dépassait 200 problèmes ; `message` donne le nombre omis | — |
+| `root-missing` | the folder root no longer exists (disk not mounted?); nothing is propagated | none (the folder resumes on its own) |
+| `folder-error` | the folder cannot be opened | none |
+| `mass-deletion` | deletions awaiting confirmation (`SPEC.md` §8) | `confirm-deletions` |
+| `file-error` | a file can be neither read nor written | none |
+| `conflict` | conflict copy present | `resolve-conflict` |
+| `waiting-peer` | changes are waiting for a device absent for more than `waiting_peer_hours` | none |
+| `stale-device` | device not seen for more than `stale_device_days` | none |
+| `protocol-incompatible` | the device speaks an incompatible protocol version | none |
+| `stalled` | items to receive from a connected device have made no progress for 10 min | none |
+| `untrusted-statement` | an announcement or a revocation signed by an untrusted device was ignored | `dismiss` |
+| `key-rotation-needed` | a trusted device that knew the folder key was revoked | `rotate-key` |
+| `self-revoked` | a group member revoked this device | `dismiss` |
+| `hub-unreachable` | the hub cannot be found at its public address (two failed self-tests) and no device has connected to it from outside for an hour | none |
+| `ddns-failed` | the dynamic DNS command failed twice in a row | none |
+| `vault-tampered` | an untrusted node presented an entry or a block that was altered, swapped, replayed or forged; nothing was applied (level `error`) | `dismiss` |
+| `vault-block-corrupt` | on the node: an encrypted block no longer matches its identifier (damaged disk?); it is not served, and is not repaired automatically (level `error`) | `dismiss` |
+| `vault-key-retired` | the node refuses the current key of this device: a more recent key exists, to be received from a trusted device over a direct connection | none |
+| `vault-unreadable` | entries of the node are sealed with a key that this device does not have | none |
+| `no-recovery-sheet` | a node keeps this folder, but no recovery sheet covers its current key | `recovery-sheet` |
+| `restore-pending` | restore started: this node has not yet accepted this device | none |
+| `mobile-data-cap` | monthly mobile data cap reached, on mobile data: nothing more is exchanged before the next month or an unmetered network | none |
+| `problems-truncated` | only from another device: its list exceeded 200 problems; `message` gives the number omitted | none |
 
-## Dossiers
+## Folders
 
-| Route | Corps | Effet |
+| Route | Body | Effect |
 |---|---|---|
-| `POST /folders` | `{"id", "path", "label"?, "type"?, "devices"?, "ignore"?, "network"?, "mobileMaxFileSize"?}` | ajoute un dossier ; pour un dossier proposé, même ignoré, `devices` et `label` reprennent ceux de la proposition |
-| `POST /offered/{id}/ignore` | aucun | ne propose plus ce dossier ici, y compris après un redémarrage (`ignored_folders` dans la configuration) ; `POST /folders` l'accepte encore |
-| `DELETE /folders/{id}` | — | arrête la synchronisation ; les fichiers restent |
-| `POST /folders/{id}/rescan` | — | rescan immédiat |
-| `POST /folders/{id}/confirm-deletions` | — | applique la suppression massive en attente |
-| `POST /folders/{id}/pause`, `…/resume` | — | suspend ou reprend |
-| `POST /folders/{id}/devices` | `{"device"}` | partage le dossier avec un appareil |
-| `DELETE /folders/{id}/devices/{device}` | — | retire le partage |
-| `POST /folders/{id}/rotate-key` | — | crée une nouvelle génération de clé, la transmet aux appareils de confiance et scelle tout de nouveau pour les nœuds ; répond `{"generation"}` |
-| `POST /folders/{id}/network` | `{"network"?, "mobileMaxFileSize"?}` | politique réseau : `any` (défaut) ou `wifi-only`, et taille maximale par fichier en données mobiles (octets, 0 : aucune). Sans `network` mais avec `mobileMaxFileSize`, la politique ne change pas |
-| `GET /folders/{id}/conflicts` | — | copies de conflit du dossier : `name` (la copie), `original`, `size`, `modified`, `by` (appareil auteur de la version perdante, lu dans le nom de la copie), `originalExists`, `originalSize`, `originalModified`, `originalBy` |
-| `GET /folders/{id}/files?after=NOM&limit=N` | — | fichiers locaux par ordre de nom, à partir de celui qui suit `after` (`limit` : 200 par défaut, 1 000 au plus). Répond `{"files", "next"?}` ; chaque fichier a `name`, `size`, `modified`, `trusted` et `untrusted` : les appareils de confiance et les nœuds non fiables qui en ont annoncé exactement ce contenu, dans cette version ou une plus récente |
-| `GET /folders/{id}/backup` | — | résumé de sauvegarde : `files`, `bytes`, `onTrusted` (sur au moins un appareil de confiance), `onNodesOnly` (sur des nœuds non fiables seulement), `nowhere` et `nowhereBytes` (nulle part ailleurs) |
+| `POST /folders` | `{"id", "path", "label"?, "type"?, "devices"?, "ignore"?, "network"?, "mobileMaxFileSize"?}` | adds a folder; for an offered folder, even an ignored one, `devices` and `label` are taken from the offer |
+| `POST /offered/{id}/ignore` | none | stops offering this folder here, including after a restart (`ignored_folders` in the configuration); `POST /folders` still accepts it |
+| `DELETE /folders/{id}` | none | stops syncing; the files remain |
+| `POST /folders/{id}/rescan` | none | immediate rescan |
+| `POST /folders/{id}/confirm-deletions` | none | applies the pending mass deletion |
+| `POST /folders/{id}/pause`, `…/resume` | none | pauses or resumes |
+| `POST /folders/{id}/devices` | `{"device"}` | shares the folder with a device |
+| `DELETE /folders/{id}/devices/{device}` | none | removes the share |
+| `POST /folders/{id}/rotate-key` | none | creates a new key generation, sends it to the trusted devices and seals everything again for the nodes; responds `{"generation"}` |
+| `POST /folders/{id}/network` | `{"network"?, "mobileMaxFileSize"?}` | network policy: `any` (default) or `wifi-only`, and maximum size per file on mobile data (bytes, 0: none). Without `network` but with `mobileMaxFileSize`, the policy does not change |
+| `GET /folders/{id}/conflicts` | none | conflict copies of the folder: `name` (the copy), `original`, `size`, `modified`, `by` (device that wrote the losing version, read from the copy's name), `originalExists`, `originalSize`, `originalModified`, `originalBy` |
+| `GET /folders/{id}/files?after=NAME&limit=N` | none | local files in name order, starting from the one that follows `after` (`limit`: 200 by default, 1,000 at most). Responds `{"files", "next"?}`; each file has `name`, `size`, `modified`, `trusted` and `untrusted`: the trusted devices and the untrusted nodes that have announced exactly this content for it, in this version or a newer one |
+| `GET /folders/{id}/backup` | none | backup summary: `files`, `bytes`, `onTrusted` (on at least one trusted device), `onNodesOnly` (on untrusted nodes only), `nowhere` and `nowhereBytes` (nowhere else) |
 
-Le compteur de copies se fonde sur les index reçus : une copie annoncée par un appareil
-aujourd'hui déconnecté compte encore, une copie en cours de transfert pas encore.
+The copy count is based on the received indexes: a copy announced by a device that is now
+disconnected still counts, a copy being transferred does not count yet.
 
-Un dossier de type `vault` (coffre d'un nœud non fiable, sans `path`) se crée de lui-même quand un
-appareil de confiance en partage un avec un nœud qui se sait non fiable ; le retirer garde ses
-entrées et ses blocs.
+A folder of type `vault` (vault of an untrusted node, without `path`) is created by itself when
+a trusted device shares one with a node that knows it is untrusted; removing it keeps its
+entries and its blocks.
 
-## Fiche de secours et restauration
+## Recovery sheet and restore
 
-| Route | Corps | Effet |
+| Route | Body | Effect |
 |---|---|---|
-| `POST /recovery-sheet` | — | sur un appareil de confiance : nouvelle fiche pour les dossiers gardés par un nœud non fiable. Répond `{"text", "qr"?, "folders", "nodes", "created"}` ; le secret n'est gardé nulle part ailleurs que sur la fiche |
-| `POST /restore` | `{"sheet", "dir"}` | restaure chaque dossier de la fiche dans `dir/<libellé>`, qui doit être vide ou absent, depuis les nœuds de la fiche. Répond `{"folders": {id: chemin}, "nodes"}` ; les fichiers arrivent ensuite |
+| `POST /recovery-sheet` | none | on a trusted device: new sheet for the folders kept by an untrusted node. Responds `{"text", "qr"?, "folders", "nodes", "created"}`; the secret is kept nowhere except on the sheet |
+| `POST /restore` | `{"sheet", "dir"}` | restores each folder of the sheet into `dir/<label>`, which must be empty or absent, from the nodes of the sheet. Responds `{"folders": {id: path}, "nodes"}`; the files arrive afterwards |
 
-## Conflits et avertissements
+## Conflicts and warnings
 
-| Route | Corps | Effet |
+| Route | Body | Effect |
 |---|---|---|
-| `POST /conflicts/resolve` | `{"folder", "name", "keep"}` | `name` est la copie de conflit ; `keep` vaut `original`, `conflict` ou `both`. Ce qui est écarté va dans la corbeille ; `both` renomme la copie sans le marqueur de conflit. Répond `{"kept"}` |
-| `POST /problems/dismiss` | `{"kind", "folder"?, "device"?, "source"?}` | efface les avertissements déjà lus de ce type ; répond `{"removed"}`. Avec `source`, ceux de cet appareil-là : la demande lui est transmise, directement ou par un appareil de confiance connecté (erreur si aucun chemin), et ils disparaissent ici aussitôt |
+| `POST /conflicts/resolve` | `{"folder", "name", "keep"}` | `name` is the conflict copy; `keep` is `original`, `conflict` or `both`. What is discarded goes to the trash; `both` renames the copy without the conflict marker. Responds `{"kept"}` |
+| `POST /problems/dismiss` | `{"kind", "folder"?, "device"?, "source"?}` | clears the already read warnings of this kind; responds `{"removed"}`. With `source`, those of that device: the request is forwarded to it, directly or through a connected trusted device (error if there is no path), and they disappear here at once |
 
-## Appareils et appairage
+## Devices and pairing
 
-| Route | Corps | Effet |
+| Route | Body | Effect |
 |---|---|---|
-| `POST /devices` | `{"id", "name"?, "addresses"?, "trust"?}` | déclare un appareil à la main |
-| `DELETE /devices/{id}` | — | révoque l'appareil : la révocation signée est transmise à tout le groupe |
-| `POST /pairing` | `{"kind"?, "trust"?, "folders"?}` | crée un jeton : `kind` vaut `pair` (défaut, cet appareil invite) ou `join` (cet appareil, sans caméra, demande à être adopté). Répond `{"kind", "payload", "expires", "qr": {"size", "rows"}, "svg"}` ; `rows` est la matrice du QR code, une chaîne de `0` et `1` par ligne, zone de silence comprise |
-| `DELETE /pairing` | — | annule les jetons en cours |
-| `POST /pairing/use` | `{"payload"}` | utilise la chaîne `hlekkr://pair?…` d'un autre appareil ; répond `{"device", "name", "trust", "selfTrust", "already"}` |
-| `POST /pairing/adopt` | `{"payload", "trust"?, "folders"?}` | adopte l'appareil qui a affiché `hlekkr://join?…` |
+| `POST /devices` | `{"id", "name"?, "addresses"?, "trust"?}` | declares a device by hand |
+| `DELETE /devices/{id}` | none | revokes the device: the signed revocation is sent to the whole group |
+| `POST /pairing` | `{"kind"?, "trust"?, "folders"?}` | creates a token: `kind` is `pair` (default, this device invites) or `join` (this device, without a camera, asks to be adopted). Responds `{"kind", "payload", "expires", "qr": {"size", "rows"}, "svg"}`; `rows` is the QR code matrix, one string of `0` and `1` per row, quiet zone included |
+| `DELETE /pairing` | none | cancels the pending tokens |
+| `POST /pairing/use` | `{"payload"}` | uses the `hlekkr://pair?…` string of another device; responds `{"device", "name", "trust", "selfTrust", "already"}` |
+| `POST /pairing/adopt` | `{"payload", "trust"?, "folders"?}` | adopts the device that displayed `hlekkr://join?…` |
 
-Un jeton vaut 5 minutes et ne sert qu'une fois ; une tentative avec un mauvais jeton ne le
-consomme pas. `trust` vaut `trusted` (défaut) ou `untrusted`. Un appareil non fiable qui reçoit
-des dossiers les garde en coffres chiffrés. La construction est décrite dans `docs/CRYPTO.md` §4
-et §5.
+A token is valid for 5 minutes and can be used only once; an attempt with a wrong token does not
+consume it. `trust` is `trusted` (default) or `untrusted`. An untrusted device that receives
+folders keeps them as encrypted vaults. The construction is described in `docs/CRYPTO.md` §4
+and §5.
 
-## Réseau (téléphone)
+## Network (phone)
 
-Un démon Linux ne signale jamais de réseau : tous ses dossiers se synchronisent sur tout réseau.
-L'application Android appelle ces routes par `mobile.Call`.
+A Linux daemon never reports a network: all its folders sync on any network. The Android app
+calls these routes through `mobile.Call`.
 
-| Route | Corps | Effet |
+| Route | Body | Effect |
 |---|---|---|
-| `POST /network` | `{"network", "addresses"?}` | réseau actuel : `unmetered` (Wi-Fi non facturé), `metered` (données mobiles, ou Wi-Fi facturé) ou `none`, et les adresses de l'appareil sur ce réseau (ce qu'annoncent ses codes d'appairage). Sur `metered`, les dossiers `wifi-only` n'échangent plus rien ; les pairs gardent ce qu'ils en savent ; les autres n'échangent que les fichiers sous leur `mobileMaxFileSize`, et plus rien une fois le plafond mensuel atteint. À chaque changement, les sessions ouvertes sont fermées et tous les appareils rappelés |
-| `POST /discovered` | `{"device", "host", "port"}` | un appareil connu trouvé sur le réseau local par la découverte du système (`NsdManager`) |
-| `POST /mobile-data` | `{"cap"}` | plafond mensuel de données mobiles en octets (0 : aucun) ; répond comme `mobileData` de l'état. Au-delà, tous les dossiers sont retenus sur données mobiles (D33) |
-| `GET /exchanged` | — | `{"done", "reason", "transfer"}` : `done` quand aucun dossier n'est en cours d'analyse, qu'aucun appareil connecté ne peut plus rien fournir et que chacun a tout ce qui est local et qu'il prendrait (synchronisation en arrière-plan). Sont laissés de côté les fichiers retenus par une limite de taille, ici ou chez le pair, ce qu'un pair en envoi seul ne prend jamais et les changements locaux d'un dossier en réception seule. `transfer` : des fichiers restent à recevoir d'un appareil joint ou à lui faire parvenir |
+| `POST /network` | `{"network", "addresses"?}` | current network: `unmetered` (unmetered Wi-Fi), `metered` (mobile data, or metered Wi-Fi) or `none`, and the addresses of the device on that network (what its pairing codes announce). On `metered`, the `wifi-only` folders no longer exchange anything; the peers keep what they know of them; the others exchange only the files below their `mobileMaxFileSize`, and nothing more once the monthly cap is reached. On each change, the open sessions are closed and all devices are called again |
+| `POST /discovered` | `{"device", "host", "port"}` | a known device found on the local network by the system's discovery (`NsdManager`) |
+| `POST /mobile-data` | `{"cap"}` | monthly mobile data cap in bytes (0: none); responds like `mobileData` in the status. Beyond it, all folders are held back on mobile data (D33) |
+| `GET /exchanged` | none | `{"done", "reason", "transfer"}`: `done` when no folder is being scanned, no connected device can provide anything more and each one has everything that is local and that it would take (background sync). Left aside are the files held back by a size limit, here or at the peer, what a send-only peer never takes and the local changes of a receive-only folder. `transfer`: files remain to be received from a reached device or to be delivered to it |
 
-## Événements
+## Events
 
-Chaque événement a `id` (croissant), `type`, `time`, et selon le cas `folder`, `name`,
-`device`, `message`, `data`. Types :
+Each event has `id` (increasing), `type`, `time`, and depending on the case `folder`, `name`,
+`device`, `message`, `data`. Types:
 
-- démon : `started` ;
-- dossiers : `folder-added`, `folder-removed`, `folder-paused`, `folder-resumed`,
-  `folder-devices-changed`, `folder-offered`, `folder-offer-ignored`, `folder-state`, `folder-error`, `watch-error` ;
-- synchronisation : `local-index-changed`, `item-synced`, `remote-entry-rejected`, `conflict`,
-  `conflict-resolved`, `file-error`, `mass-deletion-pending`, `mass-deletion-confirmed` ;
-- réseau : `network-changed` (`message` : le réseau), `folder-network` (`message` : la
-  politique, ou la nouvelle taille maximale en données mobiles), `mobile-data-cap` (`message` :
-  le nouveau plafond mensuel) ;
-- appareils : `device-added`, `device-connected`, `device-disconnected`, `device-rejected`,
+- daemon: `started`;
+- folders: `folder-added`, `folder-removed`, `folder-paused`, `folder-resumed`,
+  `folder-devices-changed`, `folder-offered`, `folder-offer-ignored`, `folder-state`,
+  `folder-error`, `watch-error`;
+- sync: `local-index-changed`, `item-synced`, `remote-entry-rejected`, `conflict`,
+  `conflict-resolved`, `file-error`, `mass-deletion-pending`, `mass-deletion-confirmed`;
+- network: `network-changed` (`message`: the network), `folder-network` (`message`: the policy,
+  or the new maximum size on mobile data), `mobile-data-cap` (`message`: the new monthly cap);
+- devices: `device-added`, `device-connected`, `device-disconnected`, `device-rejected`,
   `unexpected-peer`, `protocol-incompatible`, `pairing-created`, `device-paired`,
   `pairing-refused`, `device-introduced`, `device-revoked`, `self-revoked`,
-  `untrusted-statement`, `statement-rejected` ;
-- clés : `folder-key-received`, `folder-key-conflict`, `folder-key-rejected`,
-  `key-rotation-needed`, `key-rotated` ;
-- pivot : `hub-unreachable`, `ddns-failed` ;
-- groupe : `remote-problems` (`device` : l'appareil dont la liste de problèmes a changé,
-  `message` : leur nombre) ;
-- nœud non fiable, côté appareil de confiance : `vault-tampered`, `vault-unreadable`,
+  `untrusted-statement`, `statement-rejected`;
+- keys: `folder-key-received`, `folder-key-conflict`, `folder-key-rejected`,
+  `key-rotation-needed`, `key-rotated`;
+- hub: `hub-unreachable`, `ddns-failed`;
+- group: `remote-problems` (`device`: the device whose problem list changed, `message`: their
+  number);
+- untrusted node, trusted device side: `vault-tampered`, `vault-unreadable`,
   `vault-purge-requested`, `recovery-sheet-created`, `restore-started`,
-  `restore-node-accepted` ;
-- nœud non fiable, côté nœud : `vault-updated`, `vault-entry-refused`, `vault-purged`,
+  `restore-node-accepted`;
+- untrusted node, node side: `vault-updated`, `vault-entry-refused`, `vault-purged`,
   `vault-block-corrupt`, `device-restored`.
 
-Le démon envoie aussi une notification de bureau (`notify-send`) pour chaque nouveau problème
-présent deux contrôles de suite, et pour les appairages et révocations (option
-`-notify-command`, vide pour désactiver).
+The daemon also sends a desktop notification (`notify-send`) for each new problem present at two
+checks in a row, and for pairings and revocations (option `-notify-command`, empty to disable).

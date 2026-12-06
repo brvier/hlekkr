@@ -1,4 +1,4 @@
 [hlekkr]
 title=Hlekkr
-description=Synchronisation de dossiers pair-à-pair, chiffrée en post-quantique
+description=Peer-to-peer folder sync with post-quantum encryption
 ports=22100/tcp

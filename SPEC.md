@@ -1,63 +1,60 @@
-# SPEC — outil de synchronisation pair-à-pair Hlekkr
+# SPEC: Hlekkr peer-to-peer synchronization tool
 
-Ce document est la spécification de référence du projet. Il est destiné à être lu par Claude Code
-au début de chaque session. Le nom `hlekkr` (ancien nom de travail : `syncd`) est défini en un seul
-endroit du code (`core/brand`) ; le garder paramétrable (nom de module, de binaire, de socket).
+This document is the reference specification of the project. It is meant to be read by Claude Code
+at the start of each session. The name `hlekkr` (former working name: `syncd`) is defined in a
+single place in the code (`core/brand`); keep it configurable (module, binary and socket names).
 
-## 0. Consignes de travail pour Claude Code
+## 0. Working rules for Claude Code
 
-1. Travailler **phase par phase** (section 12). Ne pas commencer une phase avant que les critères
-   d'acceptation de la précédente soient remplis et que `go test ./...` passe.
-2. À la fin de chaque phase : s'arrêter, résumer ce qui est fait, lister les écarts par rapport à
-   cette spec, et attendre une validation.
-3. **Ne jamais inventer de cryptographie.** Uniquement la bibliothèque standard Go (`crypto/tls`,
-   `crypto/mldsa`, `crypto/ed25519`, `crypto/sha256` ; et, pour les nœuds non fiables,
-   `crypto/aes`, `crypto/cipher`, `crypto/hkdf`, `crypto/hmac`, `crypto/rand`). Aucune primitive
-   maison, aucun mode « dégradé » sans post-quantique. Tout assemblage de primitives est décrit
-   dans `docs/CRYPTO.md` **avant** d'être codé.
-4. **Vérifier au lieu de supposer** pour tout ce qui bouge vite : version de Go installée et API
-   exacte de `crypto/mldsa`, format des plugins du shell Omarchy (lire la doc et les plugins
-   installés sur la machine), API Android cible, état de gomobile. En cas d'écart avec cette spec,
-   le signaler plutôt que de contourner en silence.
-5. Dépendances externes réduites au strict minimum ; chaque ajout doit être justifié dans
+1. Work **phase by phase** (section 12). Do not start a phase before the acceptance criteria of the
+   previous one are met and `go test ./...` passes.
+2. At the end of each phase: stop, summarize what was done, list the deviations from this spec, and
+   wait for approval.
+3. **Never invent cryptography.** Only the Go standard library (`crypto/tls`, `crypto/mldsa`,
+   `crypto/ed25519`, `crypto/sha256`; and, for untrusted nodes, `crypto/aes`, `crypto/cipher`,
+   `crypto/hkdf`, `crypto/hmac`, `crypto/rand`). No home-made primitive, no "degraded" mode without
+   post-quantum. Any assembly of primitives is described in `docs/CRYPTO.md` **before** it is coded.
+4. **Verify instead of assuming** for anything that moves fast: installed Go version and exact API
+   of `crypto/mldsa`, Omarchy shell plugin format (read the documentation and the plugins installed
+   on the machine), target Android API, state of gomobile. In case of a deviation from this spec,
+   report it rather than silently working around it.
+5. External dependencies kept to the strict minimum; each addition must be justified in
    `docs/DEPENDENCIES.md`.
-6. Toute décision d'architecture non couverte ici est consignée dans `docs/DECISIONS.md`
-   (une entrée courte : contexte, choix, alternative écartée).
-7. Priorité absolue : **ne jamais perdre de données utilisateur**. En cas de doute, conserver une
-   copie et lever une erreur visible.
-8. Code, identifiants et commentaires en anglais ; documentation utilisateur en français.
+6. Any architecture decision not covered here is recorded in `docs/DECISIONS.md` (a short entry:
+   context, choice, rejected alternative).
+7. Absolute priority: **never lose user data**. When in doubt, keep a copy and raise a visible
+   error.
+8. Code, identifiers, comments and documentation in English; interface text in French.
 
-## 1. Contexte et objectif
+## 1. Context and goal
 
-Remplacer Syncthing pour un usage personnel par un outil plus simple, plus lisible et chiffré en
-post-quantique. Défauts constatés de l'existant : erreurs de synchronisation silencieuses,
-appairage laborieux, pas de garantie post-quantique sur l'échange de clés.
+Replace Syncthing for personal use with a simpler, more readable tool, with post-quantum encryption.
+Shortcomings observed in the existing tool: silent synchronization errors, laborious pairing, no
+post-quantum guarantee on the key exchange.
 
-Appareils visés :
+Target devices:
 
-- machines Linux sous Omarchy (Arch, Hyprland, shell Quickshell) ;
-- un nœud pivot toujours allumé à la maison (Raspberry Pi 4, arm64, Linux), joignable depuis
-  Internet ;
-- téléphones Android, y compris hors du domicile en 4G/5G.
+- Linux machines running Omarchy (Arch, Hyprland, Quickshell shell);
+- an always-on hub node at home (Raspberry Pi 4, arm64, Linux), reachable from the Internet;
+- Android phones, including away from home on 4G/5G.
 
-Objectifs :
+Goals:
 
-- synchroniser des dossiers entre appareils appairés, en pair-à-pair, sans serveur tiers ;
-- sauvegarder automatiquement les photos et vidéos prises par le téléphone ;
-- appairer un appareil en scannant un QR code ;
-- pouvoir ajouter un nœud auquel on ne fait pas confiance, qui ne stocke que du chiffré
-  (section 14) ;
-- rendre **tout état anormal visible** (erreur, conflit, pair absent, fichier en attente).
+- synchronize folders between paired devices, peer to peer, without a third-party server;
+- automatically back up the photos and videos taken by the phone;
+- pair a device by scanning a QR code;
+- be able to add a node that is not trusted, which stores only encrypted data (section 14);
+- make **every abnormal state visible** (error, conflict, absent peer, pending file).
 
-## 2. Hors périmètre (version 1)
+## 2. Out of scope (version 1)
 
-- Traversée de NAT (hole punching), relais tiers, découverte globale.
-- Synchronisation différentielle intra-bloc (rsync), déduplication entre fichiers.
+- NAT traversal (hole punching), third-party relays, global discovery.
+- Intra-block differential synchronization (rsync), deduplication across files.
 - Windows, macOS, iOS.
-- Partage avec des tiers, gestion multi-utilisateur, interface web.
-- Chiffrement au repos sur les appareils de confiance (les disques sont supposés chiffrés par
-  l'OS). Les nœuds non fiables, eux, ne stockent que du chiffré (section 14).
-- Publication sur le Play Store (installation directe de l'APK).
+- Sharing with third parties, multi-user management, web interface.
+- Encryption at rest on trusted devices (disks are assumed to be encrypted by the OS). Untrusted
+  nodes, on the other hand, store only encrypted data (section 14).
+- Publication on the Play Store (direct installation of the APK).
 
 ## 3. Architecture
 
@@ -66,490 +63,485 @@ Objectifs :
             | identity | transport | protocol | index | engine | discovery |
             +---------------------------------------------------------------+
                  |                    |                         |
-        cmd/hlekkrd (démon)  cmd/hlekkrctl (CLI)      mobile/ (gomobile -> AAR)
+        cmd/hlekkrd (daemon) cmd/hlekkrctl (CLI)      mobile/ (gomobile -> AAR)
                  |                                              |
-     socket Unix (HTTP+JSON, flux d'événements)        app Android (Kotlin)
+     Unix socket (HTTP+JSON, event stream)             Android app (Kotlin)
                  |
-        plugin Quickshell (Omarchy)
+        Quickshell plugin (Omarchy)
 ```
 
-Un seul cœur Go, partagé par le démon Linux et l'application Android. Aucune logique de
-synchronisation n'est dupliquée en Kotlin ou en QML.
+A single Go core, shared by the Linux daemon and the Android application. No synchronization logic
+is duplicated in Kotlin or in QML.
 
-### Arborescence du dépôt
+### Repository layout
 
 ```
-core/brand/        nom du projet et dérivés (binaires, socket, schéma d'URL, service mDNS)
-core/identity/     clés, identifiant d'appareil, stockage des clés
-core/transport/    TLS 1.3 hybride, authentification, écoute et connexion
-core/protocol/     messages, encodage, machine à états de session
-core/index/        base SQLite, vecteurs de versions
-core/engine/       scan, comparaison, transfert de blocs, conflits, corbeille
-core/discovery/    mDNS local, adresses connues
-core/pairing/      jetons, charge utile du QR code
-core/vault/        nœuds non fiables : scellement des entrées, chiffrement des blocs, magasin
-core/api/          API locale (socket Unix)
-cmd/hlekkrd/       démon
-cmd/hlekkrctl/     client en ligne de commande
-mobile/            liaison gomobile
-shell/             plugin Quickshell pour Omarchy
-android/           application Android
-sim/               banc de simulation multi-nœuds
+core/brand/        project name and derived names (binaries, socket, URL scheme, mDNS service)
+core/identity/     keys, device identifier, key storage
+core/transport/    hybrid TLS 1.3, authentication, listening and dialing
+core/protocol/     messages, encoding, session state machine
+core/index/        SQLite database, version vectors
+core/engine/       scan, comparison, block transfer, conflicts, trash
+core/discovery/    local mDNS, known addresses
+core/pairing/      tokens, QR code payload
+core/vault/        untrusted nodes: entry sealing, block encryption, store
+core/api/          local API (Unix socket)
+cmd/hlekkrd/       daemon
+cmd/hlekkrctl/     command-line client
+mobile/            gomobile binding
+shell/             Quickshell plugin for Omarchy
+android/           Android application
+sim/               multi-node simulation bench
 docs/              DECISIONS.md, DEPENDENCIES.md, PROTOCOL.md, CRYPTO.md
-packaging/         unité systemd utilisateur, PKGBUILD
+packaging/         systemd user unit, PKGBUILD
 ```
 
-## 4. Identité et cryptographie
+## 4. Identity and cryptography
 
-### Identité d'un appareil
+### Device identity
 
-- Une paire Ed25519 et une paire ML-DSA-65, générées au premier lancement.
-- `DeviceID = SHA-256(pubEd25519 || pubMLDSA65)`, affiché en base32 par groupes.
-- Clés privées : fichier `0600` dans `$XDG_STATE_HOME/hlekkr/` sous Linux ; sous Android, fichier
-  privé de l'application chiffré par une clé du Keystore.
+- An Ed25519 key pair and an ML-DSA-65 key pair, generated on first launch.
+- `DeviceID = SHA-256(pubEd25519 || pubMLDSA65)`, displayed in base32 in groups.
+- Private keys: `0600` file in `$XDG_STATE_HOME/hlekkr/` on Linux; on Android, an
+  application-private file encrypted with a Keystore key.
 
 ### Transport
 
-- TLS 1.3 uniquement, sur TCP.
-- `CurvePreferences = [X25519MLKEM768]` et rien d'autre. Un pair qui ne le propose pas est refusé :
-  **aucun repli** vers un échange classique.
-- Certificat auto-signé Ed25519 de chaque côté, authentification mutuelle. La validation par
-  autorité de certification est remplacée par une vérification explicite de l'identité (ci-dessous).
+- TLS 1.3 only, over TCP.
+- `CurvePreferences = [X25519MLKEM768]` and nothing else. A peer that does not offer it is refused:
+  **no fallback** to a classical exchange.
+- Self-signed Ed25519 certificate on each side, mutual authentication. Validation by a certificate
+  authority is replaced by an explicit identity check (below).
 
-### Authentification de session
+### Session authentication
 
-Après la poignée de main TLS, chaque pair envoie `Auth` :
+After the TLS handshake, each peer sends `Auth`:
 
-- sa clé publique ML-DSA-65 ;
-- une signature Ed25519 **et** une signature ML-DSA-65 d'une valeur dérivée du canal
-  (`ExportKeyingMaterial`, étiquette propre au projet), avec une chaîne de contexte distincte.
+- its ML-DSA-65 public key;
+- an Ed25519 signature **and** an ML-DSA-65 signature of a value derived from the channel
+  (`ExportKeyingMaterial`, project-specific label), with a distinct context string.
 
-Le pair distant vérifie : clé Ed25519 du certificat TLS + clé ML-DSA reçue => `DeviceID` attendu ;
-les deux signatures sont valides ; le `DeviceID` figure dans la liste des appareils appairés (sauf
-session d'appairage, section 5). Tout échec ferme la connexion sans message d'erreur détaillé.
+The remote peer checks: Ed25519 key from the TLS certificate + received ML-DSA key => expected
+`DeviceID`; both signatures are valid; the `DeviceID` is in the list of paired devices (except in a
+pairing session, section 5). Any failure closes the connection without a detailed error message.
 
-### Exigences
+### Requirements
 
-- Un test vérifie que la connexion échoue si l'un des deux côtés ne propose que X25519.
-- Un test vérifie le rejet d'un `DeviceID` inconnu avant tout message applicatif.
-- Fuzzing (`go test -fuzz`) du décodage des messages et de la phase d'authentification.
+- A test checks that the connection fails if either side offers only X25519.
+- A test checks the rejection of an unknown `DeviceID` before any application message.
+- Fuzzing (`go test -fuzz`) of message decoding and of the authentication phase.
 
-## 5. Appairage
+## 5. Pairing
 
-1. L'appareil A (déjà dans le groupe) génère un jeton aléatoire à usage unique, valable 5 minutes,
-   et affiche un QR code.
-2. Charge utile : `hlekkr://pair?id=<DeviceID de A>&token=<jeton>&addr=<adresses de A>&hub=<adresse
-   publique du pivot>`.
-3. L'appareil B scanne, se connecte à A, vérifie que l'identité de A correspond au `DeviceID` du QR
-   code, **puis seulement** envoie `PairRequest{token, nom de l'appareil}`.
-4. A valide le jeton, enregistre B, lui envoie la liste des appareils du groupe et des dossiers
-   proposés par défaut.
-5. A annonce B aux autres appareils du groupe. Ceux-ci l'acceptent parce que A est de confiance, et
-   émettent un événement visible (« nouvel appareil ajouté par A »).
-6. Révocation : retirer un appareil sur n'importe quel membre propage la révocation.
+1. Device A (already in the group) generates a random single-use token, valid for 5 minutes, and
+   displays a QR code.
+2. Payload: `hlekkr://pair?id=<DeviceID of A>&token=<token>&addr=<addresses of A>&hub=<public
+   address of the hub>`.
+3. Device B scans, connects to A, checks that A's identity matches the `DeviceID` in the QR code,
+   **and only then** sends `PairRequest{token, device name}`.
+4. A validates the token, registers B, and sends it the list of devices in the group and of the
+   folders offered by default.
+5. A announces B to the other devices of the group. They accept it because A is trusted, and emit a
+   visible event ("nouvel appareil ajouté par A" (new device added by A)).
+6. Revocation: removing a device on any member propagates the revocation.
 
-Solution de secours sans caméra (Linux vers Linux) : `hlekkrctl pair <chaîne>` avec la même charge
-utile en texte.
+Fallback without a camera (Linux to Linux): `hlekkrctl pair <string>` with the same payload as text.
 
-### Niveau de confiance
+### Trust level
 
-Le jeton porte le niveau de confiance accordé au nouvel appareil : `trusted` par défaut,
-`untrusted` pour un nœud non fiable (section 14). Le niveau est choisi sur l'appareil déjà membre
-et rappelé dans l'événement d'appairage des deux côtés.
+The token carries the trust level granted to the new device: `trusted` by default, `untrusted` for
+an untrusted node (section 14). The level is chosen on the device that is already a member and
+restated in the pairing event on both sides.
 
-### Appairage d'un appareil sans écran
+### Pairing a headless device
 
-Un pivot sans écran ni caméra est souvent le seul des deux à être joignable. Le sens est alors
-inversé : le nouvel appareil N génère le jeton et affiche la chaîne
-`hlekkr://join?id=<DeviceID de N>&token=<jeton>&addr=<adresses de N>`. Un membre A exécute
-`hlekkrctl adopt <chaîne>` (ou scanne le QR code), se connecte à N, vérifie que l'identité de N
-correspond au `DeviceID`, **puis seulement** envoie le jeton. N n'accepte A que si le jeton est
-valide. La suite est identique aux étapes 4 à 6, A tenant le rôle du membre.
+A hub with no screen and no camera is often the only one of the two that is reachable. The direction
+is then reversed: the new device N generates the token and displays the string
+`hlekkr://join?id=<DeviceID of N>&token=<token>&addr=<addresses of N>`. A member A runs `hlekkrctl
+adopt <string>` (or scans the QR code), connects to N, checks that N's identity matches the
+`DeviceID`, **and only then** sends the token. N accepts A only if the token is valid. The rest is
+identical to steps 4 to 6, with A acting as the member.
 
-### Annonces et révocations signées
+### Signed announcements and revocations
 
-`DeviceAnnounce` et `DeviceRevoke` sont des déclarations signées (Ed25519 **et** ML-DSA-65) par un
-appareil de confiance. Elles peuvent donc être conservées et relayées par n'importe quel nœud, y
-compris non fiable, et sont vérifiées de bout en bout.
+`DeviceAnnounce` and `DeviceRevoke` are statements signed (Ed25519 **and** ML-DSA-65) by a trusted
+device. They can therefore be kept and relayed by any node, including an untrusted one, and are
+verified end to end.
 
-- Une déclaration n'est acceptée que si son signataire est un appareil de confiance déjà connu et
-  non révoqué.
-- Une déclaration émise par un nœud non fiable est ignorée et produit un événement visible.
-- Une révocation est définitive : seul un nouvel appairage explicite réintroduit l'appareil.
+- A statement is accepted only if its signer is a trusted device that is already known and not
+  revoked.
+- A statement issued by an untrusted node is ignored and produces a visible event.
+- A revocation is final: only a new explicit pairing brings the device back.
 
-## 6. Découverte et connectivité
+## 6. Discovery and connectivity
 
-- Réseau local : annonce et recherche mDNS (`_hlekkr._tcp`), connexion directe.
-- Hors réseau local : connexion sortante vers l'adresse publique du pivot (nom DNS + port).
-- Ordre d'essai : adresses locales connues, mDNS, adresse publique du pivot. Reconnexion avec
-  attente exponentielle plafonnée.
-- Les appareils mobiles initient. Ils n'écoutent que pendant que l'application tourne, et ne
-  s'annoncent que pendant un appairage ou sur un réseau où ils ont trouvé un appareil connu
-  (D40) : un ordinateur derrière un pare-feu les appelle alors.
-- Pare-feu local (ufw) : aucune règle à ajouter entre appareils d'un même réseau local,
-  téléphones et appairage compris (ouverture simultanée, annonces du téléphone,
-  `docs/PROTOCOL.md`). Un profil ufw est fourni pour les autres cas (réseau sans multicast).
+- Local network: mDNS announcement and lookup (`_hlekkr._tcp`), direct connection.
+- Outside the local network: outgoing connection to the hub's public address (DNS name + port).
+- Order of attempts: known local addresses, mDNS, the hub's public address. Reconnection with capped
+  exponential backoff.
+- Mobile devices initiate. They listen only while the application is running, and announce
+  themselves only during a pairing or on a network where they have found a known device (D40): a
+  computer behind a firewall then calls them.
+- Local firewall (ufw): no rule to add between devices on the same local network, phones and pairing
+  included (simultaneous open, phone announcements, `docs/PROTOCOL.md`). A ufw profile is provided
+  for the other cases (network without multicast).
 
-### Nœud pivot
+### Hub node
 
-Même binaire, option `hub = true` :
+Same binary, option `hub = true`:
 
-- écoute sur un port public (IPv6 et IPv4) ;
-- pair complet : conserve une copie de tous les dossiers qui lui sont partagés ;
-- mise à jour de l'adresse dynamique par une commande externe configurable (`ddns_command`),
-  sans fournisseur codé en dur ;
-- limitation du nombre de poignées de main par adresse source ;
-- cible de compilation `linux/arm64`.
+- listens on a public port (IPv6 and IPv4);
+- full peer: keeps a copy of all the folders shared with it;
+- updates the dynamic address through a configurable external command (`ddns_command`), with no
+  hard-coded provider;
+- limits the number of handshakes per source address;
+- `linux/arm64` build target.
 
-Plusieurs pivots sont possibles. L'option `hub` est indépendante du niveau de confiance : un pivot
-non fiable (section 14) relaie des données chiffrées entre des appareils de confiance qui ne se
-joignent pas directement.
+Several hubs are possible. The `hub` option is independent of the trust level: an untrusted hub
+(section 14) relays encrypted data between trusted devices that cannot reach each other directly.
 
-## 7. Modèle de données
+## 7. Data model
 
-### Appareil
+### Device
 
-`id` (`DeviceID`), nom, niveau de confiance (`trusted`, `untrusted`), `hub`, adresses connues,
-dernier contact, appareil qui l'a introduit.
+`id` (`DeviceID`), name, trust level (`trusted`, `untrusted`), `hub`, known addresses, last contact,
+device that introduced it.
 
-### Dossier
+### Folder
 
-`id`, `label`, chemin local, type (`sendreceive`, `sendonly`, `receiveonly` ; toujours `vault` sur
-un nœud non fiable), liste des appareils, motifs d'exclusion (globs simples), politique réseau
-(section 10), clé de dossier et sa génération (section 14).
+`id`, `label`, local path, type (`sendreceive`, `sendonly`, `receiveonly`; always `vault` on an
+untrusted node), list of devices, exclusion patterns (simple globs), network policy (section 10),
+folder key and its generation (section 14).
 
-### Fichier (entrée d'index)
+### File (index entry)
 
-`path` relatif (normalisé NFC, séparateur `/`), `type` (fichier, dossier, lien symbolique),
-`size`, `mtime`, `mode`, `deleted`, `version` (vecteur de versions par appareil), `blocks`
-(liste de SHA-256 de blocs de taille fixe 1 Mio).
+Relative `path` (NFC-normalized, `/` separator), `type` (file, directory, symbolic link), `size`,
+`mtime`, `mode`, `deleted`, `version` (version vector per device), `blocks` (list of SHA-256 hashes
+of fixed-size 1 MiB blocks).
 
-### Stockage
+### Storage
 
-SQLite, une base par dossier, dans le répertoire d'état de l'application (jamais dans le dossier
-synchronisé). Préférer un pilote sans cgo si la compilation croisée et gomobile le permettent ;
-consigner le choix.
+SQLite, one database per folder, in the application's state directory (never in the synchronized
+folder). Prefer a driver without cgo if cross-compilation and gomobile allow it; record the choice.
 
-Répertoire réservé dans chaque dossier synchronisé : `.hlekkr/` (corbeille, fichiers temporaires),
-toujours exclu de la synchronisation.
+Reserved directory in each synchronized folder: `.hlekkr/` (trash, temporary files), always excluded
+from synchronization.
 
-## 8. Moteur de synchronisation
+## 8. Synchronization engine
 
-- **Détection locale** : inotify (Linux) avec regroupement des événements, plus rescan complet
-  périodique (1 h par défaut) et au démarrage. Sous Android : rescan sur déclencheur (section 10).
-- **Fichier en cours d'écriture** : ne pas indexer un fichier dont taille ou mtime ont changé
-  pendant le hachage ; réessayer plus tard.
-- **Échange d'index** : à la connexion, envoi des entrées modifiées depuis le dernier numéro de
-  séquence connu du pair ; ensuite, mises à jour incrémentales.
-- **Décision** par fichier, en comparant les vecteurs de versions : identique, distant plus récent
-  (télécharger), local plus récent (ne rien faire), concurrents (conflit).
-- **Téléchargement** : demander les blocs manquants, réutiliser les blocs déjà présents localement,
-  écrire dans un fichier temporaire sous `.hlekkr/tmp/`, vérifier chaque bloc et le fichier entier,
-  `fsync`, puis renommage atomique. Reprise au bloc près après coupure.
-- **Conflit** : la version gagnante (mtime le plus récent, puis `DeviceID`) garde le nom ; la
-  perdante est renommée `nom.conflict-<appareil>-<AAAAMMJJ-HHMMSS>.ext` et synchronisée comme un
-  fichier normal. Jamais d'écrasement.
-- **Suppression** : marqueur `deleted` propagé. Suppression contre modification concurrente : la
-  modification gagne.
-- **Corbeille** : tout fichier écrasé ou supprimé **par la synchronisation** est déplacé dans
-  `.hlekkr/trash/<horodatage>/` ; rétention configurable, 365 jours par défaut.
-- **Garde-fous** : refuser d'appliquer une suppression massive (plus de 50 % ou plus de 500
-  fichiers d'un dossier en une fois) sans confirmation ; un dossier dont la racine a disparu
-  (disque non monté) passe en erreur et ne propage **aucune** suppression. Un fichier marqueur à
-  la racine sert de preuve de montage.
-- **Sensibilité à la casse et caractères interdits** : un fichier qui ne peut pas être créé sur la
-  cible passe en erreur visible, il n'est ni renommé ni ignoré en silence.
-- **Nœud non fiable** : mode `vault`, décrit section 14. Le nœud ne scanne rien et ne décide
-  rien ; il conserve et retransmet.
+- **Local detection**: inotify (Linux) with event batching, plus a full periodic rescan (1 h by
+  default) and at startup. On Android: rescan on trigger (section 10).
+- **File being written**: do not index a file whose size or mtime changed during hashing; retry
+  later.
+- **Index exchange**: on connection, send the entries modified since the last sequence number known
+  to the peer; then, incremental updates.
+- **Decision** per file, by comparing version vectors: identical, remote newer (download), local
+  newer (do nothing), concurrent (conflict).
+- **Download**: request the missing blocks, reuse the blocks already present locally, write into a
+  temporary file under `.hlekkr/tmp/`, verify each block and the whole file, `fsync`, then atomic
+  rename. Resume at block granularity after an interruption.
+- **Conflict**: the winning version (most recent mtime, then `DeviceID`) keeps the name; the losing
+  one is renamed `name.conflict-<device>-<YYYYMMDD-HHMMSS>.ext` and synchronized like a normal file.
+  Never an overwrite.
+- **Deletion**: `deleted` marker propagated. Deletion versus concurrent modification: the
+  modification wins.
+- **Trash**: any file overwritten or deleted **by synchronization** is moved into
+  `.hlekkr/trash/<timestamp>/`; configurable retention, 365 days by default.
+- **Safeguards**: refuse to apply a mass deletion (more than 50% or more than 500 files of a folder
+  at once) without confirmation; a folder whose root has disappeared (unmounted disk) goes into
+  error and propagates **no** deletion. A marker file at the root serves as proof of mounting.
+- **Case sensitivity and forbidden characters**: a file that cannot be created on the target goes
+  into a visible error; it is neither renamed nor silently ignored.
+- **Untrusted node**: `vault` mode, described in section 14. The node scans nothing and decides
+  nothing; it keeps and retransmits.
 
-## 9. Protocole
+## 9. Protocol
 
-Messages préfixés par leur longueur sur le flux TLS, taille maximale bornée. Format d'encodage au
-choix (protobuf ou équivalent), à consigner et à documenter dans `docs/PROTOCOL.md`.
+Messages prefixed with their length on the TLS stream, with a bounded maximum size. Encoding format
+of choice (protobuf or equivalent), to be recorded and documented in `docs/PROTOCOL.md`.
 
-Messages : `Auth`, `PairRequest`, `PairResponse`, `ClusterConfig` (appareils et dossiers
-partagés), `IndexUpdate`, `SealedIndexUpdate`, `BlockRequest`, `BlockResponse`, `DeviceAnnounce`,
+Messages: `Auth`, `PairRequest`, `PairResponse`, `ClusterConfig` (devices and shared folders),
+`IndexUpdate`, `SealedIndexUpdate`, `BlockRequest`, `BlockResponse`, `DeviceAnnounce`,
 `DeviceRevoke`, `Ping`, `Close`.
 
-Avec un nœud non fiable (section 14), l'index circule par `SealedIndexUpdate` et les blocs
-demandés sont des blocs chiffrés. `DeviceAnnounce` et `DeviceRevoke` sont signés (section 5).
+With an untrusted node (section 14), the index travels through `SealedIndexUpdate` and the requested
+blocks are encrypted blocks. `DeviceAnnounce` and `DeviceRevoke` are signed (section 5).
 
-Version de protocole négociée dans `Auth` ; version incompatible : fermeture avec erreur visible
-côté interface.
+Protocol version negotiated in `Auth`; incompatible version: connection closed with a visible error
+on the interface side.
 
 ## 10. Android
 
-- Kotlin, interface Compose, cœur Go embarqué en AAR via gomobile.
-- **Stockage** : le cœur Go a besoin de chemins réels. Demander l'accès à tous les fichiers
-  (`MANAGE_EXTERNAL_STORAGE`), acceptable car l'application n'est pas distribuée par le Play Store.
-- **Photos** : dossier caméra en `sendonly` par défaut. Une tâche déclenchée par les changements du
-  MediaStore lance un rescan et un envoi. Indicateur par photo : « sauvegardée sur N appareils »,
-  en distinguant appareils de confiance et nœuds non fiables. Un appareil compte quand il a
-  annoncé ce contenu exact, dans cette version ou une plus récente (D26).
-- **Arrière-plan** : pas de connexion permanente par défaut. WorkManager avec contrainte réseau ; réveil
-  périodique (15 min) pour recevoir, par une alarme autorisée en veille profonde (D34) ; service au premier plan avec notification uniquement pendant
-  un transfert actif. Guider l'utilisateur pour l'exemption d'optimisation de batterie. Option
-  « Rester connecté », désactivée par défaut (D46) : service au premier plan permanent, en Wi-Fi
-  ou toujours, à côté du réveil périodique.
-- **Politique réseau par dossier** : `wifi-only`, `any`, ou `any` avec taille maximale par fichier
-  en données mobiles, annoncée aux pairs (D32 ; 25 Mo par défaut) ; plafond mensuel optionnel de
-  données mobiles (D33). `wifi-only` s'entend « réseau non facturé » ; l'application signale le
-  réseau au cœur, qui n'y a pas accès (D25).
-- **Appairage** : scan du QR code avec une bibliothèque sans services Google ; affichage d'un QR
-  code pour ajouter un autre appareil.
-- **Écrans** : état global, dossiers (état, fichiers en attente, erreurs, conflits), appareils
-  (dernier contact), appairage, réglages.
-- **Fiche de secours** (section 14) : affichage pour impression, et scan pour restaurer.
-- **Liaison avec le cœur** : `mobile/` expose le même contrat JSON que l'API locale (section 11)
-  et le même flux d'événements ; pas de seconde API.
-- Aucun service Google requis (pas de FCM).
+- Kotlin, Compose user interface, Go core embedded as an AAR through gomobile.
+- **Storage**: the Go core needs real paths. Request access to all files
+  (`MANAGE_EXTERNAL_STORAGE`), acceptable because the application is not distributed through the
+  Play Store.
+- **Photos**: camera folder as `sendonly` by default. A job triggered by MediaStore changes starts a
+  rescan and an upload. Per-photo indicator: "sauvegardée sur N appareils" (backed up on N devices),
+  distinguishing trusted devices from untrusted nodes. A device counts when it has announced this
+  exact content, in this version or a newer one (D26).
+- **Background**: no permanent connection by default. WorkManager with a network constraint;
+  periodic wake-up (15 min) to receive, through an alarm allowed in deep sleep (D34); foreground
+  service with a notification only during an active transfer. Guide the user through the battery
+  optimization exemption. Option "Rester connecté" (Stay connected), disabled by default (D46):
+  permanent foreground service, on Wi-Fi or always, alongside the periodic wake-up.
+- **Per-folder network policy**: `wifi-only`, `any`, or `any` with a maximum size per file on mobile
+  data, announced to peers (D32; 25 MB by default); optional monthly cap on mobile data (D33).
+  `wifi-only` means "unmetered network"; the application reports the network to the core, which has
+  no access to it (D25).
+- **Pairing**: QR code scanning with a library without Google services; display of a QR code to add
+  another device.
+- **Screens**: global status, folders (status, pending files, errors, conflicts), devices (last
+  contact), pairing, settings.
+- **Recovery sheet** (section 14): display for printing, and scanning to restore.
+- **Binding with the core**: `mobile/` exposes the same JSON contract as the local API (section 11)
+  and the same event stream; no second API.
+- No Google service required (no FCM).
 
-## 11. Linux : démon, API locale, panneau
+## 11. Linux: daemon, local API, panel
 
-### Démon
+### Daemon
 
-- `hlekkrd` en service systemd utilisateur ; configuration TOML dans `$XDG_CONFIG_HOME/hlekkr/`.
-- Journalisation structurée vers journald.
+- `hlekkrd` as a systemd user service; TOML configuration in `$XDG_CONFIG_HOME/hlekkr/`.
+- Structured logging to journald.
 
-### API locale
+### Local API
 
-HTTP + JSON sur socket Unix `$XDG_RUNTIME_DIR/hlekkr.sock` (droits `0600`) :
+HTTP + JSON over the Unix socket `$XDG_RUNTIME_DIR/hlekkr.sock` (permissions `0600`):
 
-- `GET /status` : état global (`ok`, `syncing`, `warning`, `error`) ;
-- `GET /folders`, `GET /folders/{id}` : état, fichiers en attente, erreurs, conflits ;
-- `GET /devices` : connecté ou non, dernier contact, adresse utilisée ;
-- `POST /pairing` : crée un jeton pour un niveau de confiance donné et renvoie la charge utile et
-  le QR code (SVG ou PNG, et matrice de modules pour le panneau) ;
-- `POST /pairing/adopt` : appairage en sens inverse à partir d'une chaîne `join` (section 5) ;
-- `POST /folders`, `DELETE /folders/{id}`, `POST /folders/{id}/rescan` ;
-- `POST /conflicts/{id}/resolve` : garder l'une, l'autre, ou les deux ;
-- `POST /folders/{id}/confirm-deletions` ;
-- `POST /folders/{id}/rotate-key` : renouvelle la clé du dossier (section 14) ;
-- `POST /recovery-sheet` : produit la fiche de secours ; `POST /restore` : restaure tous les
-  dossiers de la fiche à partir d'un nœud non fiable, chacun dans un répertoire vide ;
-- `GET /events` : flux d'événements (JSON par ligne).
+- `GET /status`: global state (`ok`, `syncing`, `warning`, `error`);
+- `GET /folders`, `GET /folders/{id}`: state, pending files, errors, conflicts;
+- `GET /devices`: connected or not, last contact, address in use;
+- `POST /pairing`: creates a token for a given trust level and returns the payload and the QR code
+  (SVG or PNG, and module matrix for the panel);
+- `POST /pairing/adopt`: reverse pairing from a `join` string (section 5);
+- `POST /folders`, `DELETE /folders/{id}`, `POST /folders/{id}/rescan`;
+- `POST /conflicts/{id}/resolve`: keep one, the other, or both;
+- `POST /folders/{id}/confirm-deletions`;
+- `POST /folders/{id}/rotate-key`: renews the folder key (section 14);
+- `POST /recovery-sheet`: produces the recovery sheet; `POST /restore`: restores all the folders of
+  the sheet from an untrusted node, each into an empty directory;
+- `GET /events`: event stream (one JSON object per line).
 
-`hlekkrctl` est un client de cette API ; il sert aussi aux tests. `hlekkrctl ui` en est la
-version plein écran, dans un terminal : ce que fait la fenêtre de gestion du panneau, aussi par
-SSH sur un appareil sans écran (D42).
+`hlekkrctl` is a client of this API; it is also used by the tests. `hlekkrctl ui` is its full-screen
+version, in a terminal: what the panel's management window does, also over SSH on a headless device
+(D42).
 
-### États à signaler (raison d'être du projet)
+### States to report (the project's reason for being)
 
-Chaque condition produit un événement, un état `warning` ou `error`, et une notification de bureau :
+Each condition produces an event, a `warning` or `error` state, and a desktop notification:
 
-- fichier en erreur (permission, nom invalide, espace disque) ;
-- conflit créé ;
-- appareil non vu depuis N jours (7 par défaut) ;
-- dossier dont des fichiers attendent un pair absent depuis plus de N heures ;
-- pivot injoignable depuis l'extérieur (auto-test périodique si possible) ;
-- suppression massive en attente de confirmation ;
-- racine de dossier absente ;
-- version de protocole incompatible ;
-- altération détectée sur un nœud non fiable (entrée ou bloc invalide) ;
-- sur le nœud non fiable lui-même : bloc chiffré abîmé sur son disque (jamais servi) ;
-- annonce ou révocation émise par un nœud non fiable (ignorée) ;
-- clé de dossier à renouveler après la révocation d'un appareil de confiance ;
-- aucune fiche de secours produite alors qu'un dossier est confié à un nœud non fiable.
+- file in error (permission, invalid name, disk space);
+- conflict created;
+- device not seen for N days (7 by default);
+- folder with files waiting for a peer absent for more than N hours;
+- hub unreachable from outside (periodic self-test if possible);
+- mass deletion awaiting confirmation;
+- missing folder root;
+- incompatible protocol version;
+- tampering detected on an untrusted node (invalid entry or block);
+- on the untrusted node itself: damaged encrypted block on its disk (never served);
+- announcement or revocation issued by an untrusted node (ignored);
+- folder key to renew after the revocation of a trusted device;
+- no recovery sheet produced while a folder is entrusted to an untrusted node.
 
-Les problèmes d'un appareil se voient aussi depuis ses appareils de confiance, qui se les
-relaient : un pivot ou un nœud non fiable sans écran est surveillé depuis le portable ou le
-téléphone, avec le nom de l'appareil qui signale le problème (`docs/DECISIONS.md` D38).
+A device's problems are also visible from its trusted devices, which relay them to each other: a
+headless hub or untrusted node is monitored from the laptop or the phone, with the name of the
+device reporting the problem (`docs/DECISIONS.md` D38).
 
-### Plugin Quickshell (Omarchy)
+### Quickshell plugin (Omarchy)
 
-- Plugin du shell Omarchy, installable par dépôt git. **Lire le format réel des plugins sur la
-  machine avant d'écrire quoi que ce soit.**
-- Widget de barre : icône à trois états (à jour, en cours, problème) avec compteur de problèmes.
-- Panneau : dossiers, appareils, liste des problèmes avec action associée, bouton « Appairer »
-  affichant le QR code, ajout d'un dossier.
-- Fenêtre de gestion, ouverte depuis le panneau : tout ce que `hlekkrctl` permet sur les
-  dossiers et les appareils (partager un dossier avec un appareil ou le lui retirer, créer un
-  dossier pour des appareils choisis, arrêter un dossier, retirer un appareil, appairer avec
-  des dossiers accordés, adopter un appareil sans écran), sans ligne de commande (D41).
-- Respect du thème Omarchy courant. Aucune logique métier en QML : tout passe par l'API locale.
-- Le plugin interroge l'API locale par l'intermédiaire de `hlekkrctl --json` lancé en sous-processus,
-  comme les plugins fournis avec Omarchy (`panels/dropbox`, `panels/tailscale`).
-- `omarchy plugin add` attend `manifest.json` à la racine du dépôt cloné : le contenu de `shell/`
-  est publié dans un dépôt dédié. Vérifier avec `omarchy plugin validate`.
+- Omarchy shell plugin, installable from a git repository. **Read the actual plugin format on the
+  machine before writing anything.**
+- Bar widget: three-state icon (up to date, in progress, problem) with a problem counter.
+- Panel: folders, devices, list of problems with the associated action, "Appairer" (Pair) button
+  showing the QR code, adding a folder.
+- Management window, opened from the panel: everything `hlekkrctl` allows on folders and devices
+  (share a folder with a device or remove it from that device, create a folder for chosen devices,
+  stop a folder, remove a device, pair with granted folders, adopt a headless device), without a
+  command line (D41).
+- Follows the current Omarchy theme. No business logic in QML: everything goes through the local
+  API.
+- The plugin queries the local API through `hlekkrctl --json` run as a subprocess, like the plugins
+  shipped with Omarchy (`panels/dropbox`, `panels/tailscale`).
+- `omarchy plugin add` expects `manifest.json` at the root of the cloned repository: the content of
+  `shell/` is published in a dedicated repository. Check with `omarchy plugin validate`.
 
-## 12. Phases et critères d'acceptation
+## 12. Phases and acceptance criteria
 
-### Phase 0 — amorçage et levée des risques
+### Phase 0: bootstrapping and de-risking
 
-Contenu : dépôt, arborescence, `docs/` ; essais jetables de ce qui pourrait bloquer plus tard :
-poignée de main TLS hybride seule et `Auth` à double signature, pilote SQLite sans cgo en
-`linux/arm64`, AAR gomobile minimal ouvrant une base SQLite sur un téléphone réel.
+Content: repository, layout, `docs/`; throwaway experiments on what could block later: hybrid TLS
+handshake alone and dual-signature `Auth`, cgo-free SQLite driver on `linux/arm64`, minimal gomobile
+AAR opening an SQLite database on a real phone.
 
-Acceptation : les trois essais passent, ou le repli retenu est consigné dans `docs/DECISIONS.md`.
+Acceptance: the three experiments pass, or the chosen fallback is recorded in `docs/DECISIONS.md`.
 
-### Phase 1 — cœur, deux machines Linux, réseau local
+### Phase 1: core, two Linux machines, local network
 
-Contenu : identité, transport, protocole, index, moteur, `hlekkrd`, `hlekkrctl`, configuration
-manuelle des pairs (pas encore d'appairage par QR code), banc de simulation. Le schéma du
-protocole réserve dès cette phase le niveau de confiance et les messages scellés (section 14).
+Content: identity, transport, protocol, index, engine, `hlekkrd`, `hlekkrctl`, manual configuration
+of peers (no QR code pairing yet), simulation bench. From this phase on, the protocol schema
+reserves the trust level and the sealed messages (section 14).
 
-Acceptation :
+Acceptance:
 
-- deux démons synchronisent un dossier dans les deux sens (création, modification, renommage,
-  suppression, sous-dossiers, fichier de 2 Gio, 10 000 petits fichiers) ;
-- coupure réseau ou arrêt brutal d'un démon en plein transfert : reprise sans corruption ;
-- modification concurrente : les deux versions existent des deux côtés ;
-- tests de refus : pas d'hybride, `DeviceID` inconnu ;
-- banc `sim/` : 3 nœuds, opérations aléatoires, partitions et arrêts injectés, convergence
-  vérifiée et aucun contenu perdu, sur au moins 1 000 scénarios à graine reproductible.
+- two daemons synchronize a folder in both directions (creation, modification, rename, deletion,
+  subfolders, 2 GiB file, 10,000 small files);
+- network outage or abrupt stop of a daemon in the middle of a transfer: resumption without
+  corruption;
+- concurrent modification: both versions exist on both sides;
+- refusal tests: no hybrid, unknown `DeviceID`;
+- `sim/` bench: 3 nodes, random operations, injected partitions and stops, convergence verified and
+  no content lost, over at least 1,000 scenarios with a reproducible seed.
 
-### Phase 2 — appairage et panneau
+### Phase 2: pairing and panel
 
-Contenu : appairage (QR code et chaîne texte, dans les deux sens), niveau de confiance, annonces et
-révocations signées, distribution des clés de dossier, mDNS, API locale complète, plugin
-Quickshell, unité systemd, PKGBUILD.
+Content: pairing (QR code and text string, in both directions), trust level, signed announcements
+and revocations, distribution of folder keys, mDNS, complete local API, Quickshell plugin, systemd
+unit, PKGBUILD.
 
-Acceptation : appairer deux machines sans éditer de fichier ; chaque état de la section 11 est
-provoqué par un test et visible dans `hlekkrctl` et dans le panneau.
+Acceptance: pair two machines without editing a file; each state of section 11 is triggered by a
+test and visible in `hlekkrctl` and in the panel.
 
-### Phase 3 — nœud pivot
+### Phase 3: hub node
 
-Contenu : mode `hub`, écoute publique, `ddns_command`, limitation de débit, compilation arm64,
-documentation d'ouverture de port (IPv6 et IPv4), fuzzing de la surface exposée.
+Content: `hub` mode, public listening, `ddns_command`, rate limiting, arm64 build, port opening
+documentation (IPv6 and IPv4), fuzzing of the exposed surface.
 
-Acceptation : un client hors du réseau local synchronise via le pivot ; un balayage de port et un
-client TLS quelconque n'obtiennent aucune information au-delà de la poignée de main.
+Acceptance: a client outside the local network synchronizes through the hub; a port scan and an
+arbitrary TLS client obtain no information beyond the handshake.
 
-### Phase 4 — nœud non fiable
+### Phase 4: untrusted node
 
-Contenu : mode `vault`, scellement des entrées, chiffrement des blocs, relais entre appareils de
-confiance, fiche de secours et restauration, renouvellement de clé, banc `sim/` étendu.
+Content: `vault` mode, entry sealing, block encryption, relay between trusted devices, recovery
+sheet and restore, key renewal, extended `sim/` bench.
 
-Acceptation :
+Acceptance:
 
-- aucun nom ni contenu en clair dans le répertoire d'état d'un nœud non fiable ;
-- deux appareils de confiance qui ne se connectent jamais directement convergent via le nœud ;
-- restauration complète, identique au bit près, avec la fiche de secours et le nœud seul ;
-- un nœud malveillant (bloc ou entrée altérés, entrées échangées ou rejouées, suppression forgée,
-  fausse annonce) est détecté, produit une erreur visible et ne modifie aucune donnée ;
-- banc `sim/` avec un nœud non fiable honnête et un nœud malveillant, 1 000 scénarios.
+- no plaintext name or content in the state directory of an untrusted node;
+- two trusted devices that never connect directly converge through the node;
+- complete restore, bit-for-bit identical, with the recovery sheet and the node alone;
+- a malicious node (tampered block or entry, swapped or replayed entries, forged deletion, false
+  announcement) is detected, produces a visible error and modifies no data;
+- `sim/` bench with an honest untrusted node and a malicious node, 1,000 scenarios.
 
-### Phase 5 — Android, envoi des photos
+### Phase 5: Android, photo upload
 
-Contenu : liaison gomobile, application, appairage par scan, dossier caméra en `sendonly`,
-déclencheur MediaStore, politique réseau.
+Content: gomobile binding, application, pairing by scanning, camera folder as `sendonly`, MediaStore
+trigger, network policy.
 
-Acceptation : une photo prise en 4G/5G arrive sur le pivot sans ouvrir l'application ; le
-compteur « sauvegardée sur N appareils » est exact ; respect de `wifi-only`.
+Acceptance: a photo taken on 4G/5G reaches the hub without opening the application; the "sauvegardée
+sur N appareils" counter is accurate; `wifi-only` is respected.
 
-### Phase 6 — Android, synchronisation bidirectionnelle
+### Phase 6: Android, bidirectional synchronization
 
-Contenu : dossiers `sendreceive` et `receiveonly`, réveil périodique, écrans de conflits et
-d'erreurs, plafond de données mobiles.
+Content: `sendreceive` and `receiveonly` folders, periodic wake-up, conflict and error screens,
+mobile data cap.
 
-Acceptation : un fichier modifié sur le PC apparaît sur le téléphone en moins de 20 minutes
-écran éteint ; consommation de batterie mesurée et consignée sur 24 h.
+Acceptance: a file modified on the PC appears on the phone in less than 20 minutes with the screen
+off; battery consumption measured and recorded over 24 h.
 
-## 13. Risques connus à garder en tête
+## 13. Known risks to keep in mind
 
-- La fiabilité du moteur (pas la cryptographie) est le risque principal : investir dans `sim/`
-  avant d'ajouter des fonctions.
-- Android : restrictions d'arrière-plan variables selon le constructeur et la version ; mesurer
-  sur l'appareil réel, ne pas se fier à l'émulateur.
-- Le port public du pivot est l'unique surface d'attaque distante : la garder minimale.
-- Projet non audité : ne pas le présenter comme « sûr » dans la documentation, décrire ce qui est
-  garanti et ce qui ne l'est pas.
-- Le chiffrement destiné aux nœuds non fiables est un assemblage maison de primitives standard :
-  c'est la partie qui a le plus besoin d'une relecture extérieure.
-- Fiche de secours perdue et plus aucun appareil de confiance : données irrécupérables.
-- Pilote SQLite sans cgo et gomobile : compatibilité à établir en phase 0, pas en phase 5.
-- Connexion du domicile sans IPv4 publique (CGNAT) : le pivot n'est alors joignable qu'en IPv6.
+- The reliability of the engine (not the cryptography) is the main risk: invest in `sim/` before
+  adding features.
+- Android: background restrictions vary by manufacturer and version; measure on the real device, do
+  not rely on the emulator.
+- The hub's public port is the only remote attack surface: keep it minimal.
+- Unaudited project: do not present it as "secure" in the documentation; describe what is guaranteed
+  and what is not.
+- The encryption meant for untrusted nodes is a home-made assembly of standard primitives: it is the
+  part that most needs an external review.
+- Lost recovery sheet and no trusted device left: unrecoverable data.
+- cgo-free SQLite driver and gomobile: compatibility to be established in phase 0, not in phase 5.
+- Home connection without a public IPv4 address (CGNAT): the hub is then reachable only over IPv6.
 
-## 14. Nœuds non fiables
+## 14. Untrusted nodes
 
-Un nœud non fiable est un appareil du groupe auquel on confie des données sans lui faire
-confiance : serveur loué, machine d'un proche, pivot hors du domicile. Il ne stocke et ne voit que
-du chiffré, mais reste utile comme sauvegarde hors site et comme relais entre des appareils de
-confiance qui ne se joignent pas directement.
+An untrusted node is a device of the group to which data is entrusted without trusting it: a rented
+server, a relative's machine, a hub away from home. It stores and sees only encrypted data, but
+remains useful as an off-site backup and as a relay between trusted devices that cannot reach each
+other directly.
 
-### Principe
+### Principle
 
-- La confiance est un attribut de l'appareil (`trusted` ou `untrusted`), fixé à l'appairage
-  (section 5) et indépendant de l'option `hub`. Un pivot peut être de confiance (le Raspberry Pi à
-  la maison, copie en clair) ou non fiable (copie chiffrée).
-- Un nœud non fiable ne reçoit **jamais** de clé de dossier, de nom de fichier ni de contenu en
-  clair. Il tient ses dossiers en mode `vault`.
-- Il ne peut ni annoncer ni révoquer un appareil, ni créer, modifier ou supprimer un fichier : il
-  conserve et retransmet ce que des appareils de confiance ont produit.
-- Faire passer un appareil de non fiable à de confiance exige un nouvel appairage, jamais une
-  simple mise à jour reçue du réseau.
+- Trust is an attribute of the device (`trusted` or `untrusted`), set at pairing (section 5) and
+  independent of the `hub` option. A hub can be trusted (the Raspberry Pi at home, plaintext copy)
+  or untrusted (encrypted copy).
+- An untrusted node **never** receives a folder key, a file name or plaintext content. It keeps its
+  folders in `vault` mode.
+- It can neither announce nor revoke a device, nor create, modify or delete a file: it keeps and
+  retransmits what trusted devices have produced.
+- Turning an untrusted device into a trusted one requires a new pairing, never a mere update
+  received from the network.
 
-### Clés
+### Keys
 
-- Une clé de dossier de 256 bits, aléatoire, générée à la création du dossier. Elle est transmise
-  aux seuls appareils de confiance, dans `ClusterConfig`, et stockée comme les clés privées
-  (section 4).
-- Sous-clés distinctes dérivées par HKDF-SHA-256 : noms, métadonnées, données.
-- Chaque clé de dossier porte un numéro de génération, visible dans les entrées scellées, pour
-  permettre son renouvellement.
+- A random 256-bit folder key, generated when the folder is created. It is transmitted only to
+  trusted devices, in `ClusterConfig`, and stored like the private keys (section 4).
+- Distinct subkeys derived by HKDF-SHA-256: names, metadata, data.
+- Each folder key carries a generation number, visible in the sealed entries, to allow its renewal.
 
-### Ce que voit et stocke un nœud non fiable
+### What an untrusted node sees and stores
 
-Pour chaque fichier :
+For each file:
 
-- un identifiant opaque, `HMAC-SHA-256(clé des noms, chemin)`, stable d'une version à l'autre ;
-- une entrée scellée : l'entrée d'index complète (section 7) chiffrée en AES-256-GCM ;
-- une enveloppe en clair, authentifiée avec l'entrée scellée : identifiant opaque, vecteur de
-  versions, génération de clé, hachés et tailles des blocs chiffrés ;
-- les blocs chiffrés en AES-256-GCM, adressés par le SHA-256 du chiffré.
+- an opaque identifier, `HMAC-SHA-256(name key, path)`, stable from one version to the next;
+- a sealed entry: the complete index entry (section 7) encrypted with AES-256-GCM;
+- a plaintext envelope, authenticated together with the sealed entry: opaque identifier, version
+  vector, key generation, hashes and sizes of the encrypted blocks;
+- the blocks encrypted with AES-256-GCM, addressed by the SHA-256 of the ciphertext.
 
-La clé d'un bloc est dérivée du haché de son contenu en clair : un même bloc produit le même
-chiffré sur tous les appareils de confiance. Seuls les blocs modifiés sont renvoyés, et un
-transfert interrompu reprend au bloc près.
+The key of a block is derived from the hash of its plaintext content: the same block produces the
+same ciphertext on all trusted devices. Only modified blocks are sent again, and an interrupted
+transfer resumes at block granularity.
 
-Stockage sur le nœud : un magasin de blocs et un index SQLite, sans arborescence de fichiers. Les
-blocs qui ne sont plus référencés sont conservés pendant la durée de rétention de la corbeille
-(section 8) avant d'être supprimés.
+Storage on the node: a block store and an SQLite index, with no file tree. Blocks that are no longer
+referenced are kept for the trash retention period (section 8) before being deleted.
 
-### Lecture depuis un nœud non fiable
+### Reading from an untrusted node
 
-Un appareil de confiance vérifie et déchiffre chaque entrée scellée, puis la traite comme une
-entrée d'index reçue de l'appareil qui l'a produite : la décision (section 8) est inchangée,
-garde-fous compris. Chaque bloc est vérifié deux fois : haché du chiffré, puis haché du clair
-après déchiffrement. Toute vérification en échec est une erreur visible, et rien n'est écrit.
+A trusted device verifies and decrypts each sealed entry, then handles it as an index entry received
+from the device that produced it: the decision (section 8) is unchanged, safeguards included. Each
+block is verified twice: hash of the ciphertext, then hash of the plaintext after decryption. Any
+failed verification is a visible error, and nothing is written.
 
-### Garanties et limites
+### Guarantees and limits
 
-Garanti :
+Guaranteed:
 
-- confidentialité des contenus, des noms, de l'arborescence et des dates des fichiers ;
-- détection de toute altération, substitution ou fabrication d'une entrée ou d'un bloc ;
-- impossibilité pour le nœud de provoquer une suppression ou d'ajouter un appareil.
+- confidentiality of the contents, names, tree structure and dates of the files;
+- detection of any tampering, substitution or fabrication of an entry or a block;
+- impossibility for the node to cause a deletion or to add a device.
 
-Non garanti, à documenter tel quel :
+Not guaranteed, to be documented as such:
 
-- le nœud voit les tailles, le nombre de fichiers, les horaires d'activité, les identifiants des
-  appareils et l'égalité de deux blocs ;
-- il peut retenir des données ou présenter un état ancien. Un appareil qui connaît déjà une
-  version plus récente ne régresse jamais, mais un appareil restauré depuis ce seul nœud ne peut
-  pas savoir s'il lui manque les dernières modifications ;
-- il peut cesser de répondre ou tout effacer : ce n'est qu'une copie parmi d'autres.
+- the node sees the sizes, the number of files, the activity times, the identifiers of the devices
+  and whether two blocks are equal;
+- it can withhold data or present an old state. A device that already knows a newer version never
+  goes back, but a device restored from this node alone cannot know whether it is missing the latest
+  changes;
+- it can stop responding or erase everything: it is only one copy among others.
 
-### Fiche de secours
+### Recovery sheet
 
-- Document à imprimer (QR code et texte) contenant les clés de dossier et leurs générations.
-- Avec la fiche et un nœud non fiable seul, un nouvel appareil restaure l'intégralité des
-  dossiers.
-- Sans fiche et sans appareil de confiance survivant, les données du nœud sont irrécupérables.
-  L'interface le dit clairement et signale tant qu'aucune fiche n'a été produite.
+- Document to print (QR code and text) containing the folder keys and their generations.
+- With the sheet and an untrusted node alone, a new device restores all of the folders.
+- Without a sheet and without a surviving trusted device, the node's data is unrecoverable. The
+  interface says so clearly and warns as long as no sheet has been produced.
 
-### Révocation d'un appareil de confiance
+### Revocation of a trusted device
 
-Un appareil de confiance révoqué connaissait les clés de dossier. Chaque dossier concerné passe en
-`warning` jusqu'au renouvellement de sa clé : nouvelle génération, distribution aux appareils de
-confiance restants, ré-envoi complet vers les nœuds non fiables, puis suppression de l'ancienne
-génération sur ceux-ci. Déclenchement manuel en version 1 ; la fiche de secours est à réimprimer.
+A revoked trusted device knew the folder keys. Each affected folder goes into `warning` until its
+key is renewed: new generation, distribution to the remaining trusted devices, complete re-upload to
+the untrusted nodes, then deletion of the old generation on them. Manual trigger in version 1; the
+recovery sheet must be reprinted.
 
-### Exigences
+### Requirements
 
-- Un test vérifie qu'aucun nom ni contenu en clair n'apparaît dans le répertoire d'état d'un nœud
-  non fiable, ni dans ce qui lui est transmis.
-- Un test par altération : bloc modifié, entrée modifiée, entrées échangées, entrée ancienne
-  rejouée, suppression forgée, annonce ou révocation émise par le nœud.
-- Fuzzing du décodage des entrées scellées.
-- La construction complète est décrite dans `docs/CRYPTO.md` **avant** d'être codée.
+- A test checks that no plaintext name or content appears in the state directory of an untrusted
+  node, nor in what is transmitted to it.
+- One test per kind of tampering: modified block, modified entry, swapped entries, replayed old
+  entry, forged deletion, announcement or revocation issued by the node.
+- Fuzzing of the decoding of sealed entries.
+- The complete construction is described in `docs/CRYPTO.md` **before** it is coded.

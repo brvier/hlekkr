@@ -1,239 +1,242 @@
-# Application Android
+# Android app
 
-L'application embarque le même cœur que le démon Linux : mêmes dossiers, même appairage, même
-chiffrement. Elle ne garde aucune connexion ouverte en permanence : elle se réveille quand une
-photo est prise, et toutes les 15 minutes pour recevoir, échange ce qu'il y a à échanger, et se
-rendort.
+The app embeds the same core as the Linux daemon: same folders, same pairing, same encryption.
+It keeps no connection open permanently: it wakes up when a photo is taken, and every 15 minutes
+to receive, exchanges whatever there is to exchange, and goes back to sleep.
 
-Elle sauvegarde les photos du téléphone et synchronise d'autres dossiers dans les deux sens, en
-réception seule ou en envoi seul.
+It backs up the phone's photos and syncs other folders both ways, receive-only or send-only.
 
-## Installer
+## Install
 
-L'application n'est pas sur le Play Store : elle demande l'accès à tous les fichiers, que le
-Play Store réserve à quelques catégories d'applications.
+The app is not on the Play Store: it requests access to all files, which the Play Store reserves
+for a few categories of apps.
 
 ```sh
-make android-apk        # cœur Go (AAR) puis APK de debug
+make android-apk        # Go core (AAR), then the debug APK
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Android 11 ou plus récent. Il faut le SDK Android et le NDK (voir `CLAUDE.md`, section
-Environnement).
+Android 11 or later. You need the Android SDK and the NDK (see `CLAUDE.md`, Environment
+section).
 
-Au premier lancement, l'accueil liste les autorisations qui manquent, chacune avec son
-bouton **Autoriser** ; les **Réglages** les montrent toutes avec leur état, en une seule ligne
-« Tout est autorisé » quand rien ne manque :
+On first launch, the home screen lists the missing permissions, each with its **Autoriser**
+(Allow) button; **Réglages** (Settings) shows them all with their state, as a single line
+"Tout est autorisé" (Everything is allowed) when nothing is missing:
 
-- **Accès aux fichiers** : nécessaire pour lire `DCIM/Camera` et tout dossier synchronisé ;
-  l'application le redemande là où il bloque (accepter un dossier, sauvegarder les photos) ;
-- **Activité en arrière-plan** (exemption d'optimisation de la batterie) : sans elle, Android
-  retarde ou interdit les envois en arrière-plan ;
-- **Notifications** : une notification « Synchronisation en cours » s'affiche pendant un
-  transfert en arrière-plan, et seulement pendant celui-ci. Un réveil qui ne trouve rien à
-  échanger ne se voit pas.
+- **Accès aux fichiers** (File access): needed to read `DCIM/Camera` and any synced folder; the
+  app asks for it again where it is blocking (accepting a folder, backing up the photos);
+- **Activité en arrière-plan** (Background activity; the battery optimization exemption):
+  without it, Android delays or forbids sending in the background;
+- **Notifications**: a "Synchronisation en cours" (Syncing) notification is shown during a
+  background transfer, and only during it. A wake-up that finds nothing to exchange is not
+  visible.
 
-## L'accueil
+## The home screen
 
-Un seul écran, de haut en bas :
+A single screen, from top to bottom:
 
-- l'**état** en une phrase (« Tout est à jour », « Synchronisation en cours »…) au centre d'un
-  cercle de runes, qui tourne pendant un transfert ;
-- les **problèmes** à régler, chacun avec son action ;
-- les **dossiers**, ceux qu'un autre appareil propose et ceux qu'on a ignorés ;
-- les **appareils**, les trois premiers, connectés d'abord, et **Tout voir →** pour les autres.
+- the **state** in one sentence ("Tout est à jour" (Everything is up to date), "Synchronisation
+  en cours"…) in the center of a circle of runes, which spins during a transfer;
+- the **problems** to fix, each with its action;
+- the **folders**, those another device offers and those that were ignored;
+- the **devices**, the first three, connected ones first, and **Tout voir →** (See all) for the
+  others.
 
-Le bouton **+** en haut ajoute un appareil, un dossier ou la sauvegarde des photos ; la roue dentée
-ouvre les **Réglages** (ce téléphone, arrière-plan, données mobiles, autorisations, sécurité).
-Tirer l'écran vers le bas lance une synchronisation. Les couleurs suivent le thème clair ou
-sombre du téléphone.
+The **+** button at the top adds a device, a folder or the photo backup; the gear opens
+**Réglages** (this phone, background, mobile data, permissions, security). Pulling the screen
+down starts a sync. The colors follow the phone's light or dark theme.
 
-## Appairer avec le pivot ou un ordinateur
+## Pair with the hub or a computer
 
-Sur l'ordinateur ou le pivot :
+On the computer or the hub:
 
 ```sh
 hlekkrctl pair --trust trusted
 ```
 
-Sur le téléphone, bouton **+** de l'accueil, **Ajouter un appareil**, puis **Scanner son code** :
-dès que la caméra lit le code, le téléphone se connecte, et l'écran le montre (« Connexion à
-PD4E-X3… », jusqu'à 30 secondes), puis le résultat : les dossiers que l'ordinateur propose, à
-accepter tout de suite, ou la raison de l'échec en clair (code expiré ou déjà utilisé, appareil
-injoignable) avec **Réessayer**. On peut aussi saisir ou coller la chaîne `hlekkr://pair?…`
-(« Saisir ou coller le code »), ou ouvrir ce lien sur le téléphone : l'application demande alors
-confirmation avant de rejoindre. Le code vaut 5 minutes et ne sert qu'une fois.
+On the phone, the home screen's **+** button, **Ajouter un appareil** (Add a device), then
+**Scanner son code** (Scan its code): as soon as the camera reads the code, the phone connects,
+and the screen shows it ("Connexion à PD4E-X3…", up to 30 seconds), then the result: the
+folders the computer offers, to accept right away, or the reason for the failure in plain words
+(code expired or already used, device unreachable) with **Réessayer** (Retry). You can also type
+or paste the `hlekkr://pair?…` string ("Saisir ou coller le code": type or paste the code), or
+open that link on the phone: the app then asks for confirmation before joining. The code is
+valid for 5 minutes and can be used only once.
 
-Le scanner lit aussi un code clair sur fond sombre (`hlekkrctl pair` dans un terminal clair), et
-le code `hlekkr://join?…` d'un appareil sans écran (`hlekkrctl join`) : le téléphone l'ajoute
-alors au groupe, en choisissant son niveau de confiance et les dossiers à lui confier.
+The scanner also reads a light code on a dark background (`hlekkrctl pair` in a light
+terminal), and the `hlekkr://join?…` code of a device without a screen (`hlekkrctl join`): the
+phone then adds it to the group, choosing its trust level and the folders to entrust to it.
 
-Rien à ouvrir sur un ordinateur derrière un pare-feu (ufw sur Omarchy), s'il est sur le même
-réseau local : pendant l'appairage, le téléphone s'annonce sur ce réseau, et l'ordinateur le
-rappelle. Ensuite, sur un réseau où il trouve un appareil de son groupe, le téléphone s'annonce
-tant que l'application tourne, et l'ordinateur l'appelle (`docs/PROTOCOL.md`, téléphones).
-Ailleurs, il ne s'annonce pas : son identifiant ne circule pas sur les Wi-Fi publics.
+Nothing to open on a computer behind a firewall (ufw on Omarchy) if it is on the same local
+network: during pairing, the phone announces itself on that network, and the computer calls it
+back. Afterwards, on a network where it finds a device of its group, the phone announces itself
+as long as the app is running, and the computer calls it (`docs/PROTOCOL.md`, phones).
+Elsewhere, it does not announce itself: its identifier does not travel over public Wi-Fi.
 
-Ouvrir le port (`sudo ufw allow from 192.168.1.0/24 to any app hlekkr`) ne sert plus que sur un
-réseau qui ne relaie pas le multicast (Wi-Fi invité, isolation des clients). Hors du réseau
-local, c'est le pivot qui relie le téléphone aux ordinateurs.
+Opening the port (`sudo ufw allow from 192.168.1.0/24 to any app hlekkr`) is now only useful on
+a network that does not relay multicast (guest Wi-Fi, client isolation). Outside the local
+network, it is the hub that links the phone to the computers.
 
-Pour qu'un autre appareil scanne le téléphone, **Ajouter un appareil**, **Montrer un code** :
-choisir le niveau de confiance (de confiance, ou nœud non fiable qui ne voit que du chiffré) et
-les dossiers à partager, puis **Afficher le code**. L'écran passe en pleine luminosité tant que
-le code est affiché, avec le temps qui lui reste ; il annonce l'appareil qui l'a utilisé, et
-quitter l'écran annule le code.
+For another device to scan the phone, **Ajouter un appareil**, **Montrer un code** (Show a code):
+choose the trust level (trusted, or untrusted node that sees only encrypted data) and the folders
+to share, then **Afficher le code** (Display the code). The screen goes to full brightness while
+the code is displayed, with the time it has left; it announces the device that used it, and
+leaving the screen cancels the code.
 
-## Sauvegarder les photos
+## Back up the photos
 
-Bouton **+** de l'accueil, **Sauvegarder les photos** (aussi proposé dans la liste des dossiers
-tant que les photos ne sont pas sauvegardées) : les appareils de confiance sont cochés
-d'avance, décochez ceux qui ne doivent pas recevoir les photos, puis confirmez. Le dossier `DCIM/Camera` est alors envoyé, sans jamais rien recevoir ni
-supprimer sur le téléphone (envoi seul).
+Home screen **+** button, **Sauvegarder les photos** (Back up the photos; also offered in the
+folder list as long as the photos are not backed up): the trusted devices are checked in
+advance, uncheck those that should not receive the photos, then confirm. The `DCIM/Camera`
+folder is then sent, without ever receiving or deleting anything on the phone (send-only).
 
-Sur l'appareil qui reçoit, le dossier apparaît comme proposé (`hlekkrctl status`) ; on l'accepte
-en réception seule :
+On the receiving device, the folder shows up as offered (`hlekkrctl status`); accept it as
+receive-only:
 
 ```sh
 hlekkrctl folder add photos-xxxxxxx ~/Photos/Téléphone --type receiveonly
 ```
 
-Ensuite, chaque photo ou vidéo prise part d'elle-même, sans ouvrir l'application, en général
-quelques secondes après la prise.
+From then on, every photo or video taken goes out by itself, without opening the app, usually a
+few seconds after it is taken.
 
-Par défaut, une photo part aussi en données mobiles, mais un fichier de plus de 25 Mo (une
-vidéo) attend le Wi-Fi : voir « Données mobiles » ci-dessous.
+By default, a photo also goes out over mobile data, but a file larger than 25 MB (a video) waits
+for Wi-Fi: see "Mobile data" below.
 
-## Recevoir des dossiers
+## Receive folders
 
-Un dossier partagé avec le téléphone depuis un autre appareil apparaît comme proposé dans la
-liste des dossiers de l'accueil. **Accepter** montre ce qui sera fait, et un second
-**Accepter** suffit ; chaque choix se change d'un geste :
+A folder shared with the phone from another device shows up as offered in the home screen's
+folder list. **Accepter** (Accept) shows what will be done, and a second **Accepter** is enough;
+each choice can be changed with a single tap:
 
-- **emplacement** : par défaut à la racine du stockage partagé, sous le nom du dossier
-  (« Stockage interne › Documents » pour « Documents ») ; **Modifier** permet de saisir un autre
-  chemin ; s'il existe déjà, son contenu est fusionné avec celui des autres appareils ;
-- **options** : le **sens**, envoi et réception (par défaut), réception seule (les changements
-  faits sur le téléphone ne partent pas ; ils sont comptés dans le détail du dossier) ou envoi
-  seul, et le **réseau** (voir ci-dessous).
+- **emplacement** (location): by default at the root of the shared storage, under the folder's
+  name ("Stockage interne › Documents" for "Documents"); **Modifier** (Edit) lets you enter
+  another path; if it already exists, its content is merged with that of the other devices;
+- **options**: the **sens** (direction), send and receive (the default), receive-only (changes
+  made on the phone do not go out; they are counted in the folder's details) or send-only, and
+  the **réseau** (network, see below).
 
-Un dossier qu'on ne veut pas sur le téléphone : **Ne pas synchroniser sur ce téléphone**, sous le
-bouton Accepter, puis **Ignorer**. Il n'est plus proposé, mais reste en bas de la liste des
-dossiers, marqué « Ignoré » : le toucher permet encore de l'accepter. Un dossier que l'autre appareil cesse de
-synchroniser n'est plus proposé non plus.
+A folder you do not want on the phone: **Ne pas synchroniser sur ce téléphone** (Do not sync on
+this phone), under the Accepter button, then **Ignorer** (Ignore). It is no longer offered, but
+stays at the bottom of the folder list, marked "Ignoré" (Ignored): tapping it still lets you
+accept it. A folder that the other device stops syncing is no longer offered either.
 
-**Nouveau dossier**, dans le menu **+** de l'accueil, partage un dossier du téléphone
-avec les appareils choisis ; ils le voient proposé à leur tour.
+**Nouveau dossier** (New folder), in the home screen's **+** menu, shares a folder of the phone
+with the chosen devices; they see it offered in turn.
 
-Les fichiers arrivent au réveil suivant, au plus 15 minutes après leur modification ailleurs,
-même écran éteint et téléphone en veille profonde, ou tout de suite en tirant l'accueil
-vers le bas. Ce délai suppose l'exemption d'optimisation de la batterie : sans elle, Android
-peut retarder le réveil et couper le réseau en veille.
+Files arrive at the next wake-up, at most 15 minutes after they were changed elsewhere, even
+with the screen off and the phone in deep sleep, or right away by pulling the home screen down.
+This delay assumes the battery optimization exemption: without it, Android may delay the wake-up
+and cut the network during sleep.
 
-### Rester connecté
+### Stay connected
 
-**Réglages › Arrière-plan › Rester connecté** garde le téléphone joignable entre deux réveils :
-ce qui change sur les autres appareils arrive tout de suite, et un ordinateur qui reçoit les
-photos n'attend plus le réveil suivant pour les prendre. Trois choix :
+**Réglages › Arrière-plan › Rester connecté** (Settings › Background › Stay connected) keeps the
+phone reachable between two wake-ups: what changes on the other devices arrives right away, and
+a computer that receives the photos no longer waits for the next wake-up to take them. Three
+choices:
 
-- **Non** (par défaut) : réveil toutes les 15 minutes, comme décrit ci-dessus ;
-- **En Wi-Fi** : connecté tant que le réseau n'est pas facturé ; en données mobiles, la connexion
-  s'arrête et reprend avec le Wi-Fi ;
-- **Toujours** : connecté aussi en données mobiles. Les dossiers « Wi-Fi seulement » attendent
-  toujours le Wi-Fi, et le plafond mensuel s'applique.
+- **Non** (No; the default): a wake-up every 15 minutes, as described above;
+- **En Wi-Fi** (On Wi-Fi): connected as long as the network is not metered; on mobile data, the
+  connection stops and resumes with Wi-Fi;
+- **Toujours** (Always): connected on mobile data too. "Wi-Fi seulement" (Wi-Fi only) folders
+  still wait for Wi-Fi, and the monthly cap applies.
 
-Une notification discrète, « Connecté à vos appareils », reste en bas du volet tant que l'option
-agit ; Android l'impose. Le réveil toutes les 15 minutes continue à côté : il rescanne les
-dossiers du téléphone et relance la connexion si Android l'a arrêtée. L'option consomme
-davantage de batterie, et demande l'exemption d'optimisation de la batterie : sans elle,
-Android peut refuser de la relancer en arrière-plan et couper le réseau en veille.
+A discreet notification, "Connecté à vos appareils" (Connected to your devices), stays at the
+bottom of the notification shade as long as the option is in effect; Android requires it. The
+wake-up every 15 minutes goes on alongside: it rescans the phone's folders and restarts the
+connection if Android stopped it. The option uses more battery, and requires the battery
+optimization exemption: without it, Android may refuse to restart it in the background and cut
+the network during sleep.
 
-## Données mobiles
+## Mobile data
 
-Un Wi-Fi facturé (partage de connexion d'un autre téléphone) compte comme des données mobiles.
-Dans le détail de chaque dossier, la ligne **Réseau** résume la règle en une phrase ; la
-toucher propose les choix en une seule liste :
+A metered Wi-Fi network (tethering from another phone) counts as mobile data. In each folder's
+details, the **Réseau** (Network) line sums up the rule in one sentence; tapping it offers the
+choices in a single list:
 
-- **Wi-Fi seulement** : rien ne s'échange en données mobiles ; le dossier affiche « En attente du
-  Wi-Fi » ;
-- **Wi-Fi, et données mobiles jusqu'à 5, 25 ou 100 Mo par fichier**, ou **sans limite** : les
-  fichiers plus gros attendent le Wi-Fi, dans les deux sens, et le dossier l'indique (« 1 fichier
-  de plus de 25 Mo attend le Wi-Fi »). Les autres appareils le savent et ne réclament pas ces
-  fichiers au téléphone en attendant.
+- **Wi-Fi seulement**: nothing is exchanged over mobile data; the folder shows "En attente du
+  Wi-Fi" (Waiting for Wi-Fi);
+- **Wi-Fi, et données mobiles jusqu'à 5, 25 ou 100 Mo par fichier** (Wi-Fi, and mobile data up
+  to 5, 25 or 100 MB per file), or **sans limite** (no limit): larger files wait for Wi-Fi, in
+  both directions, and the folder says so ("1 fichier de plus de 25 Mo attend le Wi-Fi"). The
+  other devices know it and do not request those files from the phone in the meantime.
 
-**Réglages**, **Données mobiles** : ce que l'application a échangé ce mois-ci hors Wi-Fi,
-et le **plafond mensuel** facultatif, à choisir en touchant la ligne. Une fois atteint, plus rien ne s'échange en données mobiles
-jusqu'au mois suivant (« Plafond mensuel de données mobiles atteint » sur l'accueil) ; le
-Wi-Fi n'est ni compté ni bloqué. Le compte est celui de l'application, pas celui de l'opérateur,
-et le plafond peut être dépassé de ce qui était en cours de transfert (quelques Mo).
+**Réglages**, **Données mobiles** (Mobile data): what the app exchanged this month outside Wi-Fi,
+and the optional **plafond mensuel** (monthly cap), chosen by tapping the line. Once it is
+reached, nothing more is exchanged over mobile data until the next month ("Plafond mensuel de
+données mobiles atteint" on the home screen); Wi-Fi is neither counted nor blocked. The count is
+the app's own, not the carrier's, and the cap may be exceeded by whatever was being transferred
+(a few MB).
 
-## Conflits et erreurs
+## Conflicts and errors
 
-Quand un fichier a été modifié à deux endroits avant que les appareils ne se parlent, les deux
-versions sont gardées : la plus récente sous le nom du fichier, l'autre en copie de conflit. Le
-détail du dossier montre chaque conflit, avec la taille, la date et l'appareil de chaque
-version, et trois choix : garder **le fichier**, **la copie** ou **les deux** (la copie perd
-alors son marqueur de conflit). La version écartée va dans la corbeille du dossier
-(`.hlekkr/trash/`), jamais supprimée.
+When a file was changed in two places before the devices talked to each other, both versions are
+kept: the most recent under the file's name, the other as a conflict copy. The folder's details
+show each conflict, with the size, the date and the device of each version, and three choices:
+keep **le fichier** (the file), **la copie** (the copy) or **les deux** (both; the copy then
+loses its conflict marker). The discarded version goes to the folder's trash (`.hlekkr/trash/`),
+never deleted.
 
-Le même écran liste les fichiers en erreur (nom refusé par le téléphone, droits, stockage
-plein…), avec le message et depuis quand. Un nom avec `" * : < > ? \ |`, permis sous Linux, ne
-peut pas exister sur le stockage du téléphone : renommez le fichier sur l'autre appareil.
-L'écran montre aussi les suppressions massives qui attendent votre confirmation. Sur
-l'accueil, un problème lié à un dossier a un bouton **Ouvrir le dossier**, et la fiche de secours à
-imprimer un bouton **Créer la fiche**. Suspendre le dossier est dans son menu ⋮ ; **Arrêter la
-synchronisation**, avec confirmation, est aussi en bas de l'écran du dossier : le dossier quitte ce
-téléphone seulement, ses fichiers restent ici et sur les autres appareils.
+The same screen lists the files in error (name refused by the phone, permissions, storage
+full…), with the message and since when. A name with `" * : < > ? \ |`, allowed on Linux, cannot
+exist on the phone's storage: rename the file on the other device. The screen also shows the
+mass deletions awaiting your confirmation. On the home screen, a problem tied to a folder has an
+**Ouvrir le dossier** (Open the folder) button, and the recovery sheet to print a **Créer la
+fiche** (Create the sheet) button. Pausing the folder is in its ⋮ menu; **Arrêter la
+synchronisation** (Stop syncing), with confirmation, is also at the bottom of the folder screen:
+the folder leaves this phone only, its files stay here and on the other devices.
 
-## Savoir ce qui est sauvegardé
+## Knowing what is backed up
 
-Le détail du dossier liste, sous **Partagé avec**, les appareils avec qui il est partagé : leur
-niveau de confiance et leur dernière connexion, comme dans la liste des appareils. La croix d'un
-appareil arrête de le lui partager, après confirmation : il garde les fichiers qu'il a déjà, mais
-ne reçoit plus rien de ce dossier depuis ce téléphone. Si un autre appareil le lui partage aussi,
-il faut le retirer là-bas également. **Partager avec un appareil** l'ajoute à la liste.
+The folder's details list, under **Partagé avec** (Shared with), the devices it is shared with:
+their trust level and their last connection, as in the device list. A device's cross stops
+sharing the folder with it, after confirmation: it keeps the files it already has, but no longer
+receives anything of this folder from this phone. If another device also shares it with that
+device, you have to remove it there as well. **Partager avec un appareil** (Share with a device)
+adds one to the list.
 
-Sur l'accueil, ou dans **Tout voir →**, toucher un appareil ouvre sa fiche : identifiant entier à copier,
-adresses connues, dossiers que ce téléphone partage avec lui (la croix arrête d'en partager un,
-**Partager un dossier** en ajoute un), et **Retirer du groupe**. Ce retrait, confirmé d'abord,
-vaut pour tout le groupe : tous vos appareils l'oublient, et il faudra l'appairer de nouveau pour
-le reprendre.
+On the home screen, or in **Tout voir →**, tapping a device opens its page: full identifier to
+copy, known addresses, folders this phone shares with it (the cross stops sharing one,
+**Partager un dossier** (Share a folder) adds one), and **Retirer du groupe** (Remove from the
+group). This removal, confirmed first, applies to the whole group: all your devices forget it,
+and it will have to be paired again to take it back.
 
-Le détail du dossier indique pour chaque photo « Sauvegardée sur N appareils », en précisant
-combien sont des nœuds non fiables (ils gardent une copie chiffrée, utile avec la fiche de
-secours). Le résumé **Sauvegarde**, une barre et sa légende, compte les photos :
+The folder's details show for each photo "Sauvegardée sur N appareils" (Backed up on N devices),
+stating how many are untrusted nodes (they keep an encrypted copy, useful with the recovery
+sheet). The **Sauvegarde** (Backup) summary, a bar and its legend, counts the photos:
 
-- sur au moins un appareil de confiance ;
-- sur des nœuds non fiables seulement ;
-- **nulle part ailleurs** : celles-là n'existent que sur ce téléphone.
+- on at least one trusted device;
+- on untrusted nodes only;
+- **nulle part ailleurs** (nowhere else): those exist only on this phone.
 
-Un appareil compte quand il a annoncé avoir exactement ce contenu : une copie en cours de
-transfert ne compte pas encore, et une copie déjà reçue compte même si l'appareil est éteint.
+A device counts when it has announced having exactly this content: a copy being transferred does
+not count yet, and a copy already received counts even if the device is off.
 
-## Fiche de secours
+## Recovery sheet
 
-**Réglages**, **Fiche de secours** : **Créer la fiche** affiche la fiche des dossiers
-gardés par un nœud non fiable (texte et QR code), à imprimer et ranger hors ligne ; les captures
-d'écran sont bloquées sur cet écran. **Restaurer depuis une fiche** (aussi proposé sur l'accueil
-d'un téléphone qui n'est encore relié à rien) scanne ou colle une fiche, puis restaure
-chaque dossier dans un sous-dossier vide.
-Voir `docs/NOEUD-NON-FIABLE.md`.
+**Réglages**, **Fiche de secours** (Recovery sheet): **Créer la fiche** displays the sheet for
+the folders kept by an untrusted node (text and QR code), to print and store offline;
+screenshots are blocked on this screen. **Restaurer depuis une fiche** (Restore from a sheet;
+also offered on the home screen of a phone not yet linked to anything) scans or pastes a sheet,
+then restores each folder into an empty subfolder.
+See `docs/UNTRUSTED-NODE.md`.
 
-## Licences
+## Licenses
 
-**Réglages**, **Licences** : la licence de l'application (MIT) et celles des composants
-qu'elle contient, cœur Go et bibliothèques Android, avec leurs textes.
+**Réglages**, **Licences** (Licenses): the license of the app (MIT) and those of the components
+it contains, Go core and Android libraries, with their texts.
 
-## Ce que l'application ne fait pas
+## What the app does not do
 
-- Recevoir en direct, sans l'option « Rester connecté » : un changement fait ailleurs arrive au
-  réveil suivant, pas à la seconde, sauf application ouverte (« Synchroniser maintenant »).
-- Être joint quand il dort, sans cette option : le téléphone trouve les autres et s'annonce tant
-  qu'il est ouvert ou qu'il synchronise, pas entre deux réveils.
-- Les secrets du téléphone (clé d'appareil, clés de dossier) sont chiffrés par une clé du
-  Keystore Android, propre à l'application et non exportable (`docs/CRYPTO.md` §1).
-  Désinstaller l'application les efface : l'appareil devra être appairé de nouveau.
-- Rien de l'application n'est sauvegardé par Android, ni copié vers un nouveau téléphone lors
-  d'un transfert de données (D44) : sur un nouveau téléphone, installez l'application et
-  appairez-le comme un nouvel appareil ; les dossiers reviennent des appareils avec lesquels ils
-  sont partagés.
+- Receive live, without the "Rester connecté" option: a change made elsewhere arrives at the
+  next wake-up, not within the second, unless the app is open ("Synchroniser maintenant": sync
+  now).
+- Be reached while it sleeps, without that option: the phone finds the others and announces
+  itself as long as it is open or syncing, not between two wake-ups.
+- The phone's secrets (device key, folder keys) are encrypted with an Android Keystore key,
+  specific to the app and not exportable (`docs/CRYPTO.md` §1). Uninstalling the app erases
+  them: the device will have to be paired again.
+- Nothing of the app is backed up by Android, or copied to a new phone during a data transfer
+  (D44): on a new phone, install the app and pair it as a new device; the folders come back from
+  the devices they are shared with.

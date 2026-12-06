@@ -1,17 +1,17 @@
 # Maintainer: Benoît HERVIER
 #
-# Construction locale :
-#   make dist && cp dist/hlekkr-*.tar.gz packaging/arch/ && cd packaging/arch && makepkg -si
+# Local build (-d: Go may come from mise rather than pacman):
+#   make dist && cp dist/hlekkr-*.tar.gz packaging/arch/ && cd packaging/arch && makepkg -si -d
 pkgname=hlekkr
 pkgver=0.10.1
 pkgrel=1
-pkgdesc="Synchronisation de dossiers pair-à-pair, chiffrée en post-quantique"
+pkgdesc="Peer-to-peer folder sync with post-quantum encryption"
 arch=('x86_64' 'aarch64')
 license=('MIT')
 depends=('glibc')
 makedepends=('go>=1.27')
-optdepends=('libnotify: notifications de bureau (notify-send)'
-            'wl-clipboard: copie de la chaîne d'"'"'appairage depuis le panneau')
+optdepends=('libnotify: desktop notifications (notify-send)'
+            'wl-clipboard: copy the pairing string from the panel')
 source=("$pkgname-$pkgver.tar.gz")
 sha256sums=('SKIP')
 
@@ -32,17 +32,17 @@ package() {
   install -Dm755 bin/hlekkrd "$pkgdir/usr/bin/hlekkrd"
   install -Dm755 bin/hlekkrctl "$pkgdir/usr/bin/hlekkrctl"
   install -Dm644 packaging/hlekkrd.service "$pkgdir/usr/lib/systemd/user/hlekkrd.service"
-  # Profil ufw : sudo ufw allow hlekkr (inutile sur le réseau local, voir
-  # docs/PROTOCOL.md, traversée des pare-feu).
+  # ufw profile: sudo ufw allow hlekkr (not needed on the local network, see
+  # docs/PROTOCOL.md, firewall traversal).
   install -Dm644 packaging/ufw/hlekkr "$pkgdir/etc/ufw/applications.d/hlekkr"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 NOTICES "$pkgdir/usr/share/licenses/$pkgname/NOTICES"
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
   install -Dm644 docs/API.md "$pkgdir/usr/share/doc/$pkgname/API.md"
-  install -Dm644 docs/PIVOT.md "$pkgdir/usr/share/doc/$pkgname/PIVOT.md"
-  install -Dm644 docs/NOEUD-NON-FIABLE.md "$pkgdir/usr/share/doc/$pkgname/NOEUD-NON-FIABLE.md"
-  # Plugin Omarchy : omarchy plugin add ne prend qu'un dépôt git ; un lien
-  # suffit pour un usage local (voir README).
+  install -Dm644 docs/HUB.md "$pkgdir/usr/share/doc/$pkgname/HUB.md"
+  install -Dm644 docs/UNTRUSTED-NODE.md "$pkgdir/usr/share/doc/$pkgname/UNTRUSTED-NODE.md"
+  # Omarchy plugin: omarchy plugin add only takes a git repository; a symlink
+  # is enough for local use (see README).
   install -dm755 "$pkgdir/usr/share/$pkgname/shell/i18n"
   install -m644 shell/manifest.json shell/*.qml shell/Model.js "$pkgdir/usr/share/$pkgname/shell/"
   install -m644 shell/i18n/*.json "$pkgdir/usr/share/$pkgname/shell/i18n/"

@@ -60,7 +60,7 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 
 /** What a folder's state means to the person. */
-private fun folderTone(f: JSONObject): Tone {
+fun folderTone(f: JSONObject): Tone {
     val problems = (f.optJSONArray("errors")?.length() ?: 0) + (f.optJSONArray("conflicts")?.length() ?: 0)
     return when {
         f.optString("state") == "error" || problems > 0 -> Tone.BAD
@@ -73,7 +73,7 @@ private fun folderTone(f: JSONObject): Tone {
 
 /** A folder's state in a few words: the most pressing thing first. */
 @Composable
-private fun folderState(f: JSONObject): String {
+fun folderState(f: JSONObject): String {
     val errors = f.optJSONArray("errors")?.length() ?: 0
     val conflicts = f.optJSONArray("conflicts")?.length() ?: 0
     val need = f.optInt("needFiles") + f.optInt("needDeletions")
@@ -249,6 +249,8 @@ fun FolderScreen(core: Core, id: String, nav: Nav) {
     val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
     var removing by remember(id) { mutableStateOf(false) }
+    var sharing by remember(id) { mutableStateOf(false) }
+    var unsharing by remember(id) { mutableStateOf<String?>(null) }
     var limit by remember(id) { mutableIntStateOf(100) }
     // Bumped after an action, to read the folder again at once.
     var tick by remember(id) { mutableIntStateOf(0) }
@@ -327,9 +329,15 @@ fun FolderScreen(core: Core, id: String, nav: Nav) {
                         if (shared.isEmpty()) Note(stringResource(R.string.folder_shared_none))
                         shared.forEach { sid ->
                             val d = devices.firstOrNull { it.optString("id") == sid }
-                            if (d != null) DeviceItem(d)
+                            val remove = @Composable {
+                                IconButton(onClick = { unsharing = sid }) { Icon(Glyphs.Close, stringResource(R.string.unshare)) }
+                            }
+                            if (d != null) DeviceItem(d, onClick = { nav.open("device/$sid") }, trailing = remove)
                             else Item(sid.take(7), stringResource(R.string.unknown_device).replaceFirstChar { it.uppercase() },
-                                icon = { Badge(Glyphs.Devices, Tone.IDLE) })
+                                icon = { Badge(Glyphs.Devices, Tone.IDLE) }, trailing = remove)
+                        }
+                        if (devices.any { it.optString("id") !in shared }) {
+                            Item(stringResource(R.string.share_with_device), icon = { Badge(Glyphs.Add, Tone.IDLE) }, onClick = { sharing = true })
                         }
                     }
                 }
@@ -392,6 +400,17 @@ fun FolderScreen(core: Core, id: String, nav: Nav) {
                     }
                 }
             }
+            item {
+                Group {
+                    Note(stringResource(R.string.folder_remove_note))
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.End) {
+                        TextButton(
+                            onClick = { removing = true },
+                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        ) { Text(stringResource(R.string.folder_remove)) }
+                    }
+                }
+            }
             val files = page?.optJSONArray("files")?.objects().orEmpty()
             if (files.isNotEmpty()) {
                 item {
@@ -404,6 +423,33 @@ fun FolderScreen(core: Core, id: String, nav: Nav) {
                         }
                     }
                 }
+            }
+        }
+    }
+    unsharing?.let { sid ->
+        val who = deviceName(devices?.firstOrNull { it.optString("id") == sid }, sid)
+        val title = f?.let { folderTitle(it) } ?: id
+        val done = stringResource(R.string.unshared_done, title, who)
+        ConfirmDialog(
+            stringResource(R.string.unshare_title, title, who),
+            stringResource(R.string.unshare_text, who),
+            stringResource(R.string.unshare_confirm),
+            onConfirm = { act(done) { core.api("DELETE", "/folders/$id/devices/$sid") } },
+            onDismiss = { unsharing = null },
+        )
+    }
+    if (sharing && f != null && devices != null) {
+        val shared = f.optJSONArray("devices").strings()
+        val title = folderTitle(f)
+        PickDialog(stringResource(R.string.share_pick_folder_title, title), onDismiss = { sharing = false }) {
+            devices.filter { it.optString("id") !in shared }.forEach { d ->
+                val done = stringResource(R.string.shared_done, title, deviceName(d))
+                DeviceItem(d, onClick = {
+                    sharing = false
+                    act(done) {
+                        core.api("POST", "/folders/$id/devices", JSONObject().put("device", d.optString("id")))
+                    }
+                })
             }
         }
     }

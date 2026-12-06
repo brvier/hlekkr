@@ -56,6 +56,7 @@ import fr.rvier.hlekkr.ui.CameraSetupScreen
 import fr.rvier.hlekkr.ui.Chrome
 import fr.rvier.hlekkr.ui.DevicesScreen
 import fr.rvier.hlekkr.ui.FolderForm
+import fr.rvier.hlekkr.ui.DeviceScreen
 import fr.rvier.hlekkr.ui.FolderScreen
 import fr.rvier.hlekkr.ui.FoldersScreen
 import fr.rvier.hlekkr.ui.Glyphs
@@ -231,6 +232,7 @@ private fun Root(core: Core, link: MutableState<String?>) {
             val (name, arg) = route(top)
             when (name) {
                 "folder" -> FolderScreen(core, arg, nav)
+                "device" -> DeviceScreen(core, arg, nav)
                 "accept" -> FolderForm(core, arg, nav)
                 "new-folder" -> FolderForm(core, null, nav)
                 "camera" -> CameraSetupScreen(core, nav)

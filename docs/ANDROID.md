@@ -141,14 +141,23 @@ plein…), avec le message et depuis quand. Un nom avec `" * : < > ? \ |`, permi
 peut pas exister sur le stockage du téléphone : renommez le fichier sur l'autre appareil.
 L'écran montre aussi les suppressions massives qui attendent votre confirmation. Dans l'onglet
 État, un problème lié à un dossier a un bouton **Ouvrir le dossier**, et la fiche de secours à
-imprimer un bouton **Créer la fiche**. Les actions moins courantes du dossier (suspendre,
-arrêter la synchronisation, avec confirmation) sont dans son menu ⋮.
+imprimer un bouton **Créer la fiche**. Suspendre le dossier est dans son menu ⋮ ; **Arrêter la
+synchronisation**, avec confirmation, est aussi en bas de l'écran du dossier : le dossier quitte ce
+téléphone seulement, ses fichiers restent ici et sur les autres appareils.
 
 ## Savoir ce qui est sauvegardé
 
 Le détail du dossier liste, sous **Partagé avec**, les appareils avec qui il est partagé : leur
-niveau de confiance et leur dernière connexion, comme dans l'onglet Appareils. L'application ne
-change pas encore cette liste : sur un ordinateur, `hlekkrctl folder share|unshare ID APPAREIL`.
+niveau de confiance et leur dernière connexion, comme dans l'onglet Appareils. La croix d'un
+appareil arrête de le lui partager, après confirmation : il garde les fichiers qu'il a déjà, mais
+ne reçoit plus rien de ce dossier depuis ce téléphone. Si un autre appareil le lui partage aussi,
+il faut le retirer là-bas également. **Partager avec un appareil** l'ajoute à la liste.
+
+Dans l'onglet **Appareils**, toucher un appareil ouvre sa fiche : identifiant entier à copier,
+adresses connues, dossiers que ce téléphone partage avec lui (la croix arrête d'en partager un,
+**Partager un dossier** en ajoute un), et **Retirer du groupe**. Ce retrait, confirmé d'abord,
+vaut pour tout le groupe : tous vos appareils l'oublient, et il faudra l'appairer de nouveau pour
+le reprendre.
 
 Le détail du dossier indique pour chaque photo « Sauvegardée sur N appareils », en précisant
 combien sont des nœuds non fiables (ils gardent une copie chiffrée, utile avec la fiche de

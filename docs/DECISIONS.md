@@ -741,3 +741,20 @@ Chacun a son test (`core/node/redial_test.go`), qui échoue sans la correction.
   initial : un libellé « .. » ne mène plus hors du dossier personnel. Même correction dans le
   panneau (`Model.suggestedPath`).
 - Hors Linux, la commande répond qu'elle n'existe que sous Linux, comme le démon.
+
+## D43 — Partager, retirer un partage et retirer un appareil depuis le téléphone (2026-12-06)
+
+- Constat : l'application montrait avec qui un dossier est partagé, sans pouvoir changer cette
+  liste ni retirer un appareil du groupe ; il fallait un ordinateur. Arrêter un dossier existait,
+  mais seulement dans le menu ⋮, où il se voit mal.
+- Choix : mêmes actions que la fenêtre de gestion (D41) et `hlekkrctl ui` (D42). Sur la fiche
+  d'un dossier, une croix par appareil sous « Partagé avec » et « Partager avec un appareil ».
+  Une fiche d'appareil, ouverte depuis l'onglet Appareils : dossiers partagés avec lui (croix,
+  « Partager un dossier »), identifiant entier à copier, adresses, « Retirer du groupe ».
+  « Arrêter la synchronisation » est aussi en bas de la fiche du dossier.
+- Différence avec l'ordinateur : retirer un partage demande confirmation sur le téléphone. Sur un
+  écran tactile une croix se touche par mégarde, et l'appareil retiré ne reçoit plus rien jusqu'à
+  ce qu'on le lui partage de nouveau. La confirmation rappelle que le retrait ne vaut que pour ce
+  téléphone : un autre appareil qui partage le même dossier avec lui continue de le faire.
+- Partager n'en demande pas : cela se défait par la croix.
+

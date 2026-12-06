@@ -318,4 +318,27 @@
     <string name="version_title">Version</string>
     <string name="licenses_title">Licences</string>
     <string name="licenses_text">Ce logiciel est sous licence MIT, et contient des composants tiers sous leur propre licence.</string>
+    <!-- Sharing and removal (D43). -->
+    <string name="share_with_device">Partager avec un appareil</string>
+    <string name="share_pick_folder_title">Partager « %1$s » avec</string>
+    <string name="share_folder">Partager un dossier</string>
+    <string name="share_pick_device_title">Partager avec %1$s</string>
+    <string name="shared_done">« %1$s » partagé avec %2$s.</string>
+    <string name="unshare">Ne plus partager</string>
+    <string name="unshare_title">Ne plus partager « %1$s » avec %2$s ?</string>
+    <string name="unshare_text">%1$s garde les fichiers qu\'il a déjà, mais ne reçoit plus rien de ce dossier depuis ce téléphone. Si un autre appareil le lui partage aussi, retirez-le là-bas également.</string>
+    <string name="unshare_confirm">Ne plus partager</string>
+    <string name="unshared_done">« %1$s » n\'est plus partagé avec %2$s.</string>
+    <string name="device_folders">Dossiers partagés</string>
+    <string name="device_folders_none">Aucun dossier partagé avec cet appareil depuis ce téléphone.</string>
+    <string name="device_addresses">Adresses connues</string>
+    <string name="device_id_title">Identifiant</string>
+    <string name="device_gone">Cet appareil n\'est plus dans le groupe.</string>
+    <string name="device_remove">Retirer du groupe</string>
+    <string name="device_remove_note">Retirer un appareil du groupe le retire chez tous vos appareils : il ne reçoit plus rien et ne peut plus se connecter. Ses fichiers restent chez lui.</string>
+    <string name="device_remove_title">Retirer %1$s du groupe ?</string>
+    <string name="device_remove_text">Tous vos appareils l\'oublient. Ses fichiers restent chez lui, mais plus rien ne lui est envoyé. Pour le reprendre, il faudra l\'appairer de nouveau.</string>
+    <string name="device_remove_confirm">Retirer</string>
+    <string name="device_removed">%1$s est retiré du groupe.</string>
+    <string name="folder_remove_note">Arrêter la synchronisation retire ce dossier de ce téléphone seulement : ses fichiers restent ici et sur les autres appareils.</string>
 </resources>

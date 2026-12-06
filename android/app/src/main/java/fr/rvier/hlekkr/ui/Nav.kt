@@ -2,7 +2,7 @@ package fr.rvier.hlekkr.ui
 
 /**
  * The screens above the four tabs, as a stack of routes: "folder/ID",
- * "accept/ID", "new-folder", "camera", "add-device", "scan", "join/PAYLOAD",
+ * "device/ID", "accept/ID", "new-folder", "camera", "add-device", "scan", "join/PAYLOAD",
  * "show-code", "sheet", "restore", "licenses". Plain strings, so that the
  * stack survives a configuration change.
  */

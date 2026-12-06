@@ -192,6 +192,7 @@ type Folder struct {
 	confirmDeletions bool
 	lastScan         time.Time
 	lastSync         time.Time
+	lastApplied      time.Time // last item applied, during a pull too
 	rescanNeeded     bool
 
 	sumMu sync.Mutex
@@ -309,6 +310,14 @@ func (f *Folder) FS() fsys.FS { return f.fs }
 
 func (f *Folder) event(t EventType, name, msg string, count int) {
 	f.emit(Event{Type: t, Folder: f.cfg.ID, Name: name, Message: msg, Count: count, Time: f.now()})
+}
+
+// LastApplied is when a pull last applied an item: a long pull reports its
+// statistics at its end, but progresses before.
+func (f *Folder) LastApplied() time.Time {
+	f.stMu.Lock()
+	defer f.stMu.Unlock()
+	return f.lastApplied
 }
 
 func (f *Folder) setState(s State) {

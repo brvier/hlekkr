@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"maps"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -264,4 +265,63 @@ func FuzzDecodeSheet(f *testing.F) {
 			t.Fatalf("decoded sheet gives no record: %v", err)
 		}
 	})
+}
+
+// gated serves its first block at once and the others once released.
+type gated struct {
+	src
+	served  int
+	release chan struct{}
+}
+
+func (g *gated) FetchSealed(devs []identity.DeviceID, folder string, id []byte, size uint32) ([]byte, error) {
+	if g.served > 0 {
+		<-g.release
+	}
+	g.served++
+	return g.src.FetchSealed(devs, folder, id, size)
+}
+
+// TestPullProgressWhileRunning: an entry adopted counts as progress before
+// the pull ends, so that a long first synchronization is not reported
+// stalled.
+func TestPullProgressWhileRunning(t *testing.T) {
+	st := newStore(t)
+	now := func() time.Time { return time.Unix(1800000000, 0) }
+	f := NewFolder(st.Store, now, nil)
+	k := testKey(t, "f", 1, 1)
+	dev := identity.ComputeID([]byte("a"), nil)
+	_, a := sealedFile(t, k, "a", []byte("first"), 1)
+	_, b := sealedFile(t, k, "b", []byte("second"), 1)
+	a.Sequence, b.Sequence = 1, 2
+	if err := f.ApplyRemote(dev, []byte("A"), []*pb.SealedFile{a, b}); err != nil {
+		t.Fatal(err)
+	}
+	g := &gated{src: blocksOf(t, k, []byte("first")), release: make(chan struct{})}
+	maps.Copy(g.src, blocksOf(t, k, []byte("second")))
+	if !f.LastApplied().IsZero() {
+		t.Fatal("progress before any pull")
+	}
+	done := make(chan PullStats, 1)
+	go func() {
+		s, _ := f.Pull(context.Background(), g)
+		done <- s
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for f.LastApplied().IsZero() {
+		if time.Now().After(deadline) {
+			close(g.release)
+			t.Fatal("no progress while the pull runs")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	select {
+	case s := <-done:
+		t.Fatalf("pull ended before the second block: %+v", s)
+	default:
+	}
+	close(g.release)
+	if s := <-done; s.Applied != 2 || !f.LastApplied().Equal(now()) {
+		t.Fatalf("pull %+v, last applied %v", s, f.LastApplied())
+	}
 }

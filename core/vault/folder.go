@@ -40,10 +40,11 @@ type Folder struct {
 	now   func() time.Time
 	emit  func(Event)
 
-	pullMu sync.Mutex
-	mu     sync.Mutex
-	last   PullStats
-	lastAt time.Time
+	pullMu  sync.Mutex
+	mu      sync.Mutex
+	last    PullStats
+	lastAt  time.Time
+	applied time.Time // last entry adopted, during a pull too
 
 	sources atomic.Pointer[SourceFilter]
 }
@@ -175,6 +176,9 @@ func (f *Folder) pullOne(n Need, src Source, st *PullStats) {
 		if err == nil {
 			if _, err = f.store.Commit(c.File, c.Envelope, f.now()); err == nil {
 				st.Applied++
+				f.mu.Lock()
+				f.applied = f.now()
+				f.mu.Unlock()
 				return
 			}
 		}
@@ -214,6 +218,14 @@ func (f *Folder) fetchBlocks(env *pb.Envelope, devices []identity.DeviceID, src 
 		}
 	}
 	return nil
+}
+
+// LastApplied is when an entry was last adopted: a long pull reports its
+// statistics at its end, but progresses before.
+func (f *Folder) LastApplied() time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.applied
 }
 
 // Status describes a vault folder.

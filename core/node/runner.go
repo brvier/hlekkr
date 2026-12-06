@@ -34,7 +34,7 @@ type runner struct {
 	pullCh chan struct{}
 
 	progMu       sync.Mutex
-	lastProgress time.Time // last pull that applied something, or start
+	lastProgress time.Time // last pull that applied something or found nothing to do, or start
 	lastPull     time.Time
 	lastStats    engine.PullStats
 	ctx          context.Context
@@ -312,6 +312,19 @@ func (r *runner) recordPull(st engine.PullStats) {
 // its last pull.
 func (r *runner) progress() (last, lastPull time.Time, st engine.PullStats) {
 	r.progMu.Lock()
-	defer r.progMu.Unlock()
-	return r.lastProgress, r.lastPull, r.lastStats
+	last, lastPull, st = r.lastProgress, r.lastPull, r.lastStats
+	r.progMu.Unlock()
+	// A pull records its statistics at its end: a first synchronization of
+	// many gigabytes lasts longer than StallAfter while it progresses.
+	var applied time.Time
+	switch {
+	case r.vf != nil:
+		applied = r.vf.LastApplied()
+	case r.eng != nil:
+		applied = r.eng.LastApplied()
+	}
+	if applied.After(last) {
+		last = applied
+	}
+	return last, lastPull, st
 }

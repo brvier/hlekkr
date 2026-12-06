@@ -91,8 +91,9 @@ type FolderStatus struct {
 	HeldFiles         int   `json:"heldFiles,omitempty"`
 	// KeyGeneration is the current folder key generation (0: none yet).
 	KeyGeneration uint32 `json:"keyGeneration"`
-	// LastProgress is the last time a pull applied something (or found
-	// nothing to do); LastPull* describe the latest pull.
+	// LastProgress is the last time an item was applied, during a pull
+	// too, or a pull found nothing to do; LastPull* describe the latest
+	// finished pull.
 	LastProgress     time.Time `json:"lastProgress,omitzero"`
 	LastPull         time.Time `json:"lastPull,omitzero"`
 	LastPullApplied  int       `json:"lastPullApplied"`

@@ -108,6 +108,9 @@ func (f *Folder) Pull(ctx context.Context, src BlockSource) (PullStats, error) {
 		switch {
 		case err == nil:
 			stats.Applied++
+			f.stMu.Lock()
+			f.lastApplied = f.now()
+			f.stMu.Unlock()
 		case errors.Is(err, ErrHeld):
 			stats.Held++
 		case errors.Is(err, errDeferred), errors.Is(err, ErrNoSource), errors.Is(err, context.Canceled):

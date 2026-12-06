@@ -561,3 +561,57 @@ func TestRefusedNameFailsBeforeDownload(t *testing.T) {
 		t.Fatalf("errors: %+v", status.Errors)
 	}
 }
+
+// gatedSource serves its first block at once and the others once released.
+type gatedSource struct {
+	*source
+	served  int
+	release chan struct{}
+}
+
+func (g *gatedSource) Fetch(devs []identity.DeviceID, folder, name string, off int64, size uint32, hash []byte) ([]byte, error) {
+	if g.served > 0 {
+		<-g.release
+	}
+	g.served++
+	return g.source.Fetch(devs, folder, name, off, size, hash)
+}
+
+// TestPullProgressWhileRunning: a file applied counts as progress before
+// the pull ends, so that a long first synchronization is not reported
+// stalled.
+func TestPullProgressWhileRunning(t *testing.T) {
+	clock := &testClock{t: time.Unix(1700000000, 0)}
+	a := newNode(t, "a", clock, Config{})
+	b := newNode(t, "b", clock, Config{})
+	a.write("one.txt", "first file")
+	a.write("two.txt", "second file")
+	a.scan()
+	send(t, a, b)
+	if !b.f.LastApplied().IsZero() {
+		t.Fatal("progress before any pull")
+	}
+	g := &gatedSource{source: newSource(a), release: make(chan struct{})}
+	done := make(chan PullStats, 1)
+	go func() {
+		st, _ := b.f.Pull(context.Background(), g)
+		done <- st
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for b.f.LastApplied().IsZero() {
+		if time.Now().After(deadline) {
+			close(g.release)
+			t.Fatal("no progress while the pull runs")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	select {
+	case st := <-done:
+		t.Fatalf("pull ended before the second block: %+v", st)
+	default:
+	}
+	close(g.release)
+	if st := <-done; st.Applied != 2 {
+		t.Fatalf("pull %+v", st)
+	}
+}

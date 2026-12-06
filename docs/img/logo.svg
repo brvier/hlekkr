@@ -1,10 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <!-- Two interlocked chain links (Old Norse "hlekkr": a link of a chain), one per
      device: ellipses 150x90 (semi-axes) whose centers are 220 apart, stroke 44, rotated by
-     -45 degrees. Each link stops where the other passes over it. -->
+     -45 degrees. Each link stops where the other passes over it. Gruvbox yellow and
+     orange (D48); drawn by icon.py. -->
   <defs>
-    <linearGradient id="a" gradientUnits="userSpaceOnUse" x1="-282" y1="0" x2="94" y2="0"><stop offset="0" stop-color="#2DD4BF"/><stop offset="1" stop-color="#0EA5E9"/></linearGradient>
-    <linearGradient id="b" gradientUnits="userSpaceOnUse" x1="-94" y1="0" x2="282" y2="0"><stop offset="0" stop-color="#818CF8"/><stop offset="1" stop-color="#A855F7"/></linearGradient>
+    <linearGradient id="a" gradientUnits="userSpaceOnUse" x1="-282" y1="0" x2="94" y2="0"><stop offset="0" stop-color="#FABD2F"/><stop offset="1" stop-color="#D79921"/></linearGradient>
+    <linearGradient id="b" gradientUnits="userSpaceOnUse" x1="-94" y1="0" x2="282" y2="0"><stop offset="0" stop-color="#FE8019"/><stop offset="1" stop-color="#D65D0E"/></linearGradient>
   </defs>
   <g transform="translate(256 256) rotate(-45) scale(0.8369)" fill="none" stroke-width="44" stroke-linecap="round">
     <path stroke="url(#a)" d="M-57.3 84.3A150 90 0 1 1 36.3 19.8"/>

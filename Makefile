@@ -10,7 +10,7 @@ VERSION   ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo de
 LDFLAGS   := -s -w -X hlekkr/core/brand.Version=$(VERSION)
 PKGVER    ?= $(shell sed -n 's/^pkgver=//p' packaging/arch/PKGBUILD)
 
-.PHONY: check vet test race build build-arm64 proto notices sim e2e e2e-big fuzz shell-test dist android-aar android-apk clean
+.PHONY: check vet test race build build-arm64 proto notices icon sim e2e e2e-big fuzz shell-test dist android-aar android-apk clean
 
 check: vet test shell-test
 
@@ -36,6 +36,10 @@ proto:
 # internal/notices checks that NOTICES is up to date.
 notices:
 	$(GO) run ./internal/notices -o NOTICES
+
+# App icon (D48): docs/img/icone.svg, logo.svg and the Android adaptive icon layers.
+icon:
+	python3 docs/img/icon.py
 
 # Desktop panel model (node's built-in test runner).
 shell-test:

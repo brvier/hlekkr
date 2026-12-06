@@ -1,14 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The logo in one color, for themed icons (Android 13 and later). -->
+<!-- The icon in one color, for themed icons (Android 13 and later): the
+     links and the stone's two circles.
+     Drawn by docs/img/icon.py (make icon): do not edit by hand. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="0.9"
+        android:pathData="M21,54a33,33 0,1 0,66,0a33,33 0,1 0,-66,0" />
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="0.9"
+        android:pathData="M29,54a25,25 0,1 0,50,0a25,25 0,1 0,-50,0" />
     <group
         android:rotation="-45"
-        android:scaleX="0.1011"
-        android:scaleY="0.1011"
+        android:scaleX="0.0798"
+        android:scaleY="0.0798"
         android:translateX="54"
         android:translateY="54">
         <path

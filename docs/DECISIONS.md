@@ -834,3 +834,19 @@ Each one has its test (`core/node/redial_test.go`), which fails without the fix.
   `core/brand`; they are decorative, hidden from screen readers.
 - No embedded font: Inter and the rune font of the website are web files, and would be one more
   dependency with its own license. The system fonts (Roboto, monospace, Noto runes) are enough.
+
+## D48. Icon: the rune stone of the author's website (2026-12-06)
+
+- Requested with D47: the turquoise and purple icon of D36 no longer matched the application.
+  Replaces the colors and the tile of D36; the two interlaced links stay, the notification icon too.
+- The links in Gruvbox yellow and orange, in the middle of the "stone" of the home screen: a dark
+  disc, two circles and, between them, the name in runes three times, with an orange glow. Unlike
+  D36, the icon now carries the name, written in runes only.
+- `docs/img/icon.py` (`make icon`) draws `icone.svg`, `logo.svg` and the three layers of the
+  adaptive icon from one geometry. The name comes from `core/brand` and goes through the table of
+  `runes()` in the application; a rune the script cannot draw stops it, instead of drawing a gap.
+- Vector drawables cannot use a font: each rune is a few strokes, drawn by the script. The stone (33
+  dp radius) fits the 66 dp safe zone of the adaptive icon, so no launcher mask cuts the runes; the
+  monochrome layer keeps the links and the two circles.
+- Checked in the emulator's launcher, at the size of the home screen: the runes stay readable as
+  texture, the links carry the icon.

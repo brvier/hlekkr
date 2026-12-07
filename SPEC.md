@@ -231,8 +231,9 @@ from synchronization.
 
 - **Local detection**: inotify (Linux) with event batching, plus a full periodic rescan (1 h by
   default) and at startup. On Android: rescan on trigger (section 10).
-- **File being written**: do not index a file whose size or mtime changed during hashing; retry
-  later.
+- **File being written**: do not index a file whose size or mtime changed during hashing, or that
+  disappeared between the listing and the reading (renamed, removed); retry later, with no error.
+  Android's media store temporaries (`.pending-*`, `.trashed-*`) are never synchronized.
 - **Index exchange**: on connection, send the entries modified since the last sequence number known
   to the peer; then, incremental updates.
 - **Decision** per file, by comparing version vectors: identical, remote newer (download), local

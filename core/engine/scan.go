@@ -41,6 +41,7 @@ func (f *Folder) Scan(ctx context.Context) (ScanStats, error) {
 	}
 	f.setState(StateScanning)
 	defer f.setState(StateIdle)
+	f.scanGen++
 
 	known := map[string]*pb.FileInfo{}
 	if err := f.db.LocalAll(func(fi *pb.FileInfo) error {
@@ -80,7 +81,14 @@ func (f *Folder) Scan(ctx context.Context) (ScanStats, error) {
 			if dir == "." {
 				return err
 			}
-			f.fileError(dir, fmt.Errorf("cannot read directory: %w", err))
+			if errors.Is(err, fs.ErrNotExist) {
+				// Removed or renamed since its parent was read: the next
+				// scan sees where it went.
+				unknown = append(unknown, dir)
+				f.requestRescan()
+				return nil
+			}
+			f.scanFileError(dir, fmt.Errorf("cannot read directory: %w", err))
 			unknown = append(unknown, dir)
 			return nil
 		}
@@ -93,7 +101,7 @@ func (f *Folder) Scan(ctx context.Context) (ScanStats, error) {
 				continue
 			}
 			if !utf8.ValidString(name) || !norm.NFC.IsNormalString(name) {
-				f.fileError(name, errors.New("name is not valid NFC Unicode, not synchronized"))
+				f.scanFileError(name, errors.New("name is not valid NFC Unicode, not synchronized"))
 				unknown = append(unknown, name)
 				continue
 			}
@@ -101,14 +109,17 @@ func (f *Folder) Scan(ctx context.Context) (ScanStats, error) {
 			prev := known[name]
 			fi, err := f.scanEntry(ctx, name, e, prev)
 			switch {
-			case errors.Is(err, errBusy):
+			case errors.Is(err, errBusy), errors.Is(err, fs.ErrNotExist):
+				// Being written, or removed or renamed since the directory
+				// was read (a photo the camera is finishing): not an error,
+				// the next scan sees what became of it.
 				stats.Busy++
 				f.requestRescan()
 			case err != nil:
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
-				f.fileError(name, err)
+				f.scanFileError(name, err)
 				unknown = append(unknown, name)
 			case fi != nil:
 				f.clearFileError(name)
@@ -174,6 +185,7 @@ func (f *Folder) Scan(ctx context.Context) (ScanStats, error) {
 	if err := flush(); err != nil {
 		return stats, err
 	}
+	f.forgetOldScanErrors()
 	f.stMu.Lock()
 	f.lastScan = f.now()
 	f.stMu.Unlock()

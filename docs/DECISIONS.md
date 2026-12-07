@@ -850,3 +850,19 @@ Each one has its test (`core/node/redial_test.go`), which fails without the fix.
   monochrome layer keeps the links and the two circles.
 - Checked in the emulator's launcher, at the size of the home screen: the runes stay readable as
   texture, the links carry the icon.
+
+## D49. A file gone during the scan is not an error; media store temporaries (2026-12-07)
+
+- Seen on the phone: "Fichier en erreur" (file in error) on
+  `.pending-1797198798-PXL_….jpg`, "no such file or directory". The camera writes a photo under
+  that hidden name, then renames it once complete; the scan had listed the folder in between.
+- A file or directory that disappears between the listing and the reading is treated like a file
+  being written: skipped, no deletion inferred, and a new scan right away, which finds it under its
+  new name or records its deletion.
+- An error found by a scan is forgotten by the next complete scan that does not find it again: the
+  error of a file since removed no longer stays until a restart. Errors of the pull are unchanged:
+  cleared when the file is applied.
+- `.pending-<digits>-*` and `.trashed-<digits>-*` names are ignored in every folder, as
+  `.hlekkr/`: Android's media store hides behind them a photo still being written and the photos in
+  its trash. Synchronizing them would send a half-written photo, then a second copy of every photo
+  put in the trash. Ignored on Linux too, so that the devices agree on what the folder holds.

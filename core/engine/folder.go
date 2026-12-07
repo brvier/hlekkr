@@ -142,6 +142,8 @@ type FileError struct {
 	Name    string    `json:"name"`
 	Message string    `json:"message"`
 	Time    time.Time `json:"time"`
+
+	scan uint64 // the scan that found it, 0 if the pull did
 }
 
 // State is the folder's coarse state.
@@ -182,7 +184,8 @@ type Folder struct {
 	now   func() time.Time
 	emit  func(Event)
 
-	mu sync.Mutex // serializes Scan and Pull
+	mu      sync.Mutex // serializes Scan and Pull
+	scanGen uint64     // scans so far, under mu
 
 	stMu             sync.Mutex
 	state            State
@@ -358,6 +361,29 @@ func (f *Folder) fileError(name string, err error) {
 	}
 }
 
+// scanFileError records a problem the current scan found: the next complete
+// scan forgets it unless it finds it again, so that the error of a file that
+// is gone does not stay.
+func (f *Folder) scanFileError(name string, err error) {
+	f.fileError(name, err)
+	f.stMu.Lock()
+	e := f.fileErrors[name]
+	e.scan = f.scanGen
+	f.fileErrors[name] = e
+	f.stMu.Unlock()
+}
+
+// forgetOldScanErrors drops the errors earlier scans found and this one did not.
+func (f *Folder) forgetOldScanErrors() {
+	f.stMu.Lock()
+	for name, e := range f.fileErrors {
+		if e.scan != 0 && e.scan != f.scanGen {
+			delete(f.fileErrors, name)
+		}
+	}
+	f.stMu.Unlock()
+}
+
 func (f *Folder) clearFileError(name string) {
 	f.stMu.Lock()
 	delete(f.fileErrors, name)
@@ -531,11 +557,29 @@ func isReserved(name string) bool {
 	return name == brand.ReservedDir || strings.HasPrefix(name, brand.ReservedDir+"/")
 }
 
+// isMediaStoreTemp reports whether base is a file Android's media store keeps
+// out of sight: a photo still being written (".pending-<expiry>-<name>"),
+// renamed once complete, or one in the trash (".trashed-<expiry>-<name>").
+func isMediaStoreTemp(base string) bool {
+	rest, ok := strings.CutPrefix(base, ".pending-")
+	if !ok {
+		rest, ok = strings.CutPrefix(base, ".trashed-")
+	}
+	if !ok {
+		return false
+	}
+	digits, _, ok := strings.Cut(rest, "-")
+	return ok && digits != "" && strings.Trim(digits, "0123456789") == ""
+}
+
 func (f *Folder) ignored(name string) bool {
 	if isReserved(name) {
 		return true
 	}
 	base := path.Base(name)
+	if isMediaStoreTemp(base) {
+		return true
+	}
 	for _, pat := range f.cfg.Ignores {
 		if ok, _ := path.Match(pat, name); ok {
 			return true

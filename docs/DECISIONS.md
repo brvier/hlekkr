@@ -876,3 +876,15 @@ Each one has its test (`core/node/redial_test.go`), which fails without the fix.
 - Background in Gruvbox light's "hard" variant (bg0_h), cards and tiles paler than Gruvbox's own:
   the yellow stays in the accents. Contrasts checked: 4.5:1 or more for text on the page and the
   cards.
+
+## D51. Icon: a chain of three links (2026-12-07)
+
+- Requested: a third link. Replaces the two links of D36 and D48 in the icon and the logo; a chain
+  of three reads as a group of devices rather than a pair. The notification icon keeps two links:
+  at 24 dp, three would no longer be told apart.
+- Gruvbox yellow, orange and aqua, one per link. Shorter, closer links than before, with a thicker
+  stroke, so that the chain keeps its size inside the stone and reads at launcher size.
+- `docs/img/icon.py` computes the links instead of copying two paths: each one is interrupted where
+  its neighbor passes over it (under the previous link at their upper crossing, under the next at
+  the lower one), the end of the stroke at the same distance from the link above it as in D36. The
+  number of links, their size and their colors are constants of the script.

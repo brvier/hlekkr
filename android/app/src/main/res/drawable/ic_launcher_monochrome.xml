@@ -13,19 +13,24 @@
         android:pathData="M29,54a25,25 0,1 0,50,0a25,25 0,1 0,-50,0" />
     <group
         android:rotation="-45"
-        android:scaleX="0.0798"
-        android:scaleY="0.0798"
+        android:scaleX="0.0704"
+        android:scaleY="0.0704"
         android:translateX="54"
         android:translateY="54">
         <path
-            android:pathData="M-57.3 84.3A150 90 0 1 1 36.3 19.8"
+            android:pathData="M-156.45 86.5A128 88 0 1 1 -53.25 12.25"
             android:strokeColor="#FFFFFFFF"
             android:strokeLineCap="round"
-            android:strokeWidth="44" />
+            android:strokeWidth="52" />
         <path
-            android:pathData="M57.3 -84.3A150 90 0 1 1 -36.3 -19.8"
+            android:pathData="M23.55 86.5A128 88 0 0 1 -126.75 -12.25M-23.55 -86.5A128 88 0 0 1 126.75 12.25"
             android:strokeColor="#FFFFFFFF"
             android:strokeLineCap="round"
-            android:strokeWidth="44" />
+            android:strokeWidth="52" />
+        <path
+            android:pathData="M156.45 -86.5A128 88 0 1 1 53.25 -12.25"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeLineCap="round"
+            android:strokeWidth="52" />
     </group>
 </vector>

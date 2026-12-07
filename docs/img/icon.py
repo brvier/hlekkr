@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draws the app icon (D48): docs/img/icone.svg, docs/img/logo.svg and the three
+"""Draws the app icon (D48, D51): docs/img/icone.svg, docs/img/logo.svg and the three
 layers of the Android adaptive icon, from one geometry, so that they stay identical.
 
 Run from the repository root: `make icon`. The runes spell the project name, read
@@ -7,8 +7,10 @@ from core/brand (the only place it is written), with the app's table (ui/Theme.k
 
 Units: dp of the adaptive icon (108 dp), origin at its center. Launchers show the
 central 72 dp; the stone (radius 33) fits the 66 dp safe zone, so no mask cuts it."""
+import math
 import os
 import re
+import sys
 import unicodedata
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -18,14 +20,14 @@ IMG = os.path.join(ROOT, "docs/img")
 # Gruvbox, as the author's site.
 TILE, STONE, LINE, RUNE = "#282828", "#1D2021", "#504945", "#7C6F64"
 YELLOW, YELLOW2, ORANGE, ORANGE2 = "#FABD2F", "#D79921", "#FE8019", "#D65D0E"
+AQUA, AQUA2 = "#8EC07C", "#689D6A"
 
 R_OUT, R_IN = 33.0, 25.0          # the stone's two circles
 RING_W = 0.9                      # their stroke
 R_MID = (R_OUT + R_IN) / 2
 RUNE_H, RUNE_W, RUNE_S = 4.4, 2.6, 0.85
 GLOW_R = 21.0
-LINK_R = 22.5                     # radius the links fit in
-LINK_SCALE = LINK_R / 282.0       # the logo's links span +-282 units
+LINK_R = 23.5                     # radius the links fit in
 REPEAT = 3                        # the name three times around the stone
 SEP = "᛫"
 
@@ -43,10 +45,71 @@ GLYPHS = {
     SEP: [[(0, -0.04), (0, 0.04)]],
 }
 
-# The logo's two interlocked chain links (logo.svg): ellipses 150x90 whose
-# centers are 220 apart, stroke 44; each stops where the other passes over it.
-LINK_A = "M-57.3 84.3A150 90 0 1 1 36.3 19.8"
-LINK_B = "M57.3 -84.3A150 90 0 1 1 -36.3 -19.8"
+def f(x):
+    return ("%.2f" % x).rstrip("0").rstrip(".")
+
+
+# The chain (Old Norse "hlekkr": a link of a chain): links drawn as ellipses
+# RX x RY (semi-axes) whose centers are D apart on one axis, stroke W, each
+# interrupted where its neighbor passes over it, as in a chain: a link goes
+# under the previous one at their upper crossing, under the next at the lower.
+LINKS = [(YELLOW, YELLOW2), (ORANGE, ORANGE2), (AQUA, AQUA2)]
+RX, RY, D, W = 128.0, 88.0, 180.0, 52.0
+CLEAR = 10.0                      # from a link's end to the stroke over it
+
+
+def _ellipse(cx, t):
+    return cx + RX * math.cos(t), RY * math.sin(t)
+
+
+def _near(cx, p, n=1440):
+    """Distance from p to the centerline of the link centered at cx."""
+    return min(math.dist(p, _ellipse(cx, 2 * math.pi * k / n)) for k in range(n))
+
+
+def _chain():
+    """(path, x1, x2) per link: its arcs, and the span of its gradient."""
+    n = len(LINKS)
+    centers = [(i - (n - 1) / 2) * D for i in range(n)]
+    steps = 1800
+    out = []
+    for i, cx in enumerate(centers):
+        gap = []
+        for k in range(steps):
+            x, y = _ellipse(cx, 2 * math.pi * k / steps)
+            under = (i > 0 and y < 0 and x < cx and _near(centers[i - 1], (x, y)) < W + CLEAR) or \
+                    (i < n - 1 and y > 0 and x > cx and _near(centers[i + 1], (x, y)) < W + CLEAR)
+            gap.append(under)
+        # The drawn pieces: runs of samples outside the gaps, read around from a gap.
+        start = gap.index(True) if any(gap) else 0
+        pieces, run = [], None
+        for k in range(start, start + steps + 1):
+            if not gap[k % steps]:
+                run = (run[0], k) if run else (k, k)
+            elif run:
+                pieces.append(run)
+                run = None
+        if run:
+            pieces.append(run)
+        d = []
+        for a, b in pieces:
+            ta, tb = 2 * math.pi * a / steps, 2 * math.pi * b / steps
+            (xa, ya), (xb, yb) = _ellipse(cx, ta), _ellipse(cx, tb)
+            if not any(gap):  # a lone link: a whole ellipse, in two halves
+                d.append("M%s %sA%s %s 0 1 1 %s %sA%s %s 0 1 1 %s %s" % (
+                    f(cx + RX), f(0), f(RX), f(RY), f(cx - RX), f(0), f(RX), f(RY), f(cx + RX), f(0)))
+                break
+            d.append("M%s %sA%s %s 0 %d 1 %s %s" % (
+                f(xa), f(ya), f(RX), f(RY), 1 if tb - ta > math.pi else 0, f(xb), f(yb)))
+        out.append(("".join(d), cx - RX - W / 2, cx + RX + W / 2))
+    return out
+
+
+CHAIN = _chain()
+# The chain's reach from its center, stroke included (the ends of the end
+# links, RX being the longer semi-axis): what must fit.
+REACH = (len(LINKS) - 1) / 2 * D + RX + W / 2
+LINK_SCALE = LINK_R / REACH
 
 
 def brand_name():
@@ -69,10 +132,6 @@ def runes(text):
     return out
 
 
-def f(x):
-    return ("%.2f" % x).rstrip("0").rstrip(".")
-
-
 def rune_ring(cx, cy, k):
     """(angle, path) per rune, drawn upright above the center; k scales dp."""
     text = (runes(brand_name()) + SEP) * REPEAT
@@ -91,24 +150,24 @@ def circle(cx, cy, r):
         f(cx - r), f(cy), f(r), f(r), f(2 * r), f(r), f(r), f(-2 * r))
 
 
-LINK_GRADIENTS = f'''    <linearGradient id="a" gradientUnits="userSpaceOnUse" x1="-282" y1="0" x2="94" y2="0"><stop offset="0" stop-color="{YELLOW}"/><stop offset="1" stop-color="{YELLOW2}"/></linearGradient>
-    <linearGradient id="b" gradientUnits="userSpaceOnUse" x1="-94" y1="0" x2="282" y2="0"><stop offset="0" stop-color="{ORANGE}"/><stop offset="1" stop-color="{ORANGE2}"/></linearGradient>'''
+LINK_GRADIENTS = "\n".join(
+    f'    <linearGradient id="l{i}" gradientUnits="userSpaceOnUse" x1="{f(x1)}" y1="0" x2="{f(x2)}" y2="0">'
+    f'<stop offset="0" stop-color="{c1}"/><stop offset="1" stop-color="{c2}"/></linearGradient>'
+    for i, ((c1, c2), (_, x1, x2)) in enumerate(zip(LINKS, CHAIN)))
 
 
 def svg_links(scale):
-    return f'''  <g transform="translate(256 256) rotate(-45) scale({"%.4f" % scale})" fill="none" stroke-width="44" stroke-linecap="round">
-    <path stroke="url(#a)" d="{LINK_A}"/>
-    <path stroke="url(#b)" d="{LINK_B}"/>
-  </g>
-'''
+    paths = "".join(f'    <path stroke="url(#l{i})" d="{d}"/>\n' for i, (d, _, _) in enumerate(CHAIN))
+    return (f'  <g transform="translate(256 256) rotate(-45) scale({"%.4f" % scale})" fill="none" '
+            f'stroke-width="{f(W)}" stroke-linecap="round">\n{paths}  </g>\n')
 
 
 def svg_tile():
     k = 512 / 72.0  # the 72 dp a launcher shows fill the 512 tile
     ring = "".join('<path transform="rotate(%s 256 256)" d="%s"/>' % (f(a), d) for a, d in rune_ring(256, 256, k))
     return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <!-- The app icon (D48), drawn by icon.py with the Android layers: the logo's two chain
-       links on the rune stone of the author's site, the name in runes between its two
+  <!-- The app icon (D48, D51), drawn by icon.py with the Android layers: the logo's
+       chain on the rune stone of the author's site, the name in runes between its two
        circles, an orange glow. Gruvbox colors. -->
   <defs>
 {LINK_GRADIENTS}
@@ -128,14 +187,13 @@ def svg_tile():
 
 def svg_logo():
     return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <!-- Two interlocked chain links (Old Norse "hlekkr": a link of a chain), one per
-     device: ellipses 150x90 (semi-axes) whose centers are 220 apart, stroke 44, rotated by
-     -45 degrees. Each link stops where the other passes over it. Gruvbox yellow and
-     orange (D48); drawn by icon.py. -->
+  <!-- Three interlocked chain links (Old Norse "hlekkr": a link of a chain), rotated by
+     -45 degrees, each interrupted where its neighbor passes over it. Gruvbox yellow,
+     orange and aqua (D51); drawn by icon.py. -->
   <defs>
 {LINK_GRADIENTS}
   </defs>
-{svg_links(0.8369)}</svg>
+{svg_links(240 / REACH)}</svg>
 '''
 
 
@@ -189,18 +247,18 @@ def vd_links(colors):
         android:translateX="54"
         android:translateY="54">
 ''']
-    for d, c in ((LINK_A, colors[0]), (LINK_B, colors[1])):
+    for (d, x1, x2), c in zip(CHAIN, colors):
         if isinstance(c, tuple):
-            c1, c2, x1, x2 = c
+            c1, c2 = c
             out.append(f'''        <path
             android:pathData="{d}"
             android:strokeLineCap="round"
-            android:strokeWidth="44">
+            android:strokeWidth="{f(W)}">
             <aapt:attr name="android:strokeColor">
                 <gradient
-                    android:endX="{x2}"
+                    android:endX="{f(x2)}"
                     android:endY="0"
-                    android:startX="{x1}"
+                    android:startX="{f(x1)}"
                     android:startY="0"
                     android:type="linear">
                     <item android:color="#FF{c1[1:]}" android:offset="0" />
@@ -214,16 +272,16 @@ def vd_links(colors):
             android:pathData="{d}"
             android:strokeColor="{c}"
             android:strokeLineCap="round"
-            android:strokeWidth="44" />
+            android:strokeWidth="{f(W)}" />
 ''')
     out.append('    </group>\n')
     return "".join(out)
 
 
 def vd_foreground():
-    return (HEAD % ("The logo's two chain links in Gruvbox yellow and orange, inside the\n"
-                    "     stone's inner circle (D48).", AAPT)
-            + vd_links([(YELLOW, YELLOW2, -282, 94), (ORANGE, ORANGE2, -94, 282)]) + '</vector>\n')
+    return (HEAD % ("The logo's chain in Gruvbox yellow, orange and aqua, inside the\n"
+                    "     stone's inner circle (D48, D51).", AAPT)
+            + vd_links(LINKS) + '</vector>\n')
 
 
 def vd_monochrome():
@@ -231,7 +289,7 @@ def vd_monochrome():
                    f'        android:pathData="{circle(54, 54, r)}" />\n' for r in (R_OUT, R_IN))
     return (HEAD % ("The icon in one color, for themed icons (Android 13 and later): the\n"
                     "     links and the stone's two circles.", "")
-            + body + vd_links(["#FFFFFFFF", "#FFFFFFFF"]) + '</vector>\n')
+            + body + vd_links(["#FFFFFFFF"] * len(LINKS)) + '</vector>\n')
 
 
 FILES = {
@@ -243,7 +301,11 @@ FILES = {
 }
 
 if __name__ == "__main__":
+    # An optional directory receives the files instead of the repository (to try a change).
+    into = sys.argv[1] if len(sys.argv) > 1 else None
     for path, draw in FILES.items():
+        if into:
+            path = os.path.join(into, os.path.basename(path))
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(draw())
         print(os.path.relpath(path, ROOT))

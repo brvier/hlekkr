@@ -1,14 +1,15 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <!-- Two interlocked chain links (Old Norse "hlekkr": a link of a chain), one per
-     device: ellipses 150x90 (semi-axes) whose centers are 220 apart, stroke 44, rotated by
-     -45 degrees. Each link stops where the other passes over it. Gruvbox yellow and
-     orange (D48); drawn by icon.py. -->
+  <!-- Three interlocked chain links (Old Norse "hlekkr": a link of a chain), rotated by
+     -45 degrees, each interrupted where its neighbor passes over it. Gruvbox yellow,
+     orange and aqua (D51); drawn by icon.py. -->
   <defs>
-    <linearGradient id="a" gradientUnits="userSpaceOnUse" x1="-282" y1="0" x2="94" y2="0"><stop offset="0" stop-color="#FABD2F"/><stop offset="1" stop-color="#D79921"/></linearGradient>
-    <linearGradient id="b" gradientUnits="userSpaceOnUse" x1="-94" y1="0" x2="282" y2="0"><stop offset="0" stop-color="#FE8019"/><stop offset="1" stop-color="#D65D0E"/></linearGradient>
+    <linearGradient id="l0" gradientUnits="userSpaceOnUse" x1="-334" y1="0" x2="-26" y2="0"><stop offset="0" stop-color="#FABD2F"/><stop offset="1" stop-color="#D79921"/></linearGradient>
+    <linearGradient id="l1" gradientUnits="userSpaceOnUse" x1="-154" y1="0" x2="154" y2="0"><stop offset="0" stop-color="#FE8019"/><stop offset="1" stop-color="#D65D0E"/></linearGradient>
+    <linearGradient id="l2" gradientUnits="userSpaceOnUse" x1="26" y1="0" x2="334" y2="0"><stop offset="0" stop-color="#8EC07C"/><stop offset="1" stop-color="#689D6A"/></linearGradient>
   </defs>
-  <g transform="translate(256 256) rotate(-45) scale(0.8369)" fill="none" stroke-width="44" stroke-linecap="round">
-    <path stroke="url(#a)" d="M-57.3 84.3A150 90 0 1 1 36.3 19.8"/>
-    <path stroke="url(#b)" d="M57.3 -84.3A150 90 0 1 1 -36.3 -19.8"/>
+  <g transform="translate(256 256) rotate(-45) scale(0.7186)" fill="none" stroke-width="52" stroke-linecap="round">
+    <path stroke="url(#l0)" d="M-156.45 86.5A128 88 0 1 1 -53.25 12.25"/>
+    <path stroke="url(#l1)" d="M23.55 86.5A128 88 0 0 1 -126.75 -12.25M-23.55 -86.5A128 88 0 0 1 126.75 12.25"/>
+    <path stroke="url(#l2)" d="M156.45 -86.5A128 88 0 1 1 53.25 -12.25"/>
   </g>
 </svg>

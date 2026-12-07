@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The logo's two chain links in Gruvbox yellow and orange, inside the
-     stone's inner circle (D48).
+<!-- The logo's chain in Gruvbox yellow, orange and aqua, inside the
+     stone's inner circle (D48, D51).
      Drawn by docs/img/icon.py (make icon): do not edit by hand. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:aapt="http://schemas.android.com/aapt"
@@ -10,19 +10,19 @@
     android:viewportHeight="108">
     <group
         android:rotation="-45"
-        android:scaleX="0.0798"
-        android:scaleY="0.0798"
+        android:scaleX="0.0704"
+        android:scaleY="0.0704"
         android:translateX="54"
         android:translateY="54">
         <path
-            android:pathData="M-57.3 84.3A150 90 0 1 1 36.3 19.8"
+            android:pathData="M-156.45 86.5A128 88 0 1 1 -53.25 12.25"
             android:strokeLineCap="round"
-            android:strokeWidth="44">
+            android:strokeWidth="52">
             <aapt:attr name="android:strokeColor">
                 <gradient
-                    android:endX="94"
+                    android:endX="-26"
                     android:endY="0"
-                    android:startX="-282"
+                    android:startX="-334"
                     android:startY="0"
                     android:type="linear">
                     <item android:color="#FFFABD2F" android:offset="0" />
@@ -31,18 +31,34 @@
             </aapt:attr>
         </path>
         <path
-            android:pathData="M57.3 -84.3A150 90 0 1 1 -36.3 -19.8"
+            android:pathData="M23.55 86.5A128 88 0 0 1 -126.75 -12.25M-23.55 -86.5A128 88 0 0 1 126.75 12.25"
             android:strokeLineCap="round"
-            android:strokeWidth="44">
+            android:strokeWidth="52">
             <aapt:attr name="android:strokeColor">
                 <gradient
-                    android:endX="282"
+                    android:endX="154"
                     android:endY="0"
-                    android:startX="-94"
+                    android:startX="-154"
                     android:startY="0"
                     android:type="linear">
                     <item android:color="#FFFE8019" android:offset="0" />
                     <item android:color="#FFD65D0E" android:offset="1" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path
+            android:pathData="M156.45 -86.5A128 88 0 1 1 53.25 -12.25"
+            android:strokeLineCap="round"
+            android:strokeWidth="52">
+            <aapt:attr name="android:strokeColor">
+                <gradient
+                    android:endX="334"
+                    android:endY="0"
+                    android:startX="26"
+                    android:startY="0"
+                    android:type="linear">
+                    <item android:color="#FF8EC07C" android:offset="0" />
+                    <item android:color="#FF689D6A" android:offset="1" />
                 </gradient>
             </aapt:attr>
         </path>

@@ -22,11 +22,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -44,6 +47,8 @@ import fr.rvier.hlekkr.ui.FolderForm
 import fr.rvier.hlekkr.ui.DeviceScreen
 import fr.rvier.hlekkr.ui.FolderScreen
 import fr.rvier.hlekkr.ui.HomeScreen
+import fr.rvier.hlekkr.ui.Intro
+import fr.rvier.hlekkr.ui.IntroScreen
 import fr.rvier.hlekkr.ui.JoinScreen
 import fr.rvier.hlekkr.ui.LicensesScreen
 import fr.rvier.hlekkr.ui.LocalChrome
@@ -138,6 +143,17 @@ private fun Root(core: Core, link: MutableState<String?>) {
     val nav = remember { Nav({ stack.value }, { stack.value = it }) }
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
+    val ctx = LocalContext.current
+
+    // The first-use tour (D53), in place of the home screen. Null until the
+    // core has said whether this is a first use: the home screen does not
+    // show for an instant before it. Someone who arrives with a pairing link
+    // is already being led: no tour in front of it.
+    val startedByLink = remember { !link.value.isNullOrBlank() }
+    var tour by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(Unit) {
+        if (tour == null) tour = !startedByLink && Intro.due(ctx, core)
+    }
 
     // A pairing link opened from elsewhere: its own screen, asking first.
     LaunchedEffect(link.value) {
@@ -149,7 +165,15 @@ private fun Root(core: Core, link: MutableState<String?>) {
     val top = stack.value.lastOrNull()
     CompositionLocalProvider(LocalChrome provides Chrome(scope, snackbar)) {
         if (top == null) {
-            HomeScreen(core, nav)
+            when (tour) {
+                null -> Surface(Modifier.fillMaxSize()) {}
+                true -> IntroScreen(
+                    first = true,
+                    onClose = { Intro.markSeen(ctx); tour = false },
+                    onAddDevice = { Intro.markSeen(ctx); tour = false; nav.open("add-device") },
+                )
+                else -> HomeScreen(core, nav)
+            }
         } else {
             val (name, arg) = route(top)
             when (name) {
@@ -168,6 +192,7 @@ private fun Root(core: Core, link: MutableState<String?>) {
                 "sheet" -> RecoverySheetScreen(core, nav)
                 "restore" -> RestoreScreen(core, nav)
                 "licenses" -> LicensesScreen(nav)
+                "intro" -> IntroScreen(first = false, onClose = nav::back)
                 else -> LaunchedEffect(top) { nav.home() }
             }
         }

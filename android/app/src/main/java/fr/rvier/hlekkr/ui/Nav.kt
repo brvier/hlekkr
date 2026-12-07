@@ -4,7 +4,7 @@ package fr.rvier.hlekkr.ui
  * The screens above the home screen, as a stack of routes: "folder/ID",
  * "device/ID", "devices", "settings", "accept/ID", "new-folder", "camera",
  * "add-device", "scan", "join/PAYLOAD", "show-code", "sheet", "restore",
- * "licenses". Plain strings, so that the
+ * "licenses", "intro". Plain strings, so that the
  * stack survives a configuration change.
  */
 class Nav(private val stack: () -> List<String>, private val set: (List<String>) -> Unit) {

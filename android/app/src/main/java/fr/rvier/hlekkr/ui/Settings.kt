@@ -152,6 +152,8 @@ fun SettingsScreen(core: Core, nav: Nav) {
             item {
                 Group(stringResource(R.string.about_title)) {
                     Item(stringResource(R.string.version_title), st?.optString("version"), icon = { Tile(Glyphs.Info, TileStyle.NEUTRAL) })
+                    Item(stringResource(R.string.intro_title), stringResource(R.string.intro_short),
+                        icon = { Tile(Glyphs.Check, TileStyle.NEUTRAL) }, onClick = { nav.open("intro") })
                     Item(stringResource(R.string.licenses_title), stringResource(R.string.licenses_text),
                         icon = { Tile(Glyphs.Sheet, TileStyle.NEUTRAL) }, onClick = { nav.open("licenses") })
                 }

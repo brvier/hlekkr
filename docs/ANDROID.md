@@ -19,9 +19,14 @@ adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 Android 11 or later. You need the Android SDK and the NDK (see `CLAUDE.md`, Environment
 section).
 
-On first launch, the home screen lists the missing permissions, each with its **Autoriser**
-(Allow) button; **Réglages** (Settings) shows them all with their state, as a single line
-"Tout est autorisé" (Everything is allowed) when nothing is missing:
+The first time, on a phone that is linked to nothing yet, the app opens on **Premiers pas**
+(First steps): four pages on what it does, how devices are linked, what is shared, and the
+permissions it needs, which can be granted from the last one. **Passer** (Skip) leaves it;
+**Réglages** (Settings) › **Premiers pas** shows it again.
+
+The home screen then lists the missing permissions, each with its **Autoriser** (Allow)
+button; **Réglages** shows them all with their state, as a single line "Tout est autorisé"
+(Everything is allowed) when nothing is missing:
 
 - **Accès aux fichiers** (File access): needed to read `DCIM/Camera` and any synced folder; the
   app asks for it again where it is blocking (accepting a folder, backing up the photos);

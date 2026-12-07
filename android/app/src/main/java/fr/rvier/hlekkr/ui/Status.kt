@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
@@ -244,14 +245,14 @@ private fun Hero(st: JSONObject, peers: List<JSONObject>?, name: String, nav: Na
 }
 
 /** The stone's colors: dark as on the site, or light with the light theme (D50). */
-private class StoneColors(
+internal class StoneColors(
     val card: Color, val border: Color, val ring: Color, val rune: Color,
     val title: Color, val text: Color, val action: Color, val onAction: Color,
     val glyph: @Composable (Tone) -> Color,
 )
 
 @Composable
-private fun stoneColors(): StoneColors {
+internal fun stoneColors(): StoneColors {
     val s = MaterialTheme.colorScheme
     return if (s.isDark()) {
         StoneColors(
@@ -277,19 +278,27 @@ private fun stoneColors(): StoneColors {
 /**
  * The site's rune stone: two rings and the group's names in runes between
  * them, turning while files move, around the state's glyph in a glow of its
- * color (aqua safe, yellow moving, orange to check, red in error).
+ * color (aqua safe, yellow moving, orange to check, red in error). The tour
+ * (D53) shows it still, around another [icon], or around nothing (null) for
+ * what the caller draws over it.
  */
 @Composable
-private fun RuneStone(tone: Tone, ring: String, c: StoneColors) {
+internal fun RuneStone(
+    tone: Tone,
+    ring: String,
+    c: StoneColors,
+    icon: ImageVector? = tone.glyph(),
+    moving: Boolean = tone == Tone.BUSY,
+) {
     val glyphColor = c.glyph(tone)
-    val moving = rememberInfiniteTransition(label = "stone")
-    val turn = if (tone == Tone.BUSY) {
-        moving.animateFloat(0f, 360f, infiniteRepeatable(tween(24_000, easing = LinearEasing)), label = "turn")
+    val motion = rememberInfiniteTransition(label = "stone")
+    val turn = if (moving) {
+        motion.animateFloat(0f, 360f, infiniteRepeatable(tween(24_000, easing = LinearEasing)), label = "turn")
     } else {
         null
     }
-    val glow = if (tone == Tone.BUSY) {
-        moving.animateFloat(1f, 0.55f, infiniteRepeatable(tween(1300), RepeatMode.Reverse), label = "glow")
+    val glow = if (moving) {
+        motion.animateFloat(1f, 0.55f, infiniteRepeatable(tween(1300), RepeatMode.Reverse), label = "glow")
     } else {
         null
     }
@@ -320,7 +329,7 @@ private fun RuneStone(tone: Tone, ring: String, c: StoneColors) {
                 }
             }
         }
-        Icon(tone.glyph(), null, Modifier.size(48.dp), tint = glyphColor)
+        if (icon != null) Icon(icon, null, Modifier.size(48.dp), tint = glyphColor)
     }
 }
 

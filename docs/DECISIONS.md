@@ -976,3 +976,23 @@ Sessions (§3, §5):
   which lets strangers keep the device that holds the token out (the handshake limiter counts
   per source address).
 - Not changed: on Linux the secrets are files in mode `0600`, as documented (§1).
+
+## D53. Android: a tour at first use (2026-12-07)
+
+- Requested: a tutorial the first time the app is used.
+- Four pages, swiped or stepped through: what the app does, how devices are linked (and what an
+  untrusted node is for), what is shared and where deletions go, and the three permissions that
+  background work needs, granted from the last page. Each page is the stone of the home screen
+  around its subject, a title, a sentence and three lines at most.
+- It opens by itself once, in place of the home screen, on a phone that has no device and no
+  folder. It ends on **Ajouter un appareil** or **Plus tard**, and **Passer** leaves it from any
+  page. Left without an answer (the app was closed), it comes back at the next start.
+- An install that already has a device or a folder (the app was updated) is not a first use: the
+  tour counts as seen. Someone who opens the app through a pairing link is already being led: no
+  tour in front of the link; it shows at the next start if the phone is still linked to nothing.
+- **Réglages › Premiers pas** opens it again, where it only closes.
+- That it was seen is a preference of the app (`intro`), not part of the core's state: it says
+  what this phone showed, nothing about the group. Rejected: hints laid over the home screen,
+  which depend on what the screen holds and have nothing to point at on an empty one.
+- Checked on the emulator, in both themes: update of a linked install, first start, skip, end on
+  the pairing screen, restart, Back key, reopening from the settings.

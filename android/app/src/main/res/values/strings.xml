@@ -92,6 +92,35 @@
     <string name="problem_mobile_data_cap">Plafond mensuel de données mobiles atteint</string>
     <string name="problem_problems_truncated">Autres problèmes, non transmis</string>
 
+    <!-- Premiers pas (D53) -->
+    <string name="intro_title">Premiers pas</string>
+    <string name="intro_short">Revoir la présentation : appareils, dossiers, autorisations.</string>
+    <string name="intro_skip">Passer</string>
+    <string name="intro_later">Plus tard</string>
+    <string name="intro_step">Étape %1$d sur %2$d</string>
+    <string name="intro_what_title">Vos dossiers, sur tous vos appareils</string>
+    <string name="intro_what_text">%1$s synchronise des dossiers directement entre vos appareils : téléphone, ordinateur, pivot. Sans compte, et sans service tiers au milieu.</string>
+    <string name="intro_what_private">Chiffré de bout en bout</string>
+    <string name="intro_what_private_text">Seuls vos appareils lisent vos fichiers. Le chiffrement est prévu pour résister aussi aux ordinateurs quantiques.</string>
+    <string name="intro_what_both">Dans les deux sens</string>
+    <string name="intro_what_both_text">Ce qui change sur un appareil arrive sur les autres, dès qu\'ils se voient.</string>
+    <string name="intro_what_visible">Rien n\'est caché</string>
+    <string name="intro_what_visible_text">Un conflit, un fichier en erreur, un appareil absent : tout est affiché, avec ce qu\'il y a à faire.</string>
+    <string name="intro_group_title">Reliez vos appareils</string>
+    <string name="intro_group_text">Les appareils que vous reliez forment un groupe : ils se font confiance et peuvent partager des dossiers.</string>
+    <string name="intro_group_scan">Scannez le code d\'un autre appareil</string>
+    <string name="intro_group_show">Ou montrez un code</string>
+    <string name="intro_group_node">Une machine qui n\'est pas à vous ?</string>
+    <string name="intro_group_node_text">Ajoutez-la comme nœud non fiable : elle garde une copie chiffrée des dossiers, sans pouvoir la lire.</string>
+    <string name="intro_folders_title">Choisissez ce qui est partagé</string>
+    <string name="intro_folders_text">Aucun dossier n\'arrive ni ne part sans vous : chacun est accepté ou créé ici, avec les appareils qui le reçoivent.</string>
+    <string name="intro_folders_offer">Dossiers proposés</string>
+    <string name="intro_folders_offer_text">Quand un autre appareil propose un dossier, vous l\'acceptez et choisissez où le ranger.</string>
+    <string name="intro_folders_trash">Les suppressions passent par la corbeille</string>
+    <string name="intro_folders_trash_text">Un fichier supprimé ou remplacé par un autre appareil va dans la corbeille du dossier. Une suppression massive attend votre accord.</string>
+    <string name="intro_background_title">Synchroniser sans y penser</string>
+    <string name="intro_background_text">L\'application se réveille quand une photo est prise, et toutes les 15 minutes pour recevoir : inutile de l\'ouvrir. Android lui demande pour cela trois autorisations.</string>
+
     <!-- État -->
     <string name="hero_ok">Tout est à jour</string>
     <string name="hero_syncing">Synchronisation en cours</string>

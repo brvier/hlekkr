@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -138,6 +139,20 @@ func TestUntrustedNode(t *testing.T) {
 		}
 	}
 
+	// The node knows delta through the sheet alone, until it is paired with
+	// it: delta is then an ordinary trusted device of the node, which a key
+	// change does not cut off (docs/CRYPTO.md §6.7).
+	if !c.isRestored(d.ID()) {
+		t.Fatal("delta is not marked as restored on the node")
+	}
+	offerD, err := d.CreatePairing(pairing.KindPair, pairing.Grant{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := c.UsePairing(ctx, offerD.Payload, pairing.Grant{}); err != nil || !res.Already || c.isRestored(d.ID()) {
+		t.Fatalf("pairing the node with delta: %+v %v, restored=%v", res, err, c.isRestored(d.ID()))
+	}
+
 	// A new key: the node gets everything again from alpha, sealed with
 	// it, then forgets the old one. delta, which never meets alpha, does not
 	// get the new key and says so (documented limit, docs/CRYPTO.md §6.6).
@@ -155,6 +170,41 @@ func TestUntrustedNode(t *testing.T) {
 		t.Fatal("the sheet does not cover generation 2, a problem is expected")
 	}
 	waitFor(t, "delta told its key is retired", 30*time.Second, func() bool { return hasProblem(d, "vault-key-retired") })
+
+	// The sheet made before the rotation opens nothing any more: whoever
+	// holds it is not registered by the node (docs/CRYPTO.md §6.7).
+	e := newTestNode(t, "epsilon")
+	if _, err := e.Restore(sheet.Text, filepath.Join(e.dir, "restore")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "sheet made before the rotation refused by the node", 30*time.Second, func() bool {
+		past, _, cancel := c.Events().Subscribe(0)
+		cancel()
+		for _, ev := range past {
+			if ev.Type == "recovery-refused" && ev.Device == e.ID().String() {
+				return true
+			}
+		}
+		return false
+	})
+	if c.Model().IsKnown(e.ID()) || !hasProblem(e, "restore-pending") {
+		t.Fatal("the holder of an outdated sheet was registered by the node")
+	}
+	e.Stop()
+	// A sheet made after it does.
+	sheet2, err := a.CreateRecoverySheet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "new record on the node", 10*time.Second, func() bool { return len(c.recoveryRecords()) == 2 })
+	g := newTestNode(t, "eta")
+	res2, err := g.Restore(sheet2.Text, filepath.Join(g.dir, "restore"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "files restored from the new sheet", 60*time.Second, func() bool {
+		return readFile(filepath.Join(res2.Folders["f"], "secret-name.txt")) == string(files["secret-name.txt"])
+	})
 
 	// A block altered on the node's own disk is never served, and the node
 	// says so.
@@ -187,6 +237,124 @@ func TestUntrustedNode(t *testing.T) {
 
 // assertNothingReadable walks dir and fails if a file name or content of
 // files appears in any file there (names are checked in paths too).
+// TestRestoredDeviceLimitedToItsSheet: a device the node knows through a
+// recovery sheet gets the vaults the sheet opens and nothing else, before
+// and after a key change, and what it signs or registers is ignored
+// (docs/CRYPTO.md §6.7).
+func TestRestoredDeviceLimitedToItsSheet(t *testing.T) {
+	ctx := context.Background()
+	a, c := newTestNode(t, "alpha"), newTestNode(t, "vault")
+	for id, path := range map[string]string{"f": a.folder, "g": filepath.Join(a.dir, "sync2")} {
+		os.MkdirAll(path, 0o755)
+		if err := os.WriteFile(filepath.Join(path, id+".txt"), []byte("content of "+id), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.AddFolder(config.Folder{ID: id, Label: "folder-" + id, Path: path}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	join, err := c.CreatePairing(pairing.KindJoin, pairing.Grant{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.UsePairing(ctx, join.Payload, pairing.Grant{Trust: "untrusted", Folders: []string{"f", "g"}}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "vaults complete on the node", 30*time.Second, func() bool {
+		for _, id := range []string{"f", "g"} {
+			if st, err := c.Folder(id); err != nil || st.Vault == nil || st.Vault.Entries != 1 || st.Vault.Needed != 0 {
+				return false
+			}
+		}
+		return true
+	})
+	sheet, err := a.CreateRecoverySheet()
+	if err != nil || len(sheet.Folders) != 2 {
+		t.Fatalf("sheet: %+v %v", sheet, err)
+	}
+	waitFor(t, "record on the node", 10*time.Second, func() bool { return len(c.recoveryRecords()) == 1 })
+	shares := func(folder string, n *tnode) bool {
+		fc, ok := c.Config().Folder(folder)
+		return ok && slices.Contains(fc.Devices, n.ID().String())
+	}
+	restore := func(name string) (*tnode, map[string]string) {
+		t.Helper()
+		n := newTestNode(t, name)
+		res, err := n.Restore(sheet.Text, filepath.Join(n.dir, "restore"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n, res.Folders
+	}
+
+	// Restored before any key change: both vaults.
+	early, dirs := restore("early")
+	waitFor(t, "both folders restored", 60*time.Second, func() bool {
+		return readFile(filepath.Join(dirs["f"], "f.txt")) == "content of f" && readFile(filepath.Join(dirs["g"], "g.txt")) == "content of g"
+	})
+	if !c.isRestored(early.ID()) || !shares("f", early) || !shares("g", early) {
+		t.Fatal("restored device: not marked, or a vault its sheet opens is missing")
+	}
+	// What it signs is no statement of the group for the node, and the
+	// record of a sheet it makes is not registered.
+	rev, err := pairing.Revoke(early.id, a.ID(), time.Now(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.handleStatements(early.ID(), []*pb.SignedStatement{rev.Signed})
+	if !c.Model().IsKnown(a.ID()) || !hasEvent(c, "untrusted-statement", early.ID()) || hasProblem(c, "untrusted-statement") {
+		t.Fatal("the node applied a revocation signed by a restored device, or made a problem of it")
+	}
+	if _, err := early.CreateRecoverySheet(); err != nil {
+		t.Fatal(err)
+	}
+	c.receiveRecords(early.ID(), early.recoveryRecords())
+	if len(c.recoveryRecords()) != 1 {
+		t.Fatal("the node registered a recovery record sent by a restored device")
+	}
+	// Nor does it get a vault made for it.
+	c.acceptOffer(early.ID(), "h")
+	if _, err := c.runner("h"); err == nil {
+		t.Fatal("a restored device had a vault created")
+	}
+
+	// The key of f changes: the sheet stops opening f, for the device that
+	// was restored before as for one that comes after.
+	if gen, err := a.RotateKey("f"); err != nil || gen != 2 {
+		t.Fatalf("rotate: %d %v", gen, err)
+	}
+	waitFor(t, "f taken from the device restored before the key change", 60*time.Second, func() bool {
+		return !shares("f", early) && shares("g", early) && hasEvent(c, "recovery-refused", early.ID())
+	})
+	if !c.Model().IsKnown(early.ID()) || !c.isRestored(early.ID()) {
+		t.Fatal("device restored before the key change: removed although its sheet still opens a vault")
+	}
+	late, dirs := restore("late")
+	waitFor(t, "g restored after the key change", 60*time.Second, func() bool {
+		return readFile(filepath.Join(dirs["g"], "g.txt")) == "content of g"
+	})
+	// Both offer f as well, in every cluster configuration.
+	c.acceptOffer(late.ID(), "f")
+	c.acceptOffer(early.ID(), "f")
+	if shares("f", late) || shares("f", early) || !shares("g", late) || !shares("f", a) {
+		t.Fatal("an outdated sheet got the vault it no longer opens")
+	}
+	if _, err := os.Stat(filepath.Join(dirs["f"], "f.txt")); err == nil {
+		t.Fatal("f restored from an outdated sheet")
+	}
+
+	// The key of g changes too: nothing is left to them, they are removed.
+	if gen, err := a.RotateKey("g"); err != nil || gen != 2 {
+		t.Fatalf("rotate: %d %v", gen, err)
+	}
+	waitFor(t, "restored devices removed", 60*time.Second, func() bool {
+		return !c.Model().IsKnown(early.ID()) && !c.Model().IsKnown(late.ID()) && !c.isRestored(early.ID()) && !c.isRestored(late.ID())
+	})
+	if !c.Model().IsKnown(a.ID()) {
+		t.Fatal("alpha removed")
+	}
+}
+
 func assertNothingReadable(t *testing.T, dir string, files map[string][]byte) {
 	t.Helper()
 	var needles [][]byte

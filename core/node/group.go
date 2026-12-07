@@ -49,13 +49,15 @@ func (n *Node) saveGroup() {
 	os.Rename(tmp, n.groupPath())
 }
 
-// trustOf is the local view of a device, for statement evaluation.
+// trustOf is the local view of a device as an issuer of statements. A
+// device an untrusted node knows through a recovery sheet alone is not one
+// (docs/CRYPTO.md §6.7).
 func (n *Node) trustOf(id identity.DeviceID) (trusted, known bool) {
 	d, ok := n.model.Device(id)
 	if !ok {
 		return false, false
 	}
-	return d.Trust == model.Trusted, true
+	return d.Trust == model.Trusted && !n.isRestored(id), true
 }
 
 func trustToPB(t model.Trust) pb.TrustLevel {
@@ -89,7 +91,7 @@ func (n *Node) learnKeys(p transport.Peer) {
 }
 
 // handleStatements evaluates statements received from a device until none
-// can be accepted any more, applies and relays the accepted ones.
+// can be accepted any more, then applies and relays the accepted ones.
 func (n *Node) handleStatements(from identity.DeviceID, sts []*pb.SignedStatement) {
 	if len(sts) > pairing.MaxStatements {
 		sts = sts[:pairing.MaxStatements]
@@ -105,6 +107,28 @@ func (n *Node) handleStatements(from identity.DeviceID, sts []*pb.SignedStatemen
 		}
 		pending = append(pending, st)
 	}
+	// Revocations first: an announcement is judged against the revocations
+	// that come with it.
+	slices.SortStableFunc(pending, func(a, b *pairing.Statement) int {
+		switch {
+		case a.IsAnnounce() == b.IsAnnounce():
+			return 0
+		case b.IsAnnounce():
+			return -1
+		}
+		return 1
+	})
+	// The devices this batch announces count as issuers at once, with the
+	// trust of their announcement, so that the batch reaches its fixed
+	// point. They join the configuration only afterwards, if the batch
+	// did not revoke them as well.
+	introduced := map[identity.DeviceID]bool{}
+	trust := func(id identity.DeviceID) (trusted, known bool) {
+		if t, ok := introduced[id]; ok {
+			return t, true
+		}
+		return n.trustOf(id)
+	}
 	var accepted []*pairing.Statement
 	for progress := true; progress; {
 		progress = false
@@ -112,23 +136,32 @@ func (n *Node) handleStatements(from identity.DeviceID, sts []*pb.SignedStatemen
 			if st == nil {
 				continue
 			}
-			switch v := n.group.Evaluate(st, n.trustOf); v {
+			switch v := n.group.Evaluate(st, trust, n.now()); v {
 			case pairing.Accepted:
 				n.group.Record(st)
-				n.applyStatement(st)
+				if st.IsAnnounce() && st.Subject != n.id.ID && !n.model.IsKnown(st.Subject) {
+					introduced[st.Subject] = st.Body.Trust == pb.TrustLevel_TRUSTED
+				}
 				accepted = append(accepted, st)
 				progress = true
 				pending[i] = nil
-			case pairing.UnknownIssuer:
+			case pairing.UnknownIssuer, pairing.Incomplete:
 				// Retried in this pass if another statement introduces the
-				// issuer, else at the next cluster configuration.
+				// issuer or the revocation it overrides, else at the next
+				// cluster configuration.
 			case pairing.UntrustedIssuer:
 				n.untrustedStatement(from, st)
 				pending[i] = nil
-			case pairing.Invalid:
+			case pairing.Invalid, pairing.Postdated:
 				n.publish(model.Event{Type: "statement-rejected", Device: from.String(),
 					Message: fmt.Sprintf("statement by %s: %s", st.Issuer.Short(), v)})
 				pending[i] = nil
+			case pairing.Stale:
+				// An announcement is retried in this pass: a later revocation
+				// of an issuer, in the same batch, may be the one it names.
+				if !st.IsAnnounce() {
+					pending[i] = nil
+				}
 			default:
 				pending[i] = nil
 			}
@@ -137,7 +170,14 @@ func (n *Node) handleStatements(from identity.DeviceID, sts []*pb.SignedStatemen
 	if len(accepted) == 0 {
 		return
 	}
+	for _, st := range accepted {
+		n.applyStatement(st)
+	}
+	made := n.settleGroup(false)
 	n.saveGroup()
+	for _, st := range made {
+		n.relay(st, identity.DeviceID{})
+	}
 	for _, st := range accepted {
 		n.relay(st, from)
 		if st.IsAnnounce() && st.Subject == n.id.ID {
@@ -177,8 +217,18 @@ func (n *Node) deviceName(id identity.DeviceID) string {
 func (n *Node) applyStatement(st *pairing.Statement) {
 	issuer := st.Issuer
 	if st.IsAnnounce() {
-		if st.Subject == n.id.ID || n.model.IsKnown(st.Subject) {
-			return // trust of a known device never changes from the network
+		// Only the announcement the registry retained takes effect, and
+		// never for a device the same batch revoked.
+		if cur := n.group.Announcement(st.Subject); cur == nil || cur.Hash != st.Hash ||
+			st.Subject == n.id.ID || n.group.Revoked(st.Subject) {
+			return
+		}
+		if n.model.IsKnown(st.Subject) {
+			// Trust of a known device never changes from the network. A
+			// device known through a recovery sheet is now vouched for by
+			// the group.
+			n.promoteRestored(st.Subject, "announced by "+n.deviceName(issuer))
+			return
 		}
 		b := st.Body
 		p := config.Peer{
@@ -232,39 +282,62 @@ func (n *Node) untrustedStatement(from identity.DeviceID, st *pairing.Statement)
 	if st.IsAnnounce() {
 		kind = "announcement"
 	}
-	msg := fmt.Sprintf("%s of %s issued by the untrusted device %s was ignored", kind, st.Subject.Short(), n.deviceName(st.Issuer))
-	n.addNotice(Problem{Level: StateWarning, Kind: "untrusted-statement", Device: st.Issuer.String(),
-		Message: msg, Action: "dismiss", Since: n.now()})
+	restored := n.isRestored(st.Issuer)
+	who := "untrusted"
+	if restored {
+		who = "restored"
+	}
+	msg := fmt.Sprintf("%s of %s issued by the %s device %s was ignored", kind, st.Subject.Short(), who, n.deviceName(st.Issuer))
+	// A restored device announces the node as any trusted device would:
+	// nothing to look into, an event is enough.
+	if !restored {
+		n.addNotice(Problem{Level: StateWarning, Kind: "untrusted-statement", Device: st.Issuer.String(),
+			Message: msg, Action: "dismiss", Since: n.now()})
+	}
 	n.publish(model.Event{Type: "untrusted-statement", Device: st.Issuer.String(), Message: msg,
 		Data: map[string]string{"relayedBy": from.String(), "subject": st.Subject.String()}})
 }
 
-// announceKnown signs an announcement for every known device whose keys are
-// known and that nobody announced yet, so that devices paired later learn
-// the whole group. An untrusted device never announces.
-func (n *Node) announceKnown() {
-	if n.selfUntrusted() {
-		return
+// settleGroup signs what this device has to state again (docs/CRYPTO.md
+// §4): its own revocation of the devices left revoked by a revoked issuer
+// only, and its own announcement of each known device that has none a
+// newcomer could use, so that devices paired later learn the whole group.
+// With own, of each known device that another one announced as well: a
+// device being paired here trusts this one only (docs/CRYPTO.md §5). An
+// untrusted or revoked device signs nothing. Called with n.groupMu held;
+// the caller saves the registry and relays what is returned.
+func (n *Node) settleGroup(own bool) []*pairing.Statement {
+	if n.selfUntrusted() || n.group.Revoked(n.id.ID) {
+		return nil
 	}
-	n.groupMu.Lock()
-	var made []*pairing.Statement
+	made, err := n.group.TakeOver(n.id, identity.DeviceID{}, n.now())
+	if err != nil {
+		n.log.Error("take over revocations", "err", err)
+	}
 	for _, d := range n.model.Devices() {
-		if n.group.Announcement(d.ID) != nil || n.group.Revoked(d.ID) {
-			continue
-		}
 		keys, ok := n.group.Keys(d.ID)
-		if !ok {
+		if !ok || n.isRestored(d.ID) {
 			continue
 		}
-		st, err := pairing.Announce(n.id, pairing.AnnounceInfo{Keys: keys, Name: d.Name, Trust: trustToPB(d.Trust),
-			Hub: d.Hub, Addresses: d.Addresses}, n.now())
+		st, err := n.group.Refresh(n.id, pairing.AnnounceInfo{Keys: keys, Name: d.Name, Trust: trustToPB(d.Trust),
+			Hub: d.Hub, Addresses: d.Addresses}, n.now(), own)
 		if err != nil {
 			n.log.Error("announce", "device", d.ID.Short(), "err", err)
 			continue
 		}
-		n.group.Record(st)
-		made = append(made, st)
+		if st != nil {
+			n.group.Record(st)
+			made = append(made, st)
+		}
 	}
+	return made
+}
+
+// announceKnown settles the group description and relays what was signed.
+// own: a device is being paired here (settleGroup).
+func (n *Node) announceKnown(own bool) {
+	n.groupMu.Lock()
+	made := n.settleGroup(own)
 	n.groupMu.Unlock()
 	if len(made) == 0 {
 		return
@@ -282,19 +355,49 @@ func (n *Node) RevokePeer(id identity.DeviceID) error {
 	if !ok {
 		return fmt.Errorf("%w: device %s", ErrNotFound, id.Short())
 	}
-	st, err := pairing.Revoke(n.id, id, n.now())
+	n.groupMu.Lock()
+	var made []*pairing.Statement
+	if !n.selfUntrusted() {
+		// First what the device had revoked, then the device itself: a
+		// peer never holds the second without the first.
+		var err error
+		if made, err = n.group.TakeOver(n.id, id, n.now()); err != nil {
+			n.groupMu.Unlock()
+			return err
+		}
+	}
+	st, err := n.group.Revoke(n.id, id, n.now())
 	if err != nil {
+		n.groupMu.Unlock()
 		return err
 	}
-	n.groupMu.Lock()
 	n.group.Record(st)
+	made = append(made, st)
 	n.groupMu.Unlock()
 	n.saveGroup()
 	n.forgetPeer(id, d)
-	n.relay(st, identity.DeviceID{})
+	for _, s := range made {
+		n.relay(s, identity.DeviceID{})
+	}
 	n.publish(model.Event{Type: "device-revoked", Device: id.String(), Name: d.Name,
 		Message: d.Name + " revoked by this device", Data: map[string]string{"by": n.id.ID.String()}})
+	// The devices it had announced get an announcement that still counts.
+	n.announceKnown(false)
 	return nil
+}
+
+// dropRevoked removes, at startup, the devices of the configuration that
+// the registry holds revoked: the registry decides (docs/CRYPTO.md §4).
+func (n *Node) dropRevoked() {
+	for _, d := range n.model.Devices() {
+		if !n.group.Revoked(d.ID) {
+			continue
+		}
+		n.log.Warn("device removed: the group registry holds it revoked", "device", d.ID.Short(), "name", d.Name)
+		n.forgetPeer(d.ID, d)
+		n.publish(model.Event{Type: "device-revoked", Device: d.ID.String(), Name: d.Name,
+			Message: d.Name + " removed: the group registry holds it revoked"})
+	}
 }
 
 // forgetPeer removes a device from the configuration and every folder. A

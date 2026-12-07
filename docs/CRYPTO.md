@@ -135,6 +135,15 @@ Order: the client sends `Auth` first. The server verifies it, then replies with 
 An unknown client (outside a pairing session) is therefore rejected without having learned the
 server's ML-DSA key.
 
+During the TLS handshake, as soon as it has the server's certificate and before it sends its
+own, the client compares the Ed25519 key of that certificate with the key its registry (§4) holds
+for the expected `DeviceID`, when it holds one, and aborts on a mismatch. A device that merely
+answers at the address of a known device (false local announcement, stale address) therefore
+learns nothing about the client: neither its certificate, hence its Ed25519 key, nor its `Auth`
+(name, software version, ML-DSA key, restore proof, §6.7). Accepted leak: on a first contact
+(pairing, device added by hand) the registry holds no key yet, and whoever answers with a valid
+preamble reads the client's certificate and its `Auth` before failing step 2 below.
+
 Protocol versions: the `[minimum, maximum]` ranges of both sides must overlap; the version used
 is the smaller of the two maximums. The server replies with its `Auth` even if the ranges are
 disjoint (the client is then already authenticated), so that each side can report
@@ -168,8 +177,10 @@ SignedStatement { body, sig_ed25519, sig_mldsa }
 
 `body` (`StatementBody`) contains: type (announcement, revocation), `DeviceID` of the issuer,
 target device (`DeviceID` and, for an announcement, its two complete public keys), name, trust
-level, `hub` option, addresses, issue date (Unix seconds, issuer's clock), 16 random bytes.
-Maximum size of a `body`: 8 KiB.
+level, `hub` option, addresses, issue date (Unix seconds, issuer's clock), 16 random bytes and
+`supersedes`, the hashes of at most 64 revocations of the same target device: those an
+announcement overrides, those a revocation takes over (below). Maximum size of a `body`: 8 KiB.
+A statement is identified by its hash, `SHA-256(body)`.
 
 ### Public key registry
 
@@ -190,14 +201,20 @@ only if:
 1. `body` decodes and does not exceed the maximum size;
 2. the issuer's keys are in the registry (the issuer may be the local device);
 3. both signatures are valid;
-4. the issuer is, for the recipient, a non-revoked trusted device, or the recipient itself;
-5. for an announcement: the keys of the target device yield its `DeviceID` again, and the target
-   device is not the recipient.
+4. the issuer is the recipient itself, or a device the recipient trusts and whose registry does
+   not hold it revoked. On an untrusted node, a device registered through a recovery sheet only
+   (§6.7) is not an issuer;
+5. for an announcement: the keys of the target device yield its `DeviceID` again;
+6. its issue date is not more than 24 hours ahead of the recipient's clock;
+7. it is not superseded (below).
 
 An issuer that is known but untrusted: the statement is ignored and produces a visible event and
 `warning` state (`SPEC.md` §5). An unknown issuer: the statement is silently ignored; it will be
 offered again by the next `ClusterConfig`, once the issuer is known. A batch of statements is
-therefore processed until a fixed point is reached, whatever its order.
+therefore processed until a fixed point is reached, whatever its order, and its effects are
+applied only then: a device that the batch both announces and revokes is never added, not even
+for the time of the batch. A statement dated too far ahead is ignored with a visible event, and
+offered again the same way.
 
 Effects:
 
@@ -207,18 +224,95 @@ Effects:
   on the local device sets it (`SPEC.md` §14);
 - **revocation**: the target device is removed from the configuration and from all folders, and
   its sessions are closed. A revocation that targets the local device is kept and reported, with
-  no other local effect.
+  no other local effect;
+- **announcement of the recipient itself**: recorded, with one effect only: a device announced as
+  untrusted knows it is a node (§6) and issues no statement.
 
-A revocation is final against any announcement of the same device that is earlier or equal
-(issue date): replaying an old announcement does not reintroduce it. Only an announcement
-**later** than the revocation, hence resulting from a new explicit pairing on a trusted device,
-reintroduces it. Dates come from the issuer's clock: a clock skew between two trusted devices can
-cause a legitimate reintroduction to be ignored (it is then enough to redo the pairing).
+At startup, a device still in the configuration that the registry holds revoked is removed in
+the same way: the registry decides (this also covers a registry written by a version that still
+let a later date override a revocation).
 
-Accepted statements are kept (for each target device: the latest announcement and the latest
-revocation) and relayed by all nodes, untrusted ones included: immediate sending to connected
-peers (`DeviceAnnounce`, `DeviceRevoke`) and complete list in each `ClusterConfig` (at most
-1,000 statements).
+### Revocation and reintroduction
+
+For each target device the registry keeps one announcement and, for each issuer, the latest
+revocation ("latest": issue date, then hash).
+
+- A device is **revoked** as long as a recorded revocation is not named by the recorded
+  announcement.
+- A revocation is accepted when it is later than the recorded revocation of the same issuer for
+  the same target. No announcement, whatever its date, makes it ineffective, and its own date
+  depends on no announcement: an issuer dates it after its previous revocation of that target,
+  nothing else.
+- An announcement is accepted when it names every recorded revocation of its target and, if an
+  announcement of that target is already recorded, when one of these holds: the recorded one
+  leaves a recorded revocation out (the target is revoked: naming decides, not the date); the
+  recorded one was issued by a device revoked since; the new one is later. An announcement that
+  leaves a recorded revocation out is refused. One that names a revocation not recorded yet waits
+  for it, like a statement from an unknown issuer: a device that accepts a reintroduction always
+  holds the revocations it overrides, so that replaying an older revocation of the same issuers
+  changes nothing.
+- An issuer names the revocations it has recorded only when it announces a device after an
+  explicit pairing on that issuer. The announcements made to describe the group (§5) are never
+  made for a revoked device.
+
+The 16 random bytes of a revocation make its hash unpredictable: an announcement signed before a
+revocation cannot name it. A trusted device that was compromised can therefore not prepare an
+announcement, dated in the future, that would cancel its own later revocation, and replaying an
+old announcement does not reintroduce a device. Only an announcement made **after** the
+revocation was received, hence resulting from a new explicit pairing on a trusted device,
+reintroduces it.
+
+Dates decide nothing between a revocation and an announcement, and nothing about a revoked
+device. They order the announcements of a device that is not revoked, and the revocations of one
+issuer for one target. A date set as far ahead as point 6 allows can therefore neither keep a
+revocation from being accepted nor keep a revoked device from being paired again; it only delays,
+for a day at most, a later announcement of a device that is not revoked.
+
+### Statements of a revoked device
+
+A revoked device is no longer an issuer (point 4), and a device that joins the group later has
+no means to verify what it signed. What it signed therefore stops counting, and the members that
+remain state again, under their own signature, what must outlive it.
+
+- Its **revocations**. One that the announcement of its target names is deleted. One that is
+  still in effect is **taken over**: a trusted device signs its own revocation of the same
+  target, which names it (`supersedes`); a device that records the new one deletes the old one.
+  The device that revokes an issuer first takes over the revocations that issuer made, then signs
+  the revocation of the issuer: a peer never holds the second without the first. An untrusted
+  node, which signs nothing, keeps the old revocation until one that names it arrives. A
+  revocation of the local device itself is deleted: the others take it over if they hold it.
+- Its **announcements**. One stays recorded but gives way to any acceptable announcement of the
+  same target, whatever the dates (above). Each trusted device announces again, under its own
+  signature, every device it still knows and that is not revoked, when the recorded announcement
+  of that device was issued by a revoked device or names a revocation that is no longer recorded
+  (a newcomer could never obtain it, and would wait for ever). This is not a reintroduction: the
+  new announcement names what the previous one named, and nothing else.
+
+Apart from the short time before a takeover, a registry thus holds revocations of current
+members only: a newcomer can verify every one of them, and a device revoked by a member that was
+revoked later stays revoked for the newcomer as well. The number of revocations an announcement
+has to name is bounded by the number of trusted members. Beyond 64 the pairing is refused: the
+issuers that should not count are revoked first.
+
+Limits:
+
+- a pairing made on a device that has not received every revocation of the target names only
+  those it knows. The devices that know another one keep the target revoked, and the device that
+  paired removes it when that revocation reaches it; the pairing is then redone;
+- a device that was away while a revocation was taken over, its target paired again and the
+  device that took it over revoked in turn, takes the old revocation over when it comes back:
+  the target is revoked again and its pairing is redone;
+- when a revoked device is paired again, a revocation it issued before, and that was deleted
+  since, is a valid statement again for whoever presents it: its target is then revoked, and
+  paired again with an announcement that names it;
+- revoking a device does not revoke the devices it introduced. They remain members, recorded as
+  introduced by it, and are revoked one by one if they are not recognised.
+
+Accepted statements are kept (for each target device: one announcement and the latest
+revocation of each issuer) and relayed by all nodes, untrusted ones included: immediate sending
+to connected peers (`DeviceAnnounce`, `DeviceRevoke`) and list in each `ClusterConfig`. That list
+holds 1,000 statements at most: every revocation first, then the most recent announcements. The
+registry file holds them all.
 
 ## 5. Pairing
 
@@ -240,10 +334,16 @@ peers (`DeviceAnnounce`, `DeviceRevoke`) and complete list in each `ClusterConfi
 
 While a token is valid, the creator accepts an authenticated (§3) but unknown device: as server
 when that device calls it, or as client when the creator calls it back (below). Such a session
-can carry only one message, `PairRequest`, within 20 s; any other message or any failure closes
-the connection without detail. Accepted leak: during the window, any client learns the ML-DSA key
-and the name of the creator (its `Auth`). Outside the window, an unknown client is rejected
-before the server sends anything (§3).
+can carry only one message, `PairRequest`, of 2 MiB at most, which must arrive within 5 s; any
+other message or any failure closes the connection without detail. At most twenty such sessions
+wait for their request at a time; when a further one arrives, the one that has waited longest is
+closed. A device that holds the token sends its request at once: strangers who say nothing push
+each other out, not the expected device. The group description of a `join` request (below) is
+cut to 512 KiB: every revocation, then the most recent announcements that fit; the rest follows
+in the first `ClusterConfig`.
+Accepted leak: during the window, any client learns the ML-DSA key and the name of the creator
+(its `Auth`). Outside the window, an unknown client is rejected before the server sends anything
+(§3).
 
 ### Flow
 
@@ -256,14 +356,16 @@ network intermediary can therefore neither obtain the token nor impersonate the 
 1. B → A: `PairRequest { token, name, addresses, hub }`.
 2. A checks the token, records B with the trust level of the token, issues the signed
    announcement of B (§4) and replies `PairResponse { accepted, trust, statements, name,
-   addresses, hub }`. The statements describe the group: for each device known to A, a valid
-   announcement; A signs one for each device whose keys it knows and that does not have one yet.
+   addresses, hub }`. The statements describe the group: its revocations and, for each device
+   known to A, an announcement signed **by A**. B trusts A only at that point: an announcement by
+   another member, which A may hold in its place, is one B could not verify. A therefore signs
+   its own for each device whose keys it knows and whose recorded announcement is not A's.
 3. B records A as a trusted device, then processes the statements (§4).
 
 `join` direction (N creates, A uses):
 
 1. A knows the keys of N from the handshake; it signs the announcement of N with the trust level
-   chosen on A.
+   chosen on A, and its own announcement of every other device it knows (as above).
 2. A → N: `PairRequest { token, name, addresses, hub, trust granted to N, statements }`.
 3. N checks the token, records A as a trusted device, processes the statements (§4) and replies
    `PairResponse { accepted, name, addresses, hub }`.
@@ -376,12 +478,32 @@ Unsealing by a trusted device, each point being checked:
 4. `HMAC(K_names, FileInfo path)` = `file_id` of the envelope;
 5. version vector, deletion flag and block list (`block_id` and ciphertext size = plaintext
    size + 16) identical between the envelope and the `FileInfo`;
-6. no regression: the trusted device keeps, for each node and each path, the retained entry and
-   the key that sealed it. Same key (hence same `file_id`) and strictly earlier version:
-   tampering (the node only replaces an entry with a version that dominates it).
+6. no regression: the trusted device keeps, for each node and each path, the retained entry, the
+   key that sealed it, and the **join** of the versions of every entry it retained from that
+   node for that path (for each counter, the highest value seen). Same key (hence same
+   `file_id`) and a version strictly earlier than the retained entry or than the join: tampering
+   (the node only replaces an entry with a version that dominates it). Same key and a version
+   concurrent with the retained entry: tampering as well, unless the node has announced a new
+   index since (see below);
+7. no superseded key: an entry sealed with a key other than the device's current key `K`, of a
+   generation lower than or equal to that of `K`, is ignored once the device has asked the node
+   for the purge that keeps `K` (§6.6), and in any case once `K` has been its current key for
+   seven days.
 
 Any failure of points 2 to 6 produces the event and the problem "altération détectée" (tampering
-detected); the entry is ignored and no local data is modified.
+detected); the entry is ignored and no local data is modified. A failure of point 7 produces an
+event only: an entry sent just before the node handled the purge fails it without any fault of
+the node. The seven days of point 7 do not depend on the node: whoever holds an old key (a
+revoked device, an old recovery sheet) could otherwise keep it alive for ever by keeping the
+purge from being asked, which takes a single unreadable entry (§6.6).
+
+The references of point 6 outlive a new index of the node (its store was lost and rebuilt): a
+node that announces a new index and presents an earlier version is reported like any regression.
+A rebuilt node may honestly hold the other branch of a conflict, hence the exception for
+concurrent versions; the join keeps that exception from opening a way back: after the other
+branch was accepted, a version earlier than the first branch is still earlier than the join.
+They are forgotten only when the node is removed. A rebuilt node that lost the latest version of
+a file is therefore reported until a trusted device sends it a version that is not earlier.
 
 An unsealed entry is treated as an index entry **of the node**: for the decision (`SPEC.md` §8),
 the node is a remote device like any other, safeguards included. The fields specific to sealing
@@ -431,7 +553,9 @@ Purge: a trusted device asks the node to forget the other keys when, for that fo
    generation `g`), with the same version;
 3. no entry of the node remained unreadable during the session.
 
-It then sends `VaultPurge { folder, key_id of K, g }`, once per key. The node deletes every
+It then sends `VaultPurge { folder, key_id of K, g }`, and sends it again at the start of each
+later session with that node while `K` is its current key: the request is idempotent, and one
+that was lost with a connection is not lost for good. The node deletes every
 entry sealed with another key of a generation lower than or equal to `g`, and right away, without
 waiting for the trash retention, the blocks no longer referenced: they would remain readable with
 the old key. It records these
@@ -439,6 +563,15 @@ keys as **retired**: any entry sealed with a retired key, or of a generation low
 refused from then on. It announces the retired keys in its `ClusterConfig`: a trusted device
 whose current key is retired displays a warning (outdated key, to be received from a trusted
 device over a direct connection).
+
+The device that asked for the purge applies the same rule to what the node sends (§6.4, point 7).
+Without it, whoever holds a purged key (a revoked device, an old recovery sheet) and controls the
+node could still have a change accepted, a deletion included, by sealing it with that key under
+a version that dominates. Until a device has asked for its own purge it still accepts the other
+keys from the node: it may have entries left to read that only exist under them. Not for ever:
+seven days after it adopted `K` it stops, purge or not (§6.4, point 7). A device that still seals
+with an older key by then has to receive `K` from a trusted device anyway, and resends everything
+once it has.
 
 The entries deleted by a purge belong to devices whose current key is not `K`; when they adopt
 it, they resend everything. Their data is therefore never lost: it stays on those devices, and
@@ -484,11 +617,29 @@ Restore: the new device connects to the node with, in `Auth.recovery_proof`, the
 `RecoveryProof { Ed25519 public key, DoubleSign("hlekkr-recovery-v1", "hlekkr-recovery-v1" ‖
 0x00 ‖ ekm) }` (§1, §3). The node, facing an unknown client, looks up the record of this public
 key and verifies both signatures with its keys. The proof is bound to the channel (`ekm`): it
-cannot be replayed. On success, the client is registered as a trusted device for this node only
-(which has no power over the other devices; it is announced to no one), and the vaults of the
-folders the record covers are shared with it. It then reads the sealed entries with the keys of
-the sheet and rebuilds the folders, each in an empty directory. Only a node that holds at least
-one vault examines a proof; a trusted device never accepts one.
+cannot be replayed. The proof opens a vault only if that vault holds at least one entry sealed
+with a key the record covers; a proof that opens no vault is refused. On success, the client is
+registered as a trusted device for this node only (which has no power over the other devices; it
+is announced to no one), and those vaults are shared with it. It then reads the sealed entries
+with the keys of the sheet and rebuilds the folders, each in an empty directory. Only a node that
+holds at least one vault examines a proof; a trusted device never accepts one.
+
+A device registered this way is **restored**: the node knows it through the sheet alone, and
+gives it what the sheet gives, nothing more.
+
+- It reads and writes the vaults its sheet opens, and only those. A folder it offers is accepted
+  only if a vault of that folder exists and its sheet opens it; it creates no vault. After each
+  purge, and at startup, a vault its sheet no longer opens is taken away from it; a restored
+  device left with no vault is removed.
+- The node ignores, with a visible event, the statements (§4) and the recovery records it sends.
+  Otherwise the holder of a sheet that still opens one vault could announce a second identity,
+  or register a record of its own, and reach the other vaults through it.
+- It becomes an ordinary trusted device of the node when a trusted device that is not restored
+  announces it (it was paired with the group), or when it is paired with the node itself.
+
+After a restore that follows the loss of every other device, the restored device goes on using
+the node for its folders. To have the node accept the devices it pairs later, it is paired with
+the node first.
 
 On the side of the restoring device, the secret `R` stays in the secret storage as long as a node
 of the sheet has not accepted it (warning "restauration en attente", i.e. restore pending); it is
@@ -505,3 +656,9 @@ unrecoverable.
 
 Problem "no recovery sheet": a folder shared with a node whose current key `(folder, key_id)`
 is covered by no known record. After a key rotation, the sheet therefore has to be made again.
+
+A sheet made before a rotation stops opening a vault once the purge (§6.6) has removed the
+entries sealed with its keys: its holder can then neither read that vault nor, as a device
+trusted by the node, ask it for a purge of its own, whether it registers after the purge or was
+registered before it. Until that purge the old sheet still reads what the old keys sealed.
+Consequence: a vault that holds nothing yet accepts no sheet.

@@ -140,21 +140,33 @@ func (n *Node) folderOffered(from identity.DeviceID, folder string) {
 	n.wg.Add(1)
 	go func() {
 		defer n.wg.Done()
-		n.offerMu.Lock()
-		defer n.offerMu.Unlock()
-		var err error
-		if r, rerr := n.runner(folder); rerr == nil {
-			if r.vf == nil {
-				return // an ordinary folder of the same ID is never mixed in
-			}
-			err = n.ShareFolder(folder, from)
-		} else {
-			err = n.AddFolder(config.Folder{ID: folder, Type: engine.Vault.String(), Devices: []string{from.String()}})
-		}
-		if err != nil {
-			n.log.Warn("accept vault", "folder", folder, "device", from.Short(), "err", err)
-		}
+		n.acceptOffer(from, folder)
 	}()
+}
+
+// acceptOffer shares the vault of a folder with the trusted device that
+// offers it, and creates it when there is none.
+func (n *Node) acceptOffer(from identity.DeviceID, folder string) {
+	n.offerMu.Lock()
+	defer n.offerMu.Unlock()
+	var err error
+	if r, rerr := n.runner(folder); rerr == nil {
+		if r.vf == nil {
+			return // an ordinary folder of the same ID is never mixed in
+		}
+		// A restored device gets the vaults its sheet opens, no other.
+		if keys, restored := n.restoredKeys(from); restored && !n.sheetOpens(keys, folder) {
+			return
+		}
+		err = n.ShareFolder(folder, from)
+	} else if n.isRestored(from) {
+		return // and it creates none
+	} else {
+		err = n.AddFolder(config.Folder{ID: folder, Type: engine.Vault.String(), Devices: []string{from.String()}})
+	}
+	if err != nil {
+		n.log.Warn("accept vault", "folder", folder, "device", from.Short(), "err", err)
+	}
 }
 
 func (n *Node) hasVaults() bool {
@@ -176,6 +188,13 @@ func (n *Node) modelEvent(e model.Event) {
 	case "vault-block-corrupt":
 		n.addNotice(Problem{Level: StateError, Kind: "vault-block-corrupt", Folder: e.Folder,
 			Message: e.Message, Action: "dismiss", Since: n.now()})
+	case "vault-purged":
+		// What a recovery sheet opens may have changed.
+		n.wg.Add(1)
+		go func() {
+			defer n.wg.Done()
+			n.checkRestored()
+		}()
 	}
 	n.bus.Publish(e)
 }
@@ -188,9 +207,11 @@ func (n *Node) recoveryRecords() []*pb.RecoveryRecord {
 	return slices.Clone(n.records)
 }
 
-// receiveRecords merges the recovery records of a trusted device.
+// receiveRecords merges the recovery records of a trusted device. A device
+// known through a sheet alone registers none: a record of its own would
+// open the vaults its sheet does not (docs/CRYPTO.md §6.7).
 func (n *Node) receiveRecords(from identity.DeviceID, records []*pb.RecoveryRecord) {
-	if d, ok := n.model.Device(from); !ok || d.Trust != model.Trusted {
+	if d, ok := n.model.Device(from); !ok || d.Trust != model.Trusted || n.isRestored(from) {
 		return
 	}
 	if n.mergeRecords(records...) {
@@ -488,9 +509,13 @@ func (n *Node) restoreAccepted(id identity.DeviceID) {
 	n.publish(model.Event{Type: "restore-node-accepted", Device: id.String()})
 }
 
+// errSheetOutdated: a valid recovery proof, for a sheet that opens no vault
+// of this node any more.
+var errSheetOutdated = errors.New("recovery sheet out of date")
+
 // acceptRecovery is called by an untrusted node for an unknown client that
 // presents a recovery proof: if a sheet's record matches, the client is
-// registered as trusted, here only, and given the vaults the sheet covers.
+// registered as trusted, here only, and given the vaults the sheet opens.
 func (n *Node) acceptRecovery(p transport.Peer) error {
 	if len(p.RecoveryProof) == 0 || !n.hasVaults() {
 		return errors.New("unknown device")
@@ -499,22 +524,156 @@ func (n *Node) acceptRecovery(p transport.Peer) error {
 	if err != nil {
 		return err
 	}
+	// A sheet opens the vaults that hold something sealed with one of its
+	// keys. After a key rotation and its purge an older sheet opens none:
+	// its holder must not become a device this node trusts.
+	keys := make([]restoredKey, len(rec.Keys))
+	for i, k := range rec.Keys {
+		keys[i] = restoredKey{Folder: k.Folder, KeyID: k.KeyId}
+	}
+	var open []string
+	for _, f := range n.Config().Folders {
+		if f.Type == engine.Vault.String() && n.sheetOpens(keys, f.ID) {
+			open = append(open, f.ID)
+		}
+	}
+	if len(open) == 0 {
+		return errSheetOutdated
+	}
+	// Marked before it is added: it is never, even for a moment, an
+	// ordinary trusted device of this node.
+	n.mu.Lock()
+	n.restored[p.ID] = keys
+	n.mu.Unlock()
 	if err := n.AddPeer(config.Peer{ID: p.ID.String(), Name: p.Name, Trust: model.Trusted.String()}); err != nil {
+		n.mu.Lock()
+		delete(n.restored, p.ID)
+		n.mu.Unlock()
 		return err
 	}
+	n.saveState()
 	var shared []string
-	for _, f := range n.Config().Folders {
-		covered := slices.ContainsFunc(rec.Keys, func(k *pb.CoveredKey) bool { return k.Folder == f.ID })
-		if f.Type != engine.Vault.String() || !covered {
+	for _, id := range open {
+		if err := n.ShareFolder(id, p.ID); err != nil {
+			n.log.Warn("share vault with restored device", "folder", id, "err", err)
 			continue
 		}
-		if err := n.ShareFolder(f.ID, p.ID); err != nil {
-			n.log.Warn("share vault with restored device", "folder", f.ID, "err", err)
-			continue
-		}
-		shared = append(shared, f.ID)
+		shared = append(shared, id)
 	}
 	n.publish(model.Event{Type: "device-restored", Device: p.ID.String(), Count: len(shared),
 		Message: p.Name + " proved a recovery sheet: " + strings.Join(shared, ", ")})
 	return nil
+}
+
+// restoredKey is a folder key a recovery sheet covers.
+type restoredKey struct {
+	Folder string `json:"folder"`
+	KeyID  []byte `json:"keyId"`
+}
+
+// sheetOpens reports whether the vault of a folder holds an entry sealed
+// with one of the keys a sheet covers.
+func (n *Node) sheetOpens(keys []restoredKey, folder string) bool {
+	opens, _ := n.sheetOpensErr(keys, folder)
+	return opens
+}
+
+// sheetOpensErr is sheetOpens with the error that kept it from telling: a
+// vault that did not open, or that could not be read.
+func (n *Node) sheetOpensErr(keys []restoredKey, folder string) (bool, error) {
+	r, err := n.runner(folder)
+	if err != nil {
+		return false, err
+	}
+	if r.store == nil {
+		return false, fmt.Errorf("folder %s is not a vault", folder)
+	}
+	for _, k := range keys {
+		if k.Folder != folder {
+			continue
+		}
+		ok, err := r.store.HoldsKey(k.KeyID)
+		if err != nil {
+			return false, err
+		}
+		if ok {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// isRestored: this node knows the device through a recovery sheet alone
+// (docs/CRYPTO.md §6.7).
+func (n *Node) isRestored(id identity.DeviceID) bool {
+	_, ok := n.restoredKeys(id)
+	return ok
+}
+
+func (n *Node) restoredKeys(id identity.DeviceID) ([]restoredKey, bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	keys, ok := n.restored[id]
+	return keys, ok
+}
+
+// promoteRestored makes a restored device an ordinary trusted device of
+// this node: the group announced it, or it was paired here.
+func (n *Node) promoteRestored(id identity.DeviceID, why string) {
+	n.mu.Lock()
+	_, ok := n.restored[id]
+	delete(n.restored, id)
+	n.mu.Unlock()
+	if !ok {
+		return
+	}
+	n.saveState()
+	n.publish(model.Event{Type: "device-restored", Device: id.String(), Name: n.deviceName(id),
+		Message: n.deviceName(id) + " is no longer limited to its recovery sheet: " + why})
+}
+
+// checkRestored takes from each restored device the vaults its sheet no
+// longer opens (after a purge), and removes one left with none.
+func (n *Node) checkRestored() {
+	n.mu.Lock()
+	ids := make([]identity.DeviceID, 0, len(n.restored))
+	for id := range n.restored {
+		ids = append(ids, id)
+	}
+	n.mu.Unlock()
+	for _, id := range ids {
+		d, known := n.model.Device(id)
+		keys, _ := n.restoredKeys(id)
+		left := 0
+		for _, f := range n.Config().Folders {
+			if f.Type != engine.Vault.String() || !slices.Contains(f.Devices, id.String()) {
+				continue
+			}
+			// A vault that cannot be read now is left as it is: nothing is
+			// taken away on an error.
+			if opens, err := n.sheetOpensErr(keys, f.ID); opens || err != nil {
+				left++
+				continue
+			}
+			if err := n.UnshareFolder(f.ID, id); err != nil {
+				n.log.Warn("take vault from restored device", "folder", f.ID, "err", err)
+				left++
+				continue
+			}
+			n.publish(model.Event{Type: "recovery-refused", Device: id.String(), Folder: f.ID, Name: d.Name,
+				Message: fmt.Sprintf("the recovery sheet of %s no longer opens %s", n.deviceName(id), f.ID)})
+		}
+		if left > 0 && known {
+			continue
+		}
+		n.mu.Lock()
+		delete(n.restored, id)
+		n.mu.Unlock()
+		n.saveState()
+		if known {
+			n.forgetPeer(id, d)
+			n.publish(model.Event{Type: "recovery-refused", Device: id.String(), Name: d.Name,
+				Message: d.Name + " removed: its recovery sheet opens no vault of this node any more"})
+		}
+	}
 }

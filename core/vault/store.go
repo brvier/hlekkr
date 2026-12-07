@@ -747,6 +747,18 @@ func (s *Store) Purge(keep []byte, gen uint32) (int, error) {
 	return removed, nil
 }
 
+// HoldsKey reports whether an entry sealed with this key is stored: a
+// recovery sheet that covers the key still opens something here
+// (docs/CRYPTO.md §6.7).
+func (s *Store) HoldsKey(keyID []byte) (bool, error) {
+	var one int
+	err := s.db.QueryRow(`SELECT 1 FROM entries WHERE key_id=? LIMIT 1`, keyID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // Retired lists the retired key IDs.
 func (s *Store) Retired() ([][]byte, error) {
 	rows, err := s.db.Query(`SELECT key_id FROM retired ORDER BY key_id`)

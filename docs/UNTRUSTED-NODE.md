@@ -80,8 +80,9 @@ hlekkrctl recovery-sheet > fiche.txt
 
 Print `fiche.txt` (text and QR code), store the sheet offline, then **delete the file**. Whoever
 reads the sheet can read the folders: keep it like the key to a safe. After a key renewal
-(`hlekkrctl rotate-key`), the warning comes back: print a new sheet. Old sheets remain valid for
-the old keys.
+(`hlekkrctl rotate-key`), the warning comes back: print a new sheet. An old sheet stops working
+once the node has forgotten the old key: it then holds nothing that sheet can read, and refuses
+it.
 
 ## Restore
 
@@ -97,14 +98,20 @@ Each folder is restored into `~/Restauration/<label>`, which must be empty or ab
 restore never writes over files. The files arrive as the node sends them, with their permissions
 and their dates.
 
-The restored device is trusted by the node only; for it to join the group, pair it afterwards in
-the usual way with a device of the group.
+The restored device is trusted by the node only, and only for what the sheet opens: the node
+gives it the vaults of the sheet, accepts no new folder from it, and ignores the devices it
+announces or removes. For it to join the group, pair it afterwards in the usual way with a
+device of the group. If no other device is left, pair it with the node itself (`hlekkrctl pair`
+on one, `hlekkrctl adopt` on the other): the node then treats it as any trusted device, and
+accepts the devices it pairs later. Do it before renewing a key: once the node has forgotten the
+keys of the sheet, it removes a device it knows through that sheet alone.
 
 ## Renew a key
 
 `hlekkrctl rotate-key docs` creates a new key, sends it to the connected trusted devices, and
 seals everything again for the nodes. When no device needs the old one any more, the node
-forgets it, along with everything it encrypted.
+forgets it, along with everything it encrypted. From then on the device that asked for it also
+refuses, from that node, anything sealed with the old key.
 
 Limit: a key passes only between **directly** connected trusted devices. A device that reaches
 the group only through the node does not receive the new key; it shows "clé de dossier refusée

@@ -180,10 +180,14 @@ Each event has `id` (increasing), `type`, `time`, and depending on the case `fol
 - group: `remote-problems` (`device`: the device whose problem list changed, `message`: their
   number);
 - untrusted node, trusted device side: `vault-tampered`, `vault-unreadable`,
-  `vault-purge-requested`, `recovery-sheet-created`, `restore-started`,
-  `restore-node-accepted`;
+  `vault-purge-requested`, `vault-purged-key` (`count`: entries of the node ignored because they
+  are sealed with a key the current one replaced, after the purge was asked or seven days after
+  the key change), `recovery-sheet-created`, `restore-started`, `restore-node-accepted`;
 - untrusted node, node side: `vault-updated`, `vault-entry-refused`, `vault-purged`,
-  `vault-block-corrupt`, `device-restored`.
+  `vault-block-corrupt`, `device-restored` (a device proved a recovery sheet, `message`: the
+  vaults it opens; or a restored device became an ordinary trusted device), `recovery-refused`
+  (a recovery sheet no longer opens a vault of the node, `folder`, or opens none: made before
+  the last key change), `untrusted-statement` (also for a statement signed by a restored device).
 
 The daemon also sends a desktop notification (`notify-send`) for each new problem present at two
 checks in a row, and for pairings and revocations (option `-notify-command`, empty to disable).

@@ -1010,8 +1010,11 @@ type StatementBody struct {
 	Addresses      []string               `protobuf:"bytes,9,rep,name=addresses,proto3" json:"addresses,omitempty"`
 	IssuedAt       int64                  `protobuf:"varint,10,opt,name=issued_at,json=issuedAt,proto3" json:"issued_at,omitempty"` // Unix seconds
 	Nonce          []byte                 `protobuf:"bytes,11,opt,name=nonce,proto3" json:"nonce,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Announcements: SHA-256 of the body of each revocation of the subject
+	// this announcement overrides (docs/CRYPTO.md §4).
+	Supersedes    [][]byte `protobuf:"bytes,12,rep,name=supersedes,proto3" json:"supersedes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *StatementBody) Reset() {
@@ -1117,6 +1120,13 @@ func (x *StatementBody) GetIssuedAt() int64 {
 func (x *StatementBody) GetNonce() []byte {
 	if x != nil {
 		return x.Nonce
+	}
+	return nil
+}
+
+func (x *StatementBody) GetSupersedes() [][]byte {
+	if x != nil {
+		return x.Supersedes
 	}
 	return nil
 }
@@ -2985,7 +2995,7 @@ const file_core_protocol_pb_hlekkr_proto_rawDesc = "" +
 	"\x04body\x18\x01 \x01(\fR\x04body\x12\x1f\n" +
 	"\vsig_ed25519\x18\x02 \x01(\fR\n" +
 	"sigEd25519\x12\x1b\n" +
-	"\tsig_mldsa\x18\x03 \x01(\fR\bsigMldsa\"\xad\x03\n" +
+	"\tsig_mldsa\x18\x03 \x01(\fR\bsigMldsa\"\xcd\x03\n" +
 	"\rStatementBody\x121\n" +
 	"\x04kind\x18\x01 \x01(\x0e2\x1d.hlekkr.v1.StatementBody.KindR\x04kind\x12\x16\n" +
 	"\x06issuer\x18\x02 \x01(\fR\x06issuer\x12\x18\n" +
@@ -2998,7 +3008,10 @@ const file_core_protocol_pb_hlekkr_proto_rawDesc = "" +
 	"\taddresses\x18\t \x03(\tR\taddresses\x12\x1b\n" +
 	"\tissued_at\x18\n" +
 	" \x01(\x03R\bissuedAt\x12\x14\n" +
-	"\x05nonce\x18\v \x01(\fR\x05nonce\"6\n" +
+	"\x05nonce\x18\v \x01(\fR\x05nonce\x12\x1e\n" +
+	"\n" +
+	"supersedes\x18\f \x03(\fR\n" +
+	"supersedes\"6\n" +
 	"\x04Kind\x12\x14\n" +
 	"\x10KIND_UNSPECIFIED\x10\x00\x12\f\n" +
 	"\bANNOUNCE\x10\x01\x12\n" +

@@ -18,8 +18,18 @@ import (
 
 // Pairing (SPEC.md §5, docs/CRYPTO.md §5).
 
-// pairTimeout bounds the exchange after the handshake.
-const pairTimeout = 20 * time.Second
+// A pairing session (docs/CRYPTO.md §5): pairTimeout bounds the exchange
+// after the handshake, maxPairRequest the only message an unknown device may
+// send and pairRequestTimeout the wait for it, maxPairSessions how many such
+// sessions wait at a time. maxPairStatements bounds the group description a
+// request carries, well under what the other side reads.
+const (
+	pairTimeout        = 20 * time.Second
+	pairRequestTimeout = 5 * time.Second
+	maxPairRequest     = 2 << 20
+	maxPairSessions    = 20
+	maxPairStatements  = 512 << 10
+)
 
 // PairingOffer is a token ready to be shown.
 type PairingOffer struct {
@@ -126,12 +136,29 @@ func (n *Node) CancelPairing() { n.tokens.Cancel() }
 // valid: one PairRequest, then the connection is closed.
 func (n *Node) servePairing(c *transport.Conn) {
 	defer c.Close()
-	c.SetReadDeadline(n.now().Add(pairTimeout))
+	// Anyone may open such a session while a token is valid: few wait for
+	// their request at a time, not for long, and with no more memory for
+	// each than a group description needs. A device that holds the token
+	// sends its request at once; when the sessions are all taken, the one
+	// that has waited longest gives way, so that strangers who say nothing
+	// push each other out, not the expected device.
+	n.mu.Lock()
+	if len(n.pairWaiting) >= maxPairSessions {
+		n.pairWaiting[0].Close()
+		n.pairWaiting = n.pairWaiting[1:]
+	}
+	n.pairWaiting = append(n.pairWaiting, c)
+	n.mu.Unlock()
+	c.SetReadDeadline(n.now().Add(pairRequestTimeout))
 	c.SetWriteDeadline(n.now().Add(pairTimeout))
-	msg, err := c.ReadMessage()
+	msg, err := c.ReadMessageMax(maxPairRequest)
+	n.mu.Lock()
+	n.pairWaiting = slices.DeleteFunc(n.pairWaiting, func(w *transport.Conn) bool { return w == c })
+	n.mu.Unlock()
 	if err != nil {
 		return
 	}
+	c.SetReadDeadline(n.now().Add(pairTimeout))
 	req := msg.GetPairRequest()
 	if req == nil {
 		return
@@ -179,21 +206,25 @@ func (n *Node) servePairing(c *transport.Conn) {
 // addPairedDevice registers a device paired by this member, announces it to
 // the group and shares the granted folders with it.
 func (n *Node) addPairedDevice(p transport.Peer, name string, addrs []string, hub bool, trust model.Trust, folders []string) error {
-	if err := n.addPeerConfig(config.Peer{ID: p.ID.String(), Name: name, Addresses: addrs, Trust: trust.String(), Hub: hub}); err != nil {
-		return err
-	}
-	st, err := pairing.Announce(n.id, pairing.AnnounceInfo{Keys: pairing.Keys{Ed25519: p.EdPublic, MLDSA: p.MLPublic},
+	// An explicit pairing: the announcement overrides the revocations of
+	// the device recorded here (docs/CRYPTO.md §4). Signed first: a device
+	// that cannot be announced is not added.
+	st, err := n.group.Announce(n.id, pairing.AnnounceInfo{Keys: pairing.Keys{Ed25519: p.EdPublic, MLDSA: p.MLPublic},
 		Name: name, Trust: trustToPB(trust), Hub: hub, Addresses: addrs}, n.now())
 	if err != nil {
+		return err
+	}
+	if err := n.addPeerConfig(config.Peer{ID: p.ID.String(), Name: name, Addresses: addrs, Trust: trust.String(), Hub: hub}); err != nil {
 		return err
 	}
 	n.groupMu.Lock()
 	n.group.Record(st)
 	n.groupMu.Unlock()
 	n.saveGroup()
-	// Every other known device gets an announcement too, so that the new
-	// device learns the whole group from the response.
-	n.announceKnown()
+	// Every other known device gets an announcement by this one, so that
+	// the new device, which trusts this one only, learns the whole group
+	// from the response.
+	n.announceKnown(true)
 	n.relay(st, p.ID)
 	for _, f := range folders {
 		if err := n.ShareFolder(f, p.ID); err != nil {
@@ -226,6 +257,9 @@ func (n *Node) UsePairing(ctx context.Context, payload string, g pairing.Grant) 
 		}
 	}
 	if d, ok := n.model.Device(p.ID); ok {
+		// Pairing here with a device known through a recovery sheet makes
+		// it an ordinary trusted device of this node.
+		n.promoteRestored(p.ID, "paired on this node")
 		return PairResult{Device: p.ID.String(), Name: d.Name, Trust: d.Trust.String(), Already: true}, nil
 	}
 	c, err := n.dialPairing(ctx, p)
@@ -241,14 +275,16 @@ func (n *Node) UsePairing(ctx context.Context, payload string, g pairing.Grant) 
 	req := &pb.PairRequest{Token: p.Token, DeviceName: n.model.Name(), Addresses: n.AdvertisedAddresses(), Hub: n.Config().Device.Hub}
 	var announce *pairing.Statement
 	if p.Kind == pairing.KindJoin {
-		announce, err = pairing.Announce(n.id, pairing.AnnounceInfo{Keys: pairing.Keys{Ed25519: c.Peer.EdPublic, MLDSA: c.Peer.MLPublic},
+		announce, err = n.group.Announce(n.id, pairing.AnnounceInfo{Keys: pairing.Keys{Ed25519: c.Peer.EdPublic, MLDSA: c.Peer.MLPublic},
 			Name: c.Peer.Name, Trust: trustToPB(trust), Addresses: p.Addresses}, n.now())
 		if err != nil {
 			return PairResult{}, err
 		}
-		n.announceKnown()
+		n.announceKnown(true)
 		req.Trust = trustToPB(trust)
-		req.Statements = append(n.group.Statements(), announce.Signed)
+		// Cut to fit a request: the rest follows in the first cluster
+		// configuration.
+		req.Statements = append(n.group.StatementsMax(pairing.MaxStatements-1, maxPairStatements), announce.Signed)
 	}
 	if err := c.WriteMessage(&pb.Message{Body: &pb.Message_PairRequest{PairRequest: req}}); err != nil {
 		return PairResult{}, err

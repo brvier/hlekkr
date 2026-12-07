@@ -282,10 +282,12 @@ injected, 842 detected. Result: OK.
 
 Single-process node test: after `rotate-key`, the node receives everything again, sealed with
 generation 2, then forgets the first one; the "fiche de secours à imprimer" warning comes back.
-The restored device, which never meets `alpha`, does not receive the new key and shows "clé de
-dossier refusée par un nœud non fiable" (folder key refused by an untrusted node): this is the
-documented limit (a key only travels between trusted devices over a direct connection). Not
-tested with real daemons.
+The restored device, paired with the node beforehand and which never meets `alpha`, does not
+receive the new key and shows "clé de dossier refusée par un nœud non fiable" (folder key refused
+by an untrusted node): this is the documented limit (a key only travels between trusted devices
+over a direct connection). A device the node knows through the sheet alone loses the vault once
+the node has forgotten the keys of its sheet, and is removed when none is left to it. Not tested
+with real daemons.
 
 ### Observed limits
 

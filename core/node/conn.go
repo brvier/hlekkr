@@ -3,6 +3,7 @@ package node
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"math/rand/v2"
 	"net"
@@ -32,7 +33,18 @@ type dialer struct {
 }
 
 func (n *Node) transportOptions() transport.Options {
-	return transport.Options{Identity: n.id, Name: n.model.Name(), ProtocolMin: n.opts.ProtocolMin, ProtocolMax: n.opts.ProtocolMax}
+	return transport.Options{Identity: n.id, Name: n.model.Name(), ProtocolMin: n.opts.ProtocolMin, ProtocolMax: n.opts.ProtocolMax,
+		KnownKey: n.knownKey}
+}
+
+// knownKey returns the Ed25519 key recorded for a device, if any: a dialed
+// address that answers with another key gets neither this device's
+// certificate nor its Auth (docs/CRYPTO.md §3).
+func (n *Node) knownKey(id identity.DeviceID) ed25519.PublicKey {
+	if k, ok := n.group.Keys(id); ok {
+		return k.Ed25519
+	}
+	return nil
 }
 
 // ---------------------------------------------------------------- incoming
@@ -100,11 +112,14 @@ func (n *Node) acceptPeer(p transport.Peer) error {
 	if n.model.IsKnown(p.ID) || p.ID == n.id.ID || n.redeeming(p.ID) {
 		return nil
 	}
+	outdated := false
 	if len(p.RecoveryProof) > 0 {
 		// A device restoring from a recovery sheet (docs/CRYPTO.md §6.7).
-		if err := n.acceptRecovery(p); err == nil {
+		err := n.acceptRecovery(p)
+		if err == nil {
 			return nil
 		}
+		outdated = errors.Is(err, errSheetOutdated)
 	}
 	if n.tokens.Active() {
 		// Pairing window: the session may only carry a PairRequest
@@ -118,7 +133,12 @@ func (n *Node) acceptPeer(p transport.Peer) error {
 		n.rejected[p.ID] = n.now()
 	}
 	n.mu.Unlock()
-	if report {
+	switch {
+	case !report:
+	case outdated:
+		n.publish(model.Event{Type: "recovery-refused", Device: p.ID.String(), Name: p.Name,
+			Message: p.Name + " proved a recovery sheet that opens no vault here: it was made before the last key change, or the vaults are empty"})
+	default:
 		n.publish(model.Event{Type: "device-rejected", Device: p.ID.String(), Message: "unknown device " + p.Name})
 	}
 	return errors.New("unknown device")
@@ -424,7 +444,7 @@ func (n *Node) startSession(c *transport.Conn, outgoing bool) *protocol.Session 
 	n.wg.Add(2)
 	go func() {
 		defer n.wg.Done()
-		n.announceKnown()
+		n.announceKnown(false)
 	}()
 	go func() {
 		defer n.wg.Done()

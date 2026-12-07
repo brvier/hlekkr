@@ -158,6 +158,9 @@ type peer struct {
 	// resend: folders for which the next cluster configuration asks the
 	// peer (an untrusted node) for its whole index again.
 	resend map[string]bool
+	// purged: folders whose purge was asked of the peer (an untrusted
+	// node) in this session.
+	purged map[string]bool
 }
 
 // Model is the state of one device.
@@ -718,7 +721,7 @@ func (m *Model) OnConnected(c PeerConn) bool {
 		m.mu.Unlock()
 		return false
 	}
-	m.peers[id] = &peer{conn: c, since: m.now(), sent: map[string]uint64{}, resend: map[string]bool{}}
+	m.peers[id] = &peer{conn: c, since: m.now(), sent: map[string]uint64{}, resend: map[string]bool{}, purged: map[string]bool{}}
 	m.seen[id] = m.now()
 	m.mu.Unlock()
 	m.publish(Event{Type: "device-connected", Device: id.String(), Message: c.RemoteAddr()})
@@ -961,7 +964,7 @@ func (m *Model) processClusterConfig(c PeerConn, cc *pb.ClusterConfig, replay bo
 			}
 		} else if storedIdx, _, err := f.eng.DB().RemoteState(id); err == nil && storedIdx != nil && !bytes.Equal(storedIdx, cf.IndexId) {
 			eng := f.eng
-			drops = append(drops, func() error { return eng.DropRemote(id) })
+			drops = append(drops, func() error { return eng.ResetRemote(id) })
 		}
 		seq := cf.PeerMaxSequence
 		if !bytes.Equal(cf.PeerIndexId, m.indexIDOf(f, lk)) {

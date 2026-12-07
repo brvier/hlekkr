@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"hlekkr/core/identity"
 	"hlekkr/core/model"
 	"hlekkr/core/pairing"
+	"hlekkr/core/protocol/pb"
 	"hlekkr/core/transport"
 )
 
@@ -129,6 +131,285 @@ func TestPairingBothDirections(t *testing.T) {
 	if !a.group.Revoked(c.ID()) || !b.group.Revoked(c.ID()) {
 		t.Fatal("not recorded as revoked")
 	}
+}
+
+// hasEvent reports whether n published an event of a type about a device.
+func hasEvent(n *tnode, typ string, device identity.DeviceID) bool {
+	past, _, cancel := n.Events().Subscribe(0)
+	cancel()
+	for _, ev := range past {
+		if ev.Type == typ && ev.Device == device.String() {
+			return true
+		}
+	}
+	return false
+}
+
+// pairAll pairs each of the others with a, as trusted devices.
+func pairAll(t *testing.T, a *tnode, others ...*tnode) {
+	t.Helper()
+	for _, n := range others {
+		offer, err := a.CreatePairing(pairing.KindPair, pairing.Grant{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := n.UsePairing(context.Background(), offer.Payload, pairing.Grant{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestRevocationSurvivesPostdatedAnnouncement: a trusted device that was
+// compromised announces itself, to everyone, with a date as far ahead as
+// allowed. Its revocation is still accepted by the other members, although
+// the revoker holds that announcement, and only a new pairing brings the
+// device back (docs/CRYPTO.md §4).
+func TestRevocationSurvivesPostdatedAnnouncement(t *testing.T) {
+	ctx := context.Background()
+	a, b, c := newTestNode(t, "alpha"), newTestNode(t, "beta"), newTestNode(t, "gamma")
+	pairAll(t, a, b, c)
+	waitFor(t, "beta learns gamma", 10*time.Second, func() bool { return trustOfPeer(b, c.ID()) == "trusted" })
+
+	announceBy := func(issuer *tnode, ahead time.Duration) *pairing.Statement {
+		st, err := pairing.Announce(issuer.id, pairing.AnnounceInfo{Keys: pairing.KeysOf(c.id), Name: "gamma",
+			Trust: pb.TrustLevel_TRUSTED}, time.Now().Add(ahead))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	// Beyond the tolerance: not even recorded. Within it: recorded by
+	// both, the device that will revoke included.
+	far, near := announceBy(c, 30*24*time.Hour), announceBy(c, pairing.MaxClockSkew-time.Minute)
+	for _, n := range []*tnode{a, b} {
+		n.handleStatements(c.ID(), []*pb.SignedStatement{far.Signed, near.Signed})
+		if st := n.group.Announcement(c.ID()); st == nil || st.Hash != near.Hash {
+			t.Fatalf("recorded announcement of gamma on %s: %+v", n.Name(), st)
+		}
+	}
+
+	if err := a.RevokePeer(c.ID()); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "beta drops gamma", 10*time.Second, func() bool { return !b.Model().IsKnown(c.ID()) })
+	if !b.group.Revoked(c.ID()) {
+		t.Fatal("not recorded as revoked on beta")
+	}
+	// Announced again by itself, or by a member that names no revocation
+	// and dates its announcement ahead, gamma does not come back.
+	for _, st := range []*pairing.Statement{near, announceBy(c, pairing.MaxClockSkew-time.Second), announceBy(a, pairing.MaxClockSkew-time.Second)} {
+		b.handleStatements(a.ID(), []*pb.SignedStatement{st.Signed})
+		if b.Model().IsKnown(c.ID()) || !b.group.Revoked(c.ID()) {
+			t.Fatalf("an announcement by %s reintroduced the revoked device", st.Issuer.Short())
+		}
+	}
+
+	// A new pairing on alpha does, at once, although the announcement beta
+	// holds is dated a day ahead: its announcement names the revocation.
+	join, err := c.CreatePairing(pairing.KindJoin, pairing.Grant{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.UsePairing(ctx, join.Payload, pairing.Grant{Trust: "trusted"}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "beta learns gamma again", 10*time.Second, func() bool { return trustOfPeer(b, c.ID()) == "trusted" })
+	if a.group.Revoked(c.ID()) || b.group.Revoked(c.ID()) {
+		t.Fatal("still revoked after the new pairing")
+	}
+}
+
+// TestRevokedIssuer: what a device revoked or introduced stands when it is
+// revoked itself, also for a device that joins afterwards
+// (docs/CRYPTO.md §4).
+func TestRevokedIssuer(t *testing.T) {
+	a, b, c, x, d := newTestNode(t, "alpha"), newTestNode(t, "beta"), newTestNode(t, "gamma"), newTestNode(t, "xi"), newTestNode(t, "delta")
+	pairAll(t, a, b, c, x)
+	// gamma introduces delta, and revokes xi.
+	pairAll(t, c, d)
+	everyone := []*tnode{a, b, c, x, d}
+	waitFor(t, "everyone knows everyone", 20*time.Second, func() bool {
+		for _, n := range everyone {
+			for _, o := range everyone {
+				if n != o && !n.Model().IsKnown(o.ID()) {
+					return false
+				}
+			}
+		}
+		return true
+	})
+	if p, _ := a.Config().Peer(d.ID()); p == nil || p.IntroducedBy != c.ID().String() {
+		t.Fatalf("delta on alpha: %+v", p)
+	}
+	oldX, oldD := a.group.Announcement(x.ID()), a.group.Announcement(d.ID())
+	if err := c.RevokePeer(x.ID()); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "xi dropped", 10*time.Second, func() bool { return !a.Model().IsKnown(x.ID()) && !b.Model().IsKnown(x.ID()) })
+	var byGamma *pb.SignedStatement
+	for _, ss := range a.group.Statements() {
+		if st, err := pairing.Decode(ss); err == nil && !st.IsAnnounce() && st.Issuer == c.ID() {
+			byGamma = ss
+		}
+	}
+	if byGamma == nil {
+		t.Fatal("gamma's revocation of xi is not recorded on alpha")
+	}
+
+	// alpha revokes gamma: xi stays revoked, delta stays a member.
+	if err := a.RevokePeer(c.ID()); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "gamma dropped", 10*time.Second, func() bool { return !b.Model().IsKnown(c.ID()) && !d.Model().IsKnown(c.ID()) })
+	for _, n := range []*tnode{a, b, d} {
+		// Nothing gamma signed describes a member any more, and none of
+		// its revocations is left: only its announcements of revoked
+		// devices, which nobody makes again.
+		waitFor(t, "state settled on "+n.Name(), 10*time.Second, func() bool {
+			for _, ss := range n.group.Statements() {
+				if st, _ := pairing.Decode(ss); st.Issuer == c.ID() && (!st.IsAnnounce() || !n.group.Revoked(st.Subject)) {
+					return false
+				}
+			}
+			return n.group.Revoked(x.ID()) && n.group.Revoked(c.ID())
+		})
+		if !n.Model().IsKnown(d.ID()) && n != d {
+			t.Fatalf("%s dropped delta", n.Name())
+		}
+	}
+
+	// A newcomer learns the members, delta included, and neither gamma nor
+	// xi, whatever old statements it is shown.
+	n := newTestNode(t, "nu")
+	pairAll(t, a, n)
+	waitFor(t, "newcomer learns beta and delta", 10*time.Second, func() bool {
+		return n.Model().IsKnown(b.ID()) && n.Model().IsKnown(d.ID())
+	})
+	n.handleStatements(b.ID(), []*pb.SignedStatement{oldX.Signed, oldD.Signed, byGamma})
+	n.handleStatements(b.ID(), a.group.Statements())
+	if n.Model().IsKnown(x.ID()) || n.Model().IsKnown(c.ID()) || !n.group.Revoked(x.ID()) || !n.group.Revoked(c.ID()) {
+		t.Fatal("a revoked device is known to the newcomer")
+	}
+	if hasEvent(n, "device-introduced", x.ID()) || hasEvent(n, "device-introduced", c.ID()) {
+		t.Fatal("a revoked device was added to the newcomer, if only for a moment")
+	}
+}
+
+// TestBatchEffectsAfterFixedPoint: a device that one batch announces and
+// revokes is never added, also when the revoker is introduced by the same
+// batch, and a device of the configuration that the registry holds revoked
+// is removed at startup (docs/CRYPTO.md §4).
+func TestBatchEffectsAfterFixedPoint(t *testing.T) {
+	a, n := newTestNode(t, "alpha"), newTestNode(t, "nu")
+	pairAll(t, a, n)
+	b, x := newTestNode(t, "beta"), newTestNode(t, "xi")
+	now := time.Now()
+	announce := func(issuer, subject *tnode) *pb.SignedStatement {
+		st, err := pairing.Announce(issuer.id, pairing.AnnounceInfo{Keys: pairing.KeysOf(subject.id), Name: subject.Name(),
+			Trust: pb.TrustLevel_TRUSTED}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st.Signed
+	}
+	rev, err := pairing.Revoke(b.id, x.ID(), now, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.handleStatements(a.ID(), []*pb.SignedStatement{announce(a, x), rev.Signed, announce(a, b)})
+	if !n.Model().IsKnown(b.ID()) || n.Model().IsKnown(x.ID()) || !n.group.Revoked(x.ID()) {
+		t.Fatalf("beta known=%v, xi known=%v revoked=%v", n.Model().IsKnown(b.ID()), n.Model().IsKnown(x.ID()), n.group.Revoked(x.ID()))
+	}
+	if hasEvent(n, "device-introduced", x.ID()) {
+		t.Fatal("xi was added for the time of the batch")
+	}
+
+	// The registry holds beta revoked while the configuration still has it.
+	st, err := n.group.Revoke(n.id, b.ID(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.group.Record(st)
+	n.dropRevoked()
+	if n.Model().IsKnown(b.ID()) {
+		t.Fatal("a device the registry holds revoked stays in the configuration")
+	}
+}
+
+// TestPairingSessionsBounded: while a token is valid anyone who knows the
+// device's ID may open a pairing session. Few wait for their request at a
+// time and not for long, an oversized request ends one, and none of that
+// keeps the device that holds the token out (docs/CRYPTO.md §5).
+func TestPairingSessionsBounded(t *testing.T) {
+	ctx := context.Background()
+	a := newTestNodeWith(t, "alpha", func(o *Options) {
+		o.Limiter = &transport.Limiter{Burst: 100, Every: time.Millisecond, PerSource: 64, Total: 64}
+	})
+	offer, err := a.CreatePairing(pairing.KindPair, pairing.Grant{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, _ := pairing.Parse(offer.Payload)
+	stranger := func() *transport.Conn {
+		t.Helper()
+		id, err := identity.Generate()
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := net.Dial("tcp", a.ListenAddrs()[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := transport.Connect(ctx, raw, transport.Options{Identity: id, Name: "stranger"}, a.ID())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close() })
+		return c
+	}
+	closed := func(c *transport.Conn, within time.Duration) bool {
+		c.SetReadDeadline(time.Now().Add(within))
+		_, err := c.ReadMessage()
+		var ne net.Error
+		return err != nil && !(errors.As(err, &ne) && ne.Timeout())
+	}
+	waiting := func() int {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return len(a.pairWaiting)
+	}
+	var held []*transport.Conn
+	for i := range maxPairSessions {
+		held = append(held, stranger())
+		waitFor(t, "pairing session open", 10*time.Second, func() bool { return waiting() == i+1 })
+	}
+	// One more: the one that waited longest gives way, the others stay.
+	held = append(held, stranger())
+	if !closed(held[0], 5*time.Second) || waiting() != maxPairSessions {
+		t.Fatalf("a further session did not push the oldest out: %d waiting", waiting())
+	}
+	// A request larger than a group description: the session ends, and the
+	// right token inside it is not used up.
+	big := &pb.PairRequest{Token: p.Token, DeviceName: "stranger", Addresses: []string{string(make([]byte, maxPairRequest))}}
+	if err := held[1].WriteMessage(&pb.Message{Body: &pb.Message_PairRequest{PairRequest: big}}); err != nil {
+		t.Logf("oversized request: %v", err) // the node may close while it is written
+	}
+	if !closed(held[1], 5*time.Second) {
+		t.Fatal("an oversized pairing request was read")
+	}
+	if a.Model().IsKnown(held[1].Peer.ID) {
+		t.Fatal("oversized request: the device was paired")
+	}
+	// The device that holds the token pairs while the strangers wait.
+	b := newTestNode(t, "beta")
+	if _, err := b.UsePairing(ctx, offer.Payload, pairing.Grant{}); err != nil {
+		t.Fatalf("pairing while strangers hold the sessions: %v", err)
+	}
+	// And the strangers do not wait for long.
+	if !closed(held[len(held)-1], pairRequestTimeout+3*time.Second) {
+		t.Fatal("a silent pairing session stayed open")
+	}
+	waitFor(t, "pairing sessions closed", 10*time.Second, func() bool { return waiting() == 0 })
 }
 
 func TestPairingRefusals(t *testing.T) {

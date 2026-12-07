@@ -82,6 +82,11 @@ type Options struct {
 	// RecoveryProof, client side, computes a proof from the channel's
 	// exported keying material (phase 4). Optional.
 	RecoveryProof func(ekm []byte) []byte
+	// KnownKey, client side, returns the Ed25519 key already known for a
+	// device, or nil. When it returns one, the client shows its certificate
+	// and sends its Auth only to a server whose certificate carries that
+	// key (docs/CRYPTO.md §3). Optional.
+	KnownKey func(identity.DeviceID) ed25519.PublicKey
 	// ProtocolMin and ProtocolMax override the advertised version range
 	// (tests). Zero means the build's range.
 	ProtocolMin, ProtocolMax uint32
@@ -136,7 +141,27 @@ func Client(ctx context.Context, raw net.Conn, opts Options, expect identity.Dev
 	if err != nil {
 		return nil, err
 	}
+	if opts.KnownKey != nil {
+		if known := opts.KnownKey(expect); known != nil {
+			// Called when the server's certificate arrives, before this
+			// side sends its own: a server that does not carry the key
+			// known for the expected device learns neither this device's
+			// Ed25519 key nor anything of its Auth.
+			cfg.VerifyConnection = func(cs tls.ConnectionState) error {
+				if len(cs.PeerCertificates) == 0 {
+					return ErrUnexpectedPeer
+				}
+				if k, ok := cs.PeerCertificates[0].PublicKey.(ed25519.PublicKey); !ok || !bytes.Equal(k, known) {
+					return ErrUnexpectedPeer
+				}
+				return nil
+			}
+		}
+	}
 	c, err := handshake(ctx, tls.Client(raw, cfg), opts)
+	if errors.Is(err, ErrUnexpectedPeer) {
+		return nil, ErrUnexpectedPeer
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -350,6 +375,11 @@ func (c *Conn) WriteMessage(m *pb.Message) error { return protocol.WriteMessage(
 // ReadMessage reads one message. Not safe for concurrent use.
 func (c *Conn) ReadMessage() (*pb.Message, error) {
 	return protocol.ReadMessage(c.tls, protocol.MaxMessageSize)
+}
+
+// ReadMessageMax reads one message of at most max bytes.
+func (c *Conn) ReadMessageMax(max int) (*pb.Message, error) {
+	return protocol.ReadMessage(c.tls, min(max, protocol.MaxMessageSize))
 }
 
 // SetReadDeadline bounds the next reads.

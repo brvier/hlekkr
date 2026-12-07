@@ -63,6 +63,12 @@ CREATE TABLE IF NOT EXISTS sealed (
 	blocks BLOB NOT NULL,
 	PRIMARY KEY (device, name)
 );
+CREATE TABLE IF NOT EXISTS sealed_floor (
+	device BLOB NOT NULL,
+	name TEXT NOT NULL,
+	version BLOB NOT NULL,
+	PRIMARY KEY (device, name)
+);
 CREATE TABLE IF NOT EXISTS vault_blocks (
 	key_id BLOB NOT NULL,
 	hash BLOB NOT NULL,
@@ -653,7 +659,7 @@ func (t *Tx) PutRemote(dev identity.DeviceID, indexID []byte, files []*pb.FileIn
 		return err
 	}
 	if err == nil && !bytes.Equal(storedID, indexID) {
-		if err := t.DropRemote(dev); err != nil {
+		if err := t.ResetRemote(dev); err != nil {
 			return err
 		}
 		maxSeq = 0
@@ -674,15 +680,26 @@ func (t *Tx) PutRemote(dev identity.DeviceID, indexID []byte, files []*pb.FileIn
 	return err
 }
 
-// DropRemote forgets everything announced by dev.
+// DropRemote forgets everything about dev (device removed).
 func (t *Tx) DropRemote(dev identity.DeviceID) error {
+	if err := t.ResetRemote(dev); err != nil {
+		return err
+	}
+	if _, err := t.tx.Exec(`DELETE FROM sealed WHERE device=?`, dev[:]); err != nil {
+		return err
+	}
+	_, err := t.tx.Exec(`DELETE FROM sealed_floor WHERE device=?`, dev[:])
+	return err
+}
+
+// ResetRemote forgets the entries announced by dev, which reset its index.
+// The sealed references of an untrusted node stay: a node that comes back
+// with a new index and an older entry is still caught (docs/CRYPTO.md §6.4).
+func (t *Tx) ResetRemote(dev identity.DeviceID) error {
 	if _, err := t.tx.Exec(`INSERT OR IGNORE INTO dirty(name) SELECT name FROM remote WHERE device=?`, dev[:]); err != nil {
 		return err
 	}
 	if _, err := t.tx.Exec(`DELETE FROM remote WHERE device=?`, dev[:]); err != nil {
-		return err
-	}
-	if _, err := t.tx.Exec(`DELETE FROM sealed WHERE device=?`, dev[:]); err != nil {
 		return err
 	}
 	_, err := t.tx.Exec(`DELETE FROM remote_state WHERE device=?`, dev[:])
@@ -712,12 +729,16 @@ func (t *Tx) MarkDirty(name string) error { return t.markDirty(name) }
 
 // SealedRef is what a trusted device keeps about an entry read from an
 // untrusted node, apart from the entry itself (docs/CRYPTO.md §6.4): the key
-// that sealed it, its version, and the encrypted ID of each block.
+// that sealed it, its version, and the encrypted ID of each block. It
+// outlives the entry when the node resets its index.
 type SealedRef struct {
 	Name    string
 	KeyID   []byte
 	Version *pb.Vector
 	Blocks  [][]byte
+	// Floor is the join of the versions of every entry retained from the
+	// node for this name: nothing strictly earlier is accepted again.
+	Floor *pb.Vector
 }
 
 func packIDs(ids [][]byte) []byte {
@@ -746,6 +767,14 @@ func (t *Tx) PutSealedRefs(dev identity.DeviceID, refs []SealedRef) error {
 			dev[:], r.Name, r.KeyID, marshalVector(r.Version), packIDs(r.Blocks)); err != nil {
 			return err
 		}
+		floor := r.Floor
+		if floor == nil {
+			floor = r.Version
+		}
+		if _, err := t.tx.Exec(`INSERT INTO sealed_floor(device, name, version) VALUES (?,?,?)
+			ON CONFLICT(device, name) DO UPDATE SET version=excluded.version`, dev[:], r.Name, marshalVector(floor)); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -761,10 +790,13 @@ func scanRef(name string, key, vb, blocks []byte) SealedRef {
 	return SealedRef{Name: name, KeyID: key, Version: v, Blocks: unpackIDs(blocks)}
 }
 
-// SealedRef returns the sealed reference of dev's entry for name, or nil.
+// SealedRef returns the sealed reference of the last entry dev presented for
+// name, or nil. After dev reset its index the entry itself may be gone.
 func (d *DB) SealedRef(dev identity.DeviceID, name string) (*SealedRef, error) {
-	var key, vb, blocks []byte
-	err := d.db.QueryRow(`SELECT key_id, version, blocks FROM sealed WHERE device=? AND name=?`, dev[:], name).Scan(&key, &vb, &blocks)
+	var key, vb, blocks, fb []byte
+	err := d.db.QueryRow(`SELECT s.key_id, s.version, s.blocks, f.version FROM sealed s
+		LEFT JOIN sealed_floor f ON f.device=s.device AND f.name=s.name
+		WHERE s.device=? AND s.name=?`, dev[:], name).Scan(&key, &vb, &blocks, &fb)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -772,12 +804,20 @@ func (d *DB) SealedRef(dev identity.DeviceID, name string) (*SealedRef, error) {
 		return nil, err
 	}
 	r := scanRef(name, key, vb, blocks)
+	// A reference recorded before the join was kept: its version stands in.
+	r.Floor = r.Version
+	if fb != nil {
+		r.Floor = &pb.Vector{}
+		proto.Unmarshal(fb, r.Floor)
+	}
 	return &r, nil
 }
 
-// SealedRefs returns every sealed reference of dev, by name.
+// SealedRefs returns the sealed reference of every entry dev holds now, by
+// name: those it presented since it last reset its index.
 func (d *DB) SealedRefs(dev identity.DeviceID) (map[string]SealedRef, error) {
-	rows, err := d.db.Query(`SELECT name, key_id, version, blocks FROM sealed WHERE device=?`, dev[:])
+	rows, err := d.db.Query(`SELECT s.name, s.key_id, s.version, s.blocks FROM sealed s
+		JOIN remote r ON r.device=s.device AND r.name=s.name WHERE s.device=?`, dev[:])
 	if err != nil {
 		return nil, err
 	}

@@ -119,7 +119,10 @@ type Node struct {
 	// ignoredStatements are hashes of untrusted statements already
 	// reported, oldest first: a statement relayed again stays quiet.
 	ignoredStatements []string
-	keyRotation       map[string]rotationNeed
+	// restored: devices this untrusted node knows through a recovery sheet
+	// alone, with the keys their sheet covers (docs/CRYPTO.md §6.7).
+	restored    map[identity.DeviceID][]restoredKey
+	keyRotation map[string]rotationNeed
 
 	// Problems shared within the group (problems.go): own is this device's
 	// last list (ownKey its encoding, ownGenerated its time, kept across
@@ -135,6 +138,9 @@ type Node struct {
 	group   *pairing.Group
 	groupMu sync.Mutex // serializes statement processing
 	tokens  *pairing.Tokens
+	// pairWaiting: pairing sessions waiting for their request, oldest
+	// first (servePairing).
+	pairWaiting []*transport.Conn
 
 	keysMu     sync.Mutex
 	folderKeys map[string]*folderKey
@@ -205,6 +211,7 @@ func New(opts Options) (*Node, error) {
 		incompat:      map[identity.DeviceID]string{},
 		rejected:      map[identity.DeviceID]time.Time{},
 		firstKnown:    map[identity.DeviceID]time.Time{},
+		restored:      map[identity.DeviceID][]restoredKey{},
 		discovered:    map[identity.DeviceID]map[string]time.Time{},
 		notices:       map[string]Problem{},
 		keyRotation:   map[string]rotationNeed{},
@@ -305,6 +312,9 @@ func (n *Node) Start(ctx context.Context) error {
 	for _, fc := range cfg.Folders {
 		n.startFolder(fc)
 	}
+	n.dropRevoked()
+	n.checkRestored()
+	cfg = n.Config()
 	lc := net.ListenConfig{Control: reusePort}
 	for _, addr := range cfg.Device.Listen {
 		ln, err := lc.Listen(n.ctx, "tcp", addr)
@@ -773,6 +783,9 @@ type persisted struct {
 	KeyRotation map[string]rotationNeed `json:"keyRotation,omitempty"`
 	// IgnoredStatements: hashes of untrusted statements already reported.
 	IgnoredStatements []string `json:"ignoredStatements,omitempty"`
+	// Restored: on an untrusted node, the devices known through a recovery
+	// sheet alone, with the keys their sheet covers.
+	Restored map[string][]restoredKey `json:"restored,omitempty"`
 	// Advertised: public addresses peers gave for themselves.
 	Advertised map[string][]string `json:"advertised,omitempty"`
 	// Recovery: public keys of the recovery sheets (docs/CRYPTO.md §6.7).
@@ -813,6 +826,11 @@ func (n *Node) loadState() {
 		n.keyRotation[f] = r
 	}
 	n.ignoredStatements = p.IgnoredStatements
+	for s, keys := range p.Restored {
+		if id, err := identity.ParseDeviceID(s); err == nil {
+			n.restored[id] = keys
+		}
+	}
 	for _, b := range p.Recovery {
 		r := &pb.RecoveryRecord{}
 		if proto.Unmarshal(b, r) == nil && vault.ValidRecord(r) {
@@ -855,6 +873,12 @@ func (n *Node) saveState() {
 		p.KeyRotation = maps.Clone(n.keyRotation)
 	}
 	p.IgnoredStatements = slices.Clone(n.ignoredStatements)
+	for id, keys := range n.restored {
+		if p.Restored == nil {
+			p.Restored = map[string][]restoredKey{}
+		}
+		p.Restored[id.String()] = keys
+	}
 	for _, r := range n.records {
 		if b, err := proto.Marshal(r); err == nil {
 			p.Recovery = append(p.Recovery, b)

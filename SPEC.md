@@ -169,9 +169,11 @@ device. They can therefore be kept and relayed by any node, including an untrust
 verified end to end.
 
 - A statement is accepted only if its signer is a trusted device that is already known and not
-  revoked.
+  revoked. What a device signed stops counting when it is revoked: the remaining members state
+  again, under their own signature, the revocations and the introductions it had made.
 - A statement issued by an untrusted node is ignored and produces a visible event.
-- A revocation is final: only a new explicit pairing brings the device back.
+- A revocation is final: only a new explicit pairing brings the device back. Its announcement
+  names the revocations it replaces; dates never decide between the two.
 
 ## 6. Discovery and connectivity
 

@@ -1,6 +1,7 @@
 package pairing
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -20,6 +21,12 @@ const (
 	MaxStatementBody = 8 << 10
 	// MaxStatements bounds the statements carried by one message.
 	MaxStatements = 1000
+
+	// MaxSupersedes bounds the revocations a statement names.
+	MaxSupersedes = 64
+	// MaxClockSkew is how far ahead of the local clock a statement may be
+	// dated (docs/CRYPTO.md §4).
+	MaxClockSkew = 24 * time.Hour
 
 	nonceSize   = 16
 	maxNameSize = 256
@@ -56,6 +63,18 @@ func (s *Statement) IssuedAt() time.Time { return time.Unix(s.Body.IssuedAt, 0) 
 // IsAnnounce reports whether the statement announces a device.
 func (s *Statement) IsAnnounce() bool { return s.Body.Kind == pb.StatementBody_ANNOUNCE }
 
+// Names reports whether the statement names the revocation whose hash is h:
+// an announcement overrides it, a revocation takes it over (docs/CRYPTO.md
+// §4).
+func (s *Statement) Names(h [32]byte) bool {
+	for _, n := range s.Body.Supersedes {
+		if bytes.Equal(n, h[:]) {
+			return true
+		}
+	}
+	return false
+}
+
 // SubjectKeys returns the announced device's keys (announcements only).
 func (s *Statement) SubjectKeys() Keys {
 	return Keys{Ed25519: s.Body.SubjectEd25519, MLDSA: s.Body.SubjectMldsa}
@@ -82,8 +101,14 @@ func Decode(ss *pb.SignedStatement) (*Statement, error) {
 	if st.Subject, err = identity.DeviceIDFromBytes(b.Subject); err != nil {
 		return nil, fmt.Errorf("%w: subject: %v", ErrStatement, err)
 	}
-	if len(b.Nonce) != nonceSize || len(b.SubjectName) > maxNameSize || len(b.Addresses) > maxAddresses {
+	if len(b.Nonce) != nonceSize || len(b.SubjectName) > maxNameSize || len(b.Addresses) > maxAddresses ||
+		len(b.Supersedes) > MaxSupersedes {
 		return nil, fmt.Errorf("%w: bad field sizes", ErrStatement)
+	}
+	for _, h := range b.Supersedes {
+		if len(h) != sha256.Size {
+			return nil, fmt.Errorf("%w: bad revocation hash", ErrStatement)
+		}
 	}
 	for _, a := range b.Addresses {
 		if err := ValidAddress(a); err != nil {
@@ -138,9 +163,13 @@ type AnnounceInfo struct {
 	Trust     pb.TrustLevel
 	Hub       bool
 	Addresses []string
+	// Supersedes are the hashes of the revocations of the device this
+	// announcement overrides. Group.Announce fills it.
+	Supersedes [][]byte
 }
 
-// Announce signs an announcement of a device.
+// Announce signs an announcement of a device. A member uses Group.Announce,
+// which knows the revocations to override and the date to use.
 func Announce(id *identity.Identity, a AnnounceInfo, now time.Time) (*Statement, error) {
 	subject := a.Keys.ID()
 	name := a.Name
@@ -161,14 +190,18 @@ func Announce(id *identity.Identity, a AnnounceInfo, now time.Time) (*Statement,
 		Hub:            a.Hub,
 		Addresses:      addrs,
 		IssuedAt:       now.Unix(),
+		Supersedes:     a.Supersedes,
 	})
 }
 
-// Revoke signs the revocation of a device.
-func Revoke(id *identity.Identity, subject identity.DeviceID, now time.Time) (*Statement, error) {
+// Revoke signs the revocation of a device, which takes over the revocations
+// of that device whose hashes are given. A member uses Group.Revoke, which
+// knows them and the date to use.
+func Revoke(id *identity.Identity, subject identity.DeviceID, now time.Time, takesOver [][]byte) (*Statement, error) {
 	return sign(id, &pb.StatementBody{
-		Kind:     pb.StatementBody_REVOKE,
-		Subject:  subject[:],
-		IssuedAt: now.Unix(),
+		Kind:       pb.StatementBody_REVOKE,
+		Subject:    subject[:],
+		IssuedAt:   now.Unix(),
+		Supersedes: takesOver,
 	})
 }

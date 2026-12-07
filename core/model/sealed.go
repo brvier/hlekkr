@@ -3,6 +3,7 @@ package model
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"slices"
@@ -299,12 +300,31 @@ func (m *Model) applySealed(f *folder, dev identity.DeviceID, u *pb.SealedIndexU
 	if err != nil {
 		return err
 	}
-	// After an index reset, what the node presented before is forgotten.
+	// The node comes with a new index: its entries are dropped when this
+	// update is stored, what it presented before stays held against it.
 	reset := storedIdx != nil && !bytes.Equal(storedIdx, u.IndexId)
+	// The key this device asked the node to keep: the node had to forget the
+	// others up to its generation (docs/CRYPTO.md §6.6).
+	var purged *vault.Key
+	if id, err := db.Meta(purgeMetaKey(dev)); err != nil {
+		return err
+	} else if id != nil {
+		purged = ring.ByID(id)
+	}
+	// And whatever the node does, the keys the current one superseded are
+	// read for a limited time only.
+	expired := false
+	if cur != nil {
+		since, err := m.currentKeySince(db, cur)
+		if err != nil {
+			return err
+		}
+		expired = m.now().Sub(since) > SupersededKeyGrace
+	}
 	batch := map[string]*index.SealedRef{}
 	var files []*pb.FileInfo
 	var refs []index.SealedRef
-	unreadable := 0
+	unreadable, forgotten := 0, 0
 	for _, sf := range u.Files {
 		o, err := ring.Unseal(sf)
 		if errors.Is(err, vault.ErrUnknownKey) {
@@ -315,27 +335,53 @@ func (m *Model) applySealed(f *folder, dev identity.DeviceID, u *pb.SealedIndexU
 			m.tamper(folderID, dev, "", err)
 			continue
 		}
+		if cur != nil && !bytes.Equal(o.Key.ID, cur.ID) &&
+			((expired && o.Key.Generation <= cur.Generation) ||
+				(purged != nil && o.Key.Generation <= purged.Generation && !bytes.Equal(o.Key.ID, purged.ID))) {
+			// Whoever still holds a superseded key must not get a change
+			// accepted through the node.
+			forgotten++
+			continue
+		}
 		fi := o.File
-		prev := batch[fi.Name]
-		if prev == nil && !reset {
+		// The reference outlives an index reset of the node: an older entry
+		// presented under a new index is caught like any other. held: the
+		// node presented the referenced entry under its current index.
+		prev, held := batch[fi.Name], true
+		if prev == nil {
 			if prev, err = db.SealedRef(dev, fi.Name); err != nil {
 				return err
 			}
+			held = false
 		}
+		floor := fi.Version
 		if prev != nil {
 			cmp := index.Compare(fi.Version, prev.Version)
+			// Earlier than something this node presented before, even
+			// through another branch of a conflict.
+			below := index.Compare(fi.Version, prev.Floor) == index.Lesser
+			floor = index.Merge(prev.Floor, fi.Version)
 			if bytes.Equal(prev.KeyID, o.Key.ID) {
 				// Same key, same file ID: the node only ever moves forward.
-				if cmp == index.Lesser || cmp == index.Concurrent {
+				// One that lost its store may come back with the other
+				// branch of a conflict, never with an earlier version.
+				if cmp == index.Concurrent && !held && !reset {
+					now, err := db.Remote(dev, fi.Name)
+					if err != nil {
+						return err
+					}
+					held = now != nil
+				}
+				if cmp == index.Lesser || below || (cmp == index.Concurrent && held) {
 					m.tamper(folderID, dev, fi.Name, errors.New("tampering detected: an older entry was presented again"))
 					continue
 				}
-			} else if cmp == index.Lesser ||
+			} else if cmp == index.Lesser || below ||
 				((cmp == index.Equal || cmp == index.Concurrent) && (cur == nil || !bytes.Equal(o.Key.ID, cur.ID))) {
 				continue // another key's entry is kept (key change in progress)
 			}
 		}
-		ref := index.SealedRef{Name: fi.Name, KeyID: o.Key.ID, Version: fi.Version}
+		ref := index.SealedRef{Name: fi.Name, KeyID: o.Key.ID, Version: fi.Version, Floor: floor}
 		plain := proto.Clone(fi).(*pb.FileInfo)
 		for _, b := range plain.Blocks {
 			ref.Blocks = append(ref.Blocks, b.EncryptedHash)
@@ -356,6 +402,11 @@ func (m *Model) applySealed(f *folder, dev identity.DeviceID, u *pb.SealedIndexU
 		m.publish(Event{Type: "vault-unreadable", Folder: folderID, Device: dev.String(), Count: unreadable,
 			Message: "entries sealed with a folder key this device does not have"})
 	}
+	if forgotten > 0 {
+		m.log.Warn("entries sealed with a superseded folder key ignored", "folder", folderID, "device", dev.Short(), "count", forgotten)
+		m.publish(Event{Type: "vault-purged-key", Folder: folderID, Device: dev.String(), Count: forgotten,
+			Message: "entries sealed with a folder key that is no longer the current one were ignored"})
+	}
 	return f.eng.ApplyRemoteSealed(dev, u.IndexId, files, refs)
 }
 
@@ -375,6 +426,9 @@ func (m *Model) handleVaultPurge(c PeerConn, vp *pb.VaultPurge) error {
 	if err != nil {
 		m.log.Warn("vault purge", "folder", vp.Folder, "err", err)
 		return nil
+	}
+	if n == 0 {
+		return nil // a request sent again (docs/CRYPTO.md §6.6)
 	}
 	m.publish(Event{Type: "vault-purged", Folder: vp.Folder, Device: id.String(), Count: n})
 	// Trusted devices learn the retired keys from the next configuration.
@@ -551,6 +605,28 @@ func (m *Model) KeysChanged(folder string) {
 
 func purgeMetaKey(dev identity.DeviceID) string { return "vault-purged:" + dev.String() }
 
+// SupersededKeyGrace is how long a trusted device goes on reading, from a
+// node, entries sealed with the keys its current key superseded
+// (docs/CRYPTO.md §6.4, point 7).
+const SupersededKeyGrace = 7 * 24 * time.Hour
+
+const keySinceMeta = "vault-key-since"
+
+// currentKeySince returns when cur became this device's current key for
+// the folder, as first seen here.
+func (m *Model) currentKeySince(db *index.DB, cur *vault.Key) (time.Time, error) {
+	v, err := db.Meta(keySinceMeta)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if n := len(cur.ID); len(v) == n+8 && bytes.Equal(v[:n], cur.ID) {
+		return time.Unix(int64(binary.BigEndian.Uint64(v[n:])), 0), nil
+	}
+	now := m.now()
+	v = binary.BigEndian.AppendUint64(bytes.Clone(cur.ID), uint64(now.Unix()))
+	return now, db.SetMeta(keySinceMeta, v)
+}
+
 // CheckPurges asks untrusted nodes to forget other keys once this device
 // has nothing left to receive and finds all its entries on the node, sealed
 // with the current key (docs/CRYPTO.md §6.6). Called after pulls.
@@ -577,7 +653,23 @@ func (m *Model) CheckPurges(folder string) {
 	loaded := false
 	for _, p := range nodes {
 		dev := p.conn.DeviceID()
-		if done, err := db.Meta(purgeMetaKey(dev)); err != nil || bytes.Equal(done, key.ID) {
+		purge := &pb.Message{Body: &pb.Message_VaultPurge{VaultPurge: &pb.VaultPurge{
+			Folder: folder, Generation: key.Generation, KeepKeyId: key.ID,
+		}}}
+		done, err := db.Meta(purgeMetaKey(dev))
+		if err != nil {
+			continue
+		}
+		if bytes.Equal(done, key.ID) {
+			// Asked before: once more per session, in case the request
+			// was lost with a connection.
+			m.mu.Lock()
+			again := !p.purged[folder]
+			p.purged[folder] = true
+			m.mu.Unlock()
+			if again {
+				p.conn.Send(purge)
+			}
 			continue
 		}
 		m.mu.Lock()
@@ -615,12 +707,12 @@ func (m *Model) CheckPurges(folder string) {
 		if !covered {
 			continue
 		}
-		msg := &pb.Message{Body: &pb.Message_VaultPurge{VaultPurge: &pb.VaultPurge{
-			Folder: folder, Generation: key.Generation, KeepKeyId: key.ID,
-		}}}
-		if err := p.conn.Send(msg); err != nil {
+		if err := p.conn.Send(purge); err != nil {
 			continue
 		}
+		m.mu.Lock()
+		p.purged[folder] = true
+		m.mu.Unlock()
 		if err := db.SetMeta(purgeMetaKey(dev), key.ID); err != nil {
 			m.log.Warn("record purge", "folder", folder, "err", err)
 		}

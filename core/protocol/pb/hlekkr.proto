@@ -114,6 +114,9 @@ message StatementBody {
   repeated string addresses = 9;
   int64 issued_at = 10; // Unix seconds
   bytes nonce = 11;
+  // Announcements: SHA-256 of the body of each revocation of the subject
+  // this announcement overrides (docs/CRYPTO.md §4).
+  repeated bytes supersedes = 12;
 }
 
 message DeviceAnnounce {

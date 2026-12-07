@@ -74,6 +74,8 @@ var Event = map[string]string{
 	"vault-unreadable":       "entrées scellées avec une clé absente ici",
 	"vault-entry-refused":    "entrées refusées par le coffre",
 	"vault-purged":           "anciennes clés oubliées par le coffre",
+	"vault-purged-key":       "entrées d'un nœud non fiable scellées avec une clé remplacée, ignorées",
+	"recovery-refused":       "fiche de secours périmée refusée",
 	"recovery-sheet-created": "fiche de secours créée",
 	"restore-started":        "restauration commencée",
 	"device-restored":        "appareil restauré depuis une fiche de secours",

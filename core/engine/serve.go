@@ -135,6 +135,15 @@ func (f *Folder) DropRemote(dev identity.DeviceID) error {
 	return f.refreshNeedsLocked()
 }
 
+// ResetRemote forgets the entries of a device that reset its index. What an
+// untrusted node presented before is still held against it.
+func (f *Folder) ResetRemote(dev identity.DeviceID) error {
+	if err := f.db.Update(func(tx *index.Tx) error { return tx.ResetRemote(dev) }); err != nil {
+		return err
+	}
+	return f.refreshNeedsLocked()
+}
+
 // CleanReserved removes trash entries older than the retention and stale
 // temporary files. It is the only place where the engine deletes data.
 func (f *Folder) CleanReserved() error {

@@ -154,58 +154,70 @@ func TestGroupRules(t *testing.T) {
 	g := NewGroup(KeysOf(me))
 	trust := trustMap{a.ID: true, u.ID: false}
 	t0 := time.Unix(1_700_000_000, 0)
+	now := t0.Add(3 * time.Hour)
+	eval := func(st *Statement) Verdict { return g.Evaluate(st, trust.fn, now) }
 
 	annX := announce(t, a, x, pb.TrustLevel_TRUSTED, t0)
-	if v := g.Evaluate(annX, trust.fn); v != UnknownIssuer {
+	if v := eval(annX); v != UnknownIssuer {
 		t.Fatalf("issuer keys unknown: %v", v)
 	}
 	g.AddKeys(KeysOf(a))
 	g.AddKeys(KeysOf(u))
-	if v := g.Evaluate(annX, trust.fn); v != Accepted {
+	if v := eval(annX); v != Accepted {
 		t.Fatalf("valid announcement: %v", v)
 	}
 	g.Record(annX)
-	if v := g.Evaluate(annX, trust.fn); v != Known {
+	if v := eval(annX); v != Known {
 		t.Fatalf("duplicate: %v", v)
 	}
 	if k, ok := g.Keys(x.ID); !ok || k.ID() != x.ID {
 		t.Fatal("announced keys not registered")
 	}
 	// The untrusted node can neither revoke nor announce anyone.
-	if v := g.Evaluate(mustRevoke(t, u, a.ID, t0), trust.fn); v != UntrustedIssuer {
+	if v := eval(mustRevoke(t, u, a.ID, t0)); v != UntrustedIssuer {
 		t.Fatalf("revocation by untrusted node: %v", v)
 	}
-	if v := g.Evaluate(announce(t, u, newID(t), pb.TrustLevel_TRUSTED, t0), trust.fn); v != UntrustedIssuer {
+	if v := eval(announce(t, u, newID(t), pb.TrustLevel_TRUSTED, t0)); v != UntrustedIssuer {
 		t.Fatalf("announcement by untrusted node: %v", v)
 	}
 	// The newly known device is not trusted yet (not in the trust map).
-	if v := g.Evaluate(mustRevoke(t, x, a.ID, t0), trust.fn); v != UnknownIssuer {
+	if v := eval(mustRevoke(t, x, a.ID, t0)); v != UnknownIssuer {
 		t.Fatalf("issuer not in the local configuration: %v", v)
 	}
-	// Revocation, then replay of the old announcement.
+	// Revocation, then an announcement that does not name it: a replay, or
+	// one made later without knowing the revocation.
 	rev := mustRevoke(t, a, x.ID, t0.Add(time.Hour))
-	if v := g.Evaluate(rev, trust.fn); v != Accepted {
+	if v := eval(rev); v != Accepted {
 		t.Fatalf("revocation: %v", v)
 	}
 	g.Record(rev)
 	if !g.Revoked(x.ID) {
 		t.Fatal("not revoked")
 	}
-	if v := g.Evaluate(announce(t, a, x, pb.TrustLevel_TRUSTED, t0.Add(time.Hour)), trust.fn); v != Stale {
-		t.Fatalf("announcement not newer than the revocation: %v", v)
+	if v := eval(announce(t, a, x, pb.TrustLevel_TRUSTED, t0.Add(2*time.Hour))); v != Stale {
+		t.Fatalf("later announcement that does not name the revocation: %v", v)
 	}
-	// A new pairing, later, re-introduces the device.
-	again := announce(t, a, x, pb.TrustLevel_TRUSTED, t0.Add(2*time.Hour))
-	if v := g.Evaluate(again, trust.fn); v != Accepted {
+	// A new pairing, which names the revocation, re-introduces the device.
+	again := reintroduce(t, a, x, t0.Add(2*time.Hour), rev)
+	if v := eval(again); v != Accepted {
 		t.Fatalf("re-introduction: %v", v)
 	}
 	g.Record(again)
 	if g.Revoked(x.ID) {
 		t.Fatal("still revoked after re-introduction")
 	}
-	// An older revocation arriving late does not undo it.
-	if v := g.Evaluate(mustRevoke(t, a, x.ID, t0.Add(90*time.Minute)), trust.fn); v != Known && v != Stale {
-		t.Fatalf("late old revocation: %v", v)
+	// Neither the overridden revocation nor an older one of its issuer
+	// undoes it.
+	if v := eval(rev); v != Known {
+		t.Fatalf("overridden revocation replayed: %v", v)
+	}
+	if v := eval(mustRevoke(t, a, x.ID, t0.Add(30*time.Minute))); v != Known {
+		t.Fatalf("older revocation of the same issuer: %v", v)
+	}
+	// A new revocation does.
+	rev2 := mustRevoke(t, a, x.ID, t0.Add(150*time.Minute))
+	if v := eval(rev2); v != Accepted {
+		t.Fatalf("new revocation: %v", v)
 	}
 
 	// Persistence keeps keys and statements.
@@ -225,9 +237,230 @@ func TestGroupRules(t *testing.T) {
 	}
 }
 
-func mustRevoke(t testing.TB, issuer *identity.Identity, subject identity.DeviceID, at time.Time) *Statement {
+// reintroduce signs an announcement of subject that overrides revocations.
+func reintroduce(t testing.TB, issuer, subject *identity.Identity, at time.Time, revs ...*Statement) *Statement {
 	t.Helper()
-	st, err := Revoke(issuer, subject, at)
+	info := AnnounceInfo{Keys: KeysOf(subject), Name: "again", Trust: pb.TrustLevel_TRUSTED}
+	for _, r := range revs {
+		info.Supersedes = append(info.Supersedes, r.Hash[:])
+	}
+	st, err := Announce(issuer, info, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+// A trusted device that was compromised signs, before it is revoked, an
+// announcement of itself dated as far ahead as allowed. It must neither
+// override the revocation nor move its date (docs/CRYPTO.md §4): a
+// revocation dated after it would be refused by every peer as postdated.
+func TestPostdatedAnnouncementDoesNotBlockRevocation(t *testing.T) {
+	me, a, evil := newID(t), newID(t), newID(t)
+	g := NewGroup(KeysOf(me))
+	g.AddKeys(KeysOf(a))
+	g.AddKeys(KeysOf(evil))
+	trust := trustMap{a.ID: true, evil.ID: true}
+	now := time.Unix(1_700_000_000, 0)
+	eval := func(st *Statement) Verdict { return g.Evaluate(st, trust.fn, now) }
+
+	// Far in the future: refused outright.
+	if v := eval(announce(t, evil, evil, pb.TrustLevel_TRUSTED, now.Add(10*365*24*time.Hour))); v != Postdated {
+		t.Fatalf("announcement dated in ten years: %v", v)
+	}
+	if v := eval(mustRevoke(t, evil, a.ID, now.Add(MaxClockSkew+time.Hour))); v != Postdated {
+		t.Fatalf("revocation dated beyond the tolerance: %v", v)
+	}
+	// Within the tolerance it is recorded, by the revoker as well.
+	ahead := announce(t, evil, evil, pb.TrustLevel_TRUSTED, now.Add(MaxClockSkew))
+	ga := NewGroup(KeysOf(a))
+	ga.AddKeys(KeysOf(evil))
+	for _, r := range []*Group{g, ga} {
+		if v := r.Evaluate(ahead, trust.fn, now); v != Accepted {
+			t.Fatalf("announcement dated ahead: %v", v)
+		}
+		r.Record(ahead)
+	}
+	// The honest revocation, as the revoker's registry dates it: now, not
+	// after the announcement.
+	rev, err := ga.Revoke(a, evil.ID, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rev.Body.IssuedAt != now.Unix() {
+		t.Fatalf("revocation dated %d, now is %d", rev.Body.IssuedAt, now.Unix())
+	}
+	ga.Record(rev)
+	// Accepted by a peer, also by one whose clock is behind.
+	if v := g.Evaluate(rev, trust.fn, now.Add(-time.Hour)); v != Accepted {
+		t.Fatalf("revocation after a postdated announcement: %v", v)
+	}
+	g.Record(rev)
+	if !g.Revoked(evil.ID) {
+		t.Fatal("the postdated announcement cancelled the revocation")
+	}
+	// The revoked device is no issuer any more, whatever it dates; an
+	// accomplice still trusted cannot name a revocation it has not seen,
+	// and a later date alone does not reintroduce.
+	if v := eval(announce(t, evil, evil, pb.TrustLevel_TRUSTED, now.Add(MaxClockSkew))); v != UnknownIssuer {
+		t.Fatalf("announcement by the revoked device: %v", v)
+	}
+	if v := eval(announce(t, a, evil, pb.TrustLevel_TRUSTED, now.Add(MaxClockSkew))); v != Stale {
+		t.Fatalf("announcement that names no revocation: %v", v)
+	}
+	// A new pairing is accepted at once although the recorded announcement
+	// is dated a day ahead: naming decides for a revoked device.
+	again, err := ga.Announce(a, AnnounceInfo{Keys: KeysOf(evil), Trust: pb.TrustLevel_TRUSTED}, now)
+	if err == nil && again.Body.IssuedAt != now.Unix() {
+		err = fmt.Errorf("dated %d, now is %d", again.Body.IssuedAt, now.Unix())
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := eval(again); v != Accepted {
+		t.Fatalf("new pairing after a postdated announcement: %v", v)
+	}
+	// The registry reloads to the same answer.
+	b, err := g.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g2 := NewGroup(KeysOf(me))
+	if err := g2.Unmarshal(b); err != nil {
+		t.Fatal(err)
+	}
+	if !g2.Revoked(evil.ID) || len(g2.Statements()) != 2 {
+		t.Fatalf("reloaded registry: revoked=%v, %d statements", g2.Revoked(evil.ID), len(g2.Statements()))
+	}
+}
+
+// Reintroduction names every recorded revocation, and waits for the ones it
+// names that are not recorded yet.
+func TestReintroductionNamesRevocations(t *testing.T) {
+	me, a, b, x := newID(t), newID(t), newID(t), newID(t)
+	g := NewGroup(KeysOf(me))
+	g.AddKeys(KeysOf(a))
+	g.AddKeys(KeysOf(b))
+	trust := trustMap{a.ID: true, b.ID: true}
+	t0 := time.Unix(1_700_000_000, 0)
+	eval := func(st *Statement) Verdict { return g.Evaluate(st, trust.fn, t0.Add(time.Hour)) }
+
+	revA, revB := mustRevoke(t, a, x.ID, t0), mustRevoke(t, b, x.ID, t0.Add(time.Second))
+	// The announcement arrives before the revocation it overrides.
+	ann := reintroduce(t, a, x, t0.Add(time.Minute), revA)
+	if v := eval(ann); v != Incomplete {
+		t.Fatalf("names an unknown revocation: %v", v)
+	}
+	g.Record(revA)
+	if v := eval(ann); v != Accepted {
+		t.Fatalf("names the only recorded revocation: %v", v)
+	}
+	// Another device revoked it too, which the pairing did not know.
+	g.Record(revB)
+	if v := eval(ann); v != Stale {
+		t.Fatalf("leaves a recorded revocation out: %v", v)
+	}
+	both := reintroduce(t, a, x, t0.Add(2*time.Minute), revA, revB)
+	if v := eval(both); v != Accepted {
+		t.Fatalf("names both: %v", v)
+	}
+	g.Record(both)
+	if g.Revoked(x.ID) {
+		t.Fatal("revoked after a full reintroduction")
+	}
+	// On a device that received the pairing first, the revocation the
+	// pairing did not know arrives late: it applies.
+	l := NewGroup(KeysOf(me))
+	l.AddKeys(KeysOf(a))
+	l.AddKeys(KeysOf(b))
+	l.Record(revA)
+	l.Record(ann)
+	if l.Revoked(x.ID) {
+		t.Fatal("revoked after the reintroduction")
+	}
+	if v := l.Evaluate(revB, trust.fn, t0.Add(time.Hour)); v != Accepted {
+		t.Fatalf("revocation the announcement does not name: %v", v)
+	}
+	l.Record(revB)
+	if !l.Revoked(x.ID) {
+		t.Fatal("an announcement that leaves a revocation out keeps the device")
+	}
+
+	// The registry's own statements name every revocation, and no date
+	// stands in their way: neither a revocation dated ahead, for the
+	// pairing, nor an announcement dated ahead, for the revocation.
+	h := NewGroup(KeysOf(me))
+	h.AddKeys(KeysOf(a))
+	late := mustRevoke(t, a, x.ID, t0.Add(10*time.Hour))
+	h.Record(late)
+	st, err := h.Announce(me, AnnounceInfo{Keys: KeysOf(x), Trust: pb.TrustLevel_TRUSTED}, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.Names(late.Hash) || st.Body.IssuedAt != t0.Unix() {
+		t.Fatalf("own announcement: names=%v, dated %d, now %d", st.Names(late.Hash), st.Body.IssuedAt, t0.Unix())
+	}
+	h.Record(st)
+	if h.Revoked(x.ID) {
+		t.Fatal("own announcement not effective")
+	}
+	h.Record(announce(t, a, x, pb.TrustLevel_TRUSTED, t0.Add(20*time.Hour)))
+	own, err := h.Revoke(me, x.ID, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if own.Body.IssuedAt != t0.Unix() {
+		t.Fatal("own revocation dated after an announcement")
+	}
+	h.Record(own)
+	if !h.Revoked(x.ID) {
+		t.Fatal("own revocation not effective")
+	}
+	// A second revocation by the same device replaces the first.
+	h.Record(reintroduce(t, a, x, t0.Add(21*time.Hour), late, own))
+	second, err := h.Revoke(me, x.ID, t0.Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := h.Evaluate(second, trust.fn, t0); v != Accepted {
+		t.Fatalf("second revocation by the same device, clock set back: %v", v)
+	}
+}
+
+func TestStatementSupersedesChecked(t *testing.T) {
+	a, x := newID(t), newID(t)
+	now := time.Unix(1_700_000_000, 0)
+	short, err := Announce(a, AnnounceInfo{Keys: KeysOf(x), Trust: pb.TrustLevel_TRUSTED, Supersedes: [][]byte{{1, 2, 3}}}, now)
+	if err == nil {
+		t.Fatalf("truncated revocation hash accepted: %+v", short.Body)
+	}
+	many := make([][]byte, MaxSupersedes+1)
+	for i := range many {
+		many[i] = bytes.Repeat([]byte{byte(i)}, 32)
+	}
+	if _, err := Announce(a, AnnounceInfo{Keys: KeysOf(x), Trust: pb.TrustLevel_TRUSTED, Supersedes: many}, now); err == nil {
+		t.Fatal("too many overridden revocations accepted")
+	}
+	// A revocation names the revocations it takes over, under the same
+	// checks.
+	if st, err := Revoke(a, x.ID, now, many[:MaxSupersedes]); err != nil || !st.Names([32]byte(many[3])) {
+		t.Fatalf("revocation that takes others over: %v", err)
+	}
+	if _, err := Revoke(a, x.ID, now, many); err == nil {
+		t.Fatal("too many revocations taken over accepted")
+	}
+	if _, err := Revoke(a, x.ID, now, [][]byte{{1}}); err == nil {
+		t.Fatal("truncated hash accepted in a revocation")
+	}
+}
+
+func mustRevoke(t testing.TB, issuer *identity.Identity, subject identity.DeviceID, at time.Time, takesOver ...*Statement) *Statement {
+	t.Helper()
+	var names [][]byte
+	for _, r := range takesOver {
+		names = append(names, r.Hash[:])
+	}
+	st, err := Revoke(issuer, subject, at, names)
 	if err != nil {
 		t.Fatal(err)
 	}

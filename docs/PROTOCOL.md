@@ -156,8 +156,8 @@ peer.
 
 Each folder carries `keys` and `key_generation`: all the generations of its key, sent only to
 trusted devices and accepted only from them (`docs/CRYPTO.md` §6.1). The `ClusterConfig` also
-carries `statements`: the known announcements and revocations, at most 1,000
-(`docs/CRYPTO.md` §4).
+carries `statements`: the known announcements and revocations, at most 1,000, every revocation
+first (`docs/CRYPTO.md` §4).
 
 `addresses` and `hub`: what the sender says about itself, that is its public address
 (`public_address`, empty otherwise) and whether it is a hub. The recipient keeps at most 8 valid,
@@ -168,13 +168,14 @@ only speaks for itself. Local addresses are not announced here: local discovery 
 ## Pairing: `PairRequest`, `PairResponse`
 
 A session opened by an unknown device is accepted only while a pairing token is valid, and can
-carry only one `PairRequest`, within 20 s. `pair` direction: the request carries the token; the
-response, the trust granted to the new device and the statements of the group. `join` direction:
-the adopting member sends the token of the new device, the trust it grants to it and the
-statements of the group; the response confirms. A wrong, expired or already used token closes the
-connection without a response (`pairing-refused` event on the creator of the token). An already
-known device that sends a `PairRequest` receives the usual `ClusterConfig`, which it reads as
-"déjà appairé" (already paired). Details: `docs/CRYPTO.md` §5.
+carry only one `PairRequest`, of 2 MiB at most, sent within 5 s; the exchange ends within 20 s.
+`pair` direction: the request carries the token; the response, the trust granted to the new
+device and the statements of the group. `join` direction: the adopting member sends the token of
+the new device, the trust it grants to it and the statements of the group; the response
+confirms. A wrong, expired or already used token closes the connection without a response
+(`pairing-refused` event on the creator of the token). An already known device that sends a
+`PairRequest` receives the usual `ClusterConfig`, which it reads as "déjà appairé" (already
+paired). Details: `docs/CRYPTO.md` §5.
 
 ## Group: `DeviceAnnounce`, `DeviceRevoke`
 

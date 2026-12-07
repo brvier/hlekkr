@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
@@ -208,6 +209,42 @@ func TestWrongServerIdentity(t *testing.T) {
 	}
 }
 
+// A device that answers in place of a known one reads nothing about the
+// caller: the client sends its Auth only to the key it knows
+// (docs/CRYPTO.md §3).
+func TestClientAuthOnlyToKnownKey(t *testing.T) {
+	real, fake, me := newID(t), newID(t), newID(t)
+	var seen atomic.Int32
+	spy := func(Peer) error {
+		seen.Add(1)
+		return nil
+	}
+	known := func(id identity.DeviceID) ed25519.PublicKey {
+		if id == real.ID {
+			return ed25519.PublicKey(real.EdPublic())
+		}
+		return nil
+	}
+	srv, cli := pair(t, Options{Identity: fake}, Options{Identity: me, Name: "my laptop", KnownKey: known}, spy, real.ID)
+	if !errors.Is(cli.err, ErrUnexpectedPeer) || srv.err == nil {
+		t.Fatalf("impostor: client %v, server %v", cli.err, srv.err)
+	}
+	if seen.Load() != 0 {
+		t.Fatal("the impostor read the client's Auth")
+	}
+	// First contact: no key is known yet, the Auth is sent and the server
+	// then fails the identity check (accepted leak).
+	srv, cli = pair(t, Options{Identity: fake}, Options{Identity: me, Name: "my laptop"}, spy, real.ID)
+	if !errors.Is(cli.err, ErrUnexpectedPeer) || seen.Load() != 1 {
+		t.Fatalf("first contact: client %v, server %v, Auth read %d times", cli.err, srv.err, seen.Load())
+	}
+	// The known device itself is reached as before.
+	srv, cli = pair(t, Options{Identity: real}, Options{Identity: me, KnownKey: known}, acceptOnly(me.ID), real.ID)
+	if cli.err != nil || srv.err != nil {
+		t.Fatalf("known device: client %v, server %v", cli.err, srv.err)
+	}
+}
+
 func TestIncompatibleVersion(t *testing.T) {
 	a, b := newID(t), newID(t)
 	srv, cli := pair(t, Options{Identity: a, ProtocolMin: 2, ProtocolMax: 3}, Options{Identity: b, ProtocolMin: 1, ProtocolMax: 1}, acceptOnly(b.ID), a.ID)
@@ -379,4 +416,62 @@ func FuzzServerFirstMessage(f *testing.F) {
 			t.Fatal("server accepted garbage")
 		}
 	})
+}
+
+// TestClientCertificateOnlyToKnownKey: a server that does not carry the key
+// known for the dialed device gets neither the client's Auth nor its TLS
+// certificate, hence not its Ed25519 key (docs/CRYPTO.md §3). On a first
+// contact, with no key known, it gets both.
+func TestClientCertificateOnlyToKnownKey(t *testing.T) {
+	real, fake, me := newID(t), newID(t), newID(t)
+	// A bare TLS server with the impostor's identity, which notes the
+	// client certificate it is shown.
+	impostor := func(opts Options) (shown ed25519.PublicKey, cliErr error) {
+		t.Helper()
+		cfg, err := TLSConfig(fake)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := make(chan ed25519.PublicKey, 1)
+		cfg.VerifyPeerCertificate = func(raw [][]byte, _ [][]*x509.Certificate) error {
+			if cert, err := x509.ParseCertificate(raw[0]); err == nil {
+				k, _ := cert.PublicKey.(ed25519.PublicKey)
+				got <- k
+			}
+			return nil
+		}
+		a, b := net.Pipe()
+		defer a.Close()
+		defer b.Close()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			srv := tls.Server(a, cfg)
+			srv.SetDeadline(time.Now().Add(5 * time.Second))
+			if srv.Handshake() == nil {
+				protocol.ReadMessage(srv, maxAuthSize) // the client's Auth, if it sends one
+			}
+			a.Close()
+		}()
+		opts.Identity, opts.Timeout = me, 5*time.Second
+		_, cliErr = Client(context.Background(), b, opts, real.ID)
+		<-done
+		select {
+		case shown = <-got:
+		default:
+		}
+		return shown, cliErr
+	}
+	known := func(id identity.DeviceID) ed25519.PublicKey {
+		if id == real.ID {
+			return ed25519.PublicKey(real.EdPublic())
+		}
+		return nil
+	}
+	if shown, err := impostor(Options{KnownKey: known}); !errors.Is(err, ErrUnexpectedPeer) || shown != nil {
+		t.Fatalf("known key: client error %v, certificate shown: %v", err, shown != nil)
+	}
+	if shown, err := impostor(Options{}); err == nil || !shown.Equal(ed25519.PublicKey(me.EdPublic())) {
+		t.Fatalf("first contact: client error %v, certificate shown: %v", err, shown != nil)
+	}
 }

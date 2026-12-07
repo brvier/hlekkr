@@ -888,3 +888,91 @@ Each one has its test (`core/node/redial_test.go`), which fails without the fix.
   its neighbor passes over it (under the previous link at their upper crossing, under the next at
   the lower one), the end of the stroke at the same distance from the link above it as in D36. The
   number of links, their size and their colors are constants of the script.
+
+## D52. Review of the cryptography: fixes to the logic around the primitives (2026-12-07)
+
+Requested: check the cryptographic part for flaws and implementation errors, and that it is
+hybrid, post-quantum and elliptic curve. The hybrid holds on both axes (key exchange
+`X25519MLKEM768` only; Ed25519 and ML-DSA-65 both required for sessions, statements and restore
+proofs), and no error was found in the use of the primitives. The defects are in the logic
+around them: six from the review, then fourteen from an independent second reading of the first
+fixes, which were too narrow. `docs/CRYPTO.md` was changed first each time.
+
+Group statements (§4):
+
+- **A revocation could be made ineffective.** The date of the issuer decided between a
+  revocation and an announcement, so a trusted device that was compromised could announce itself
+  with a date in the future and have its later revocation refused as stale. Dates no longer
+  decide between the two kinds: an announcement brings a revoked device back only if it names,
+  by their hashes, every revocation recorded for it, which cannot be known before they exist. A
+  revocation is dated after the same issuer's previous one only, never after an announcement: a
+  first fix dated it after the recorded announcement, which a postdated announcement turned into
+  a revocation the other devices refused as too far ahead. Statements more than 24 hours ahead
+  are refused. Rejected: bounding the dates only, which leaves a window as wide as the bound.
+- **What a revoked device signed stops counting.** A revoked device is not an issuer, also for
+  what it signed before: a device that joins later cannot verify it. The members that remain
+  state it again under their own signature: a trusted device takes over the revocations still in
+  effect (its own revocation, which names the old one), and announces again the devices the
+  revoked one had introduced. Without this, a device revoked by a member that was revoked later
+  came back on every newcomer, an announcement that named a revocation the newcomer could not
+  obtain stayed incomplete for ever, and the revocations to name grew without bound (now bounded
+  by the number of trusted members; beyond 64 the pairing is refused). Rejected: keeping the
+  statements of revoked issuers valid for ever, which makes a compromised key a permanent
+  authority over the group.
+- **Effects are applied after the whole batch.** A device that one batch announces and revokes
+  was added, then removed: connected for a moment, with the folder keys sent. The registry is now
+  brought to its fixed point first, revocations before announcements.
+- **Revocations are never dropped for room.** The list sent to a peer holds every revocation
+  first, then the most recent announcements; the registry file holds everything.
+- The member that pairs a device announces every device it knows under its own signature: the
+  newcomer trusts that member only and could not verify an announcement by another one. Found
+  while testing: a device paired through the second member of a group did not learn the first.
+- At startup, a device of the configuration that the registry holds revoked is removed.
+- Limits kept, documented in §4: a pairing names only the revocations its device knows; a
+  device away during a takeover may revoke again a device paired since; a revocation deleted
+  with its issuer is valid again if that issuer is paired again; revoking a device does not
+  revoke the devices it introduced.
+- Compatibility: versions up to 0.10.1 compare dates, name nothing and keep one revocation per
+  target. A group must run one side of this change: update every device before pairing or
+  revoking. The registry file keeps its format; what it holds is read under the new rules. A
+  device that was revoked, then paired again under such a version, is therefore held revoked
+  (its announcement names nothing) and removed at startup: it is paired again. Rejected: bringing
+  it back on its own at the first start, which no later start could tell from a revocation
+  recorded just before a crash.
+
+Untrusted node (§6):
+
+- **Purged keys stayed accepted** (§6.4, §6.6). After a rotation, an entry sealed with an old
+  key under a version that dominates was still taken from the node, a deletion included: whoever
+  kept an old key and controlled the node could alter a folder. A superseded key is now refused
+  once this device asked for the purge, and seven days after it first saw the current key in any
+  case: the purge waits for the node to hold everything under the new key, which a hostile node
+  never reports. Seven days: longer than a device is usually away, short next to the life of a
+  key. Such entries are skipped with an event and no tampering alarm.
+- **The purge request was sent once.** Lost with the connection, it was never repeated: it is
+  now sent once per session, and a node that has nothing to remove says nothing.
+- **A new index of the node erased the regression check** (§6.4), and a first fix let a rebuilt
+  node walk a file back through the other branch of a conflict. The device keeps, for each path,
+  the join of the versions it retained from that node, across indexes; a version below the join
+  is tampering (same key) or skipped (other key). A rebuilt node that lost the latest version of
+  a file is reported until a device sends it a version that is not earlier.
+- **A sheet made before a rotation stayed valid on the nodes** (§6.7), and a sheet that still
+  opened one vault gave its holder the others: it was registered as a trusted device of the
+  node. A device known through a sheet is now *restored*: it gets the vaults its sheet opens,
+  creates none, and its statements and recovery records are ignored; a vault the sheet no longer
+  opens is taken away after the purge. It becomes an ordinary device once paired with the node
+  or announced by a trusted device. Consequence, to do after a restore that follows the loss of
+  every other device: pair the restored device with the node before pairing others.
+
+Sessions (§3, §5):
+
+- **The client named itself before checking the server.** The Ed25519 key the registry holds
+  for the dialed device is now compared during the TLS handshake, when the server certificate
+  arrives: an impostor gets neither the client's certificate nor its `Auth`. A first contact
+  still sends both: no key is known yet.
+- **Pairing sessions were not bounded**: while a token is valid, any device could open one and
+  have 16 MiB read. A request must arrive within 5 s and hold 2 MiB at most; twenty sessions wait
+  at a time, and a further one closes the one that waited longest. Rejected: refusing when full,
+  which lets strangers keep the device that holds the token out (the handshake limiter counts
+  per source address).
+- Not changed: on Linux the secrets are files in mode `0600`, as documented (§1).

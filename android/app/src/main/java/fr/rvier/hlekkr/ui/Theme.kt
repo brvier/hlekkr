@@ -66,27 +66,36 @@ private val DarkColors = darkColorScheme(
     surfaceContainerHighest = Gruvbox.Bg1,
 )
 
-// Light, as the author's Gruvbox light theme.
+// Light: Gruvbox's light theme in its "hard" variant, the page in bg0_h and
+// the cards and tiles a little paler than Gruvbox's own, so that the yellow
+// stays in the accents rather than everywhere (D50).
+private object Paper {
+    val Page = Color(0xFFF9F5D7)
+    val Card = Color(0xFFFCFAEE)
+    val Tile = Color(0xFFEFE9D4)
+    val Line = Color(0xFFE6DFC8)
+}
+
 private val LightColors = lightColorScheme(
-    primary = Color(0xFF946000), onPrimary = Color(0xFFFBF1C7),
-    primaryContainer = Color(0xFFF2E5BC), onPrimaryContainer = Color(0xFF7A4F00),
+    primary = Color(0xFF946000), onPrimary = Paper.Page,
+    primaryContainer = Paper.Tile, onPrimaryContainer = Color(0xFF7A4F00),
     inversePrimary = Gruvbox.Yellow,
-    secondary = Color(0xFF9A4A08), onSecondary = Color(0xFFFBF1C7),
-    secondaryContainer = Color(0xFFEBDBB2), onSecondaryContainer = Color(0xFF4F3829),
-    tertiary = Color(0xFF3F6650), onTertiary = Color(0xFFFBF1C7),
+    secondary = Color(0xFF9A4A08), onSecondary = Paper.Page,
+    secondaryContainer = Paper.Tile, onSecondaryContainer = Color(0xFF4F3829),
+    tertiary = Color(0xFF3F6650), onTertiary = Paper.Page,
     tertiaryContainer = Color(0xFFE2E6C2), onTertiaryContainer = Color(0xFF3F6650),
-    background = Color(0xFFFBF1C7), onBackground = Color(0xFF4F3829),
-    surface = Color(0xFFFBF1C7), onSurface = Color(0xFF4F3829),
-    surfaceVariant = Color(0xFFEBDBB2), onSurfaceVariant = Color(0xFF6F6156),
-    surfaceTint = Color(0xFFFBF1C7),
-    inverseSurface = Gruvbox.Bg1, inverseOnSurface = Color(0xFFFBF1C7),
-    error = Color(0xFF9D0006), onError = Color(0xFFFBF1C7),
+    background = Paper.Page, onBackground = Color(0xFF4F3829),
+    surface = Paper.Page, onSurface = Color(0xFF4F3829),
+    surfaceVariant = Paper.Tile, onSurfaceVariant = Color(0xFF6F6156),
+    surfaceTint = Paper.Page,
+    inverseSurface = Gruvbox.Bg1, inverseOnSurface = Paper.Page,
+    error = Color(0xFF9D0006), onError = Paper.Page,
     errorContainer = Color(0xFFF6D7C7), onErrorContainer = Color(0xFF7D0004),
-    outline = Gruvbox.Fg4, outlineVariant = Color(0xFFEBDBB2),
-    surfaceBright = Color(0xFFF9F5D7), surfaceDim = Color(0xFFEBDBB2),
-    surfaceContainerLowest = Color(0xFFF9F5D7), surfaceContainerLow = Color(0xFFFBF1C7),
-    surfaceContainer = Color(0xFFF9F5D7), surfaceContainerHigh = Color(0xFFF9F5D7),
-    surfaceContainerHighest = Color(0xFFF2E5BC),
+    outline = Gruvbox.Fg4, outlineVariant = Paper.Line,
+    surfaceBright = Paper.Card, surfaceDim = Paper.Line,
+    surfaceContainerLowest = Paper.Card, surfaceContainerLow = Paper.Page,
+    surfaceContainer = Paper.Card, surfaceContainerHigh = Paper.Card,
+    surfaceContainerHighest = Paper.Tile,
 )
 
 /** Bold, tight titles as on the site; the rest as Android sets it. */

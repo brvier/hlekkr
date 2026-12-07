@@ -185,7 +185,7 @@ private fun Heading(title: String, action: String? = null, onAction: (() -> Unit
     }
 }
 
-/** The state in one sentence, on the site's dark stone, with what follows from it. */
+/** The state in one sentence, on the site's stone, with what follows from it. */
 @Composable
 private fun Hero(st: JSONObject, peers: List<JSONObject>?, name: String, nav: Nav) {
     val devices = st.optInt("devices")
@@ -210,10 +210,11 @@ private fun Hero(st: JSONObject, peers: List<JSONObject>?, name: String, nav: Na
     }
     // The ring spells the group: this app's name, then the devices'.
     val ring = runes((listOf(name) + peers.orEmpty().map { deviceName(it) }).joinToString(" "))
+    val c = stoneColors()
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = Gruvbox.Bg0h,
-        border = BorderStroke(1.dp, Gruvbox.Bg1),
+        color = c.card,
+        border = BorderStroke(1.dp, c.border),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
@@ -221,24 +222,55 @@ private fun Hero(st: JSONObject, peers: List<JSONObject>?, name: String, nav: Na
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            RuneStone(tone, ring)
-            Text(title, style = MaterialTheme.typography.headlineSmall, color = Gruvbox.Fg, textAlign = TextAlign.Center)
-            Text(line, style = MaterialTheme.typography.bodyMedium, color = Gruvbox.Fg4, textAlign = TextAlign.Center)
+            RuneStone(tone, ring, c)
+            Text(title, style = MaterialTheme.typography.headlineSmall, color = c.title, textAlign = TextAlign.Center)
+            Text(line, style = MaterialTheme.typography.bodyMedium, color = c.text, textAlign = TextAlign.Center)
             if (devices == 0) {
                 Button(
                     onClick = { nav.open("add-device") },
                     Modifier.fillMaxWidth().padding(top = 6.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Gruvbox.Yellow, contentColor = Gruvbox.Bg),
+                    colors = ButtonDefaults.buttonColors(containerColor = c.action, contentColor = c.onAction),
                 ) {
                     Icon(Glyphs.Add, null, Modifier.size(18.dp))
                     Spacer(Modifier.size(8.dp))
                     Text(stringResource(R.string.add_device), fontWeight = FontWeight.SemiBold)
                 }
                 TextButton(onClick = { nav.open("restore") }, Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.hero_restore), color = Gruvbox.Yellow)
+                    Text(stringResource(R.string.hero_restore), color = c.action)
                 }
             }
         }
+    }
+}
+
+/** The stone's colors: dark as on the site, or light with the light theme (D50). */
+private class StoneColors(
+    val card: Color, val border: Color, val ring: Color, val rune: Color,
+    val title: Color, val text: Color, val action: Color, val onAction: Color,
+    val glyph: @Composable (Tone) -> Color,
+)
+
+@Composable
+private fun stoneColors(): StoneColors {
+    val s = MaterialTheme.colorScheme
+    return if (s.isDark()) {
+        StoneColors(
+            Gruvbox.Bg0h, Gruvbox.Bg1, Gruvbox.Bg2, Gruvbox.Bg4, Gruvbox.Fg, Gruvbox.Fg4, Gruvbox.Yellow, Gruvbox.Bg,
+        ) { tone ->
+            when (tone) {
+                Tone.GOOD -> Gruvbox.Aqua
+                Tone.BUSY -> Gruvbox.Yellow
+                Tone.ATTENTION -> Gruvbox.Orange
+                Tone.BAD -> Gruvbox.Red
+                Tone.IDLE -> Gruvbox.Gray
+            }
+        }
+    } else {
+        // Gruvbox light's bg3 rings and gray runes, the glyph in the shades that read on it.
+        StoneColors(
+            s.surfaceContainer, s.outlineVariant, Color(0xFFBDAE93), Gruvbox.Gray, s.onSurface, s.onSurfaceVariant,
+            s.primary, s.onPrimary,
+        ) { tone -> tone.color() }
     }
 }
 
@@ -248,14 +280,8 @@ private fun Hero(st: JSONObject, peers: List<JSONObject>?, name: String, nav: Na
  * color (aqua safe, yellow moving, orange to check, red in error).
  */
 @Composable
-private fun RuneStone(tone: Tone, ring: String) {
-    val glyphColor = when (tone) {
-        Tone.GOOD -> Gruvbox.Aqua
-        Tone.BUSY -> Gruvbox.Yellow
-        Tone.ATTENTION -> Gruvbox.Orange
-        Tone.BAD -> Gruvbox.Red
-        Tone.IDLE -> Gruvbox.Gray
-    }
+private fun RuneStone(tone: Tone, ring: String, c: StoneColors) {
+    val glyphColor = c.glyph(tone)
     val moving = rememberInfiniteTransition(label = "stone")
     val turn = if (tone == Tone.BUSY) {
         moving.animateFloat(0f, 360f, infiniteRepeatable(tween(24_000, easing = LinearEasing)), label = "turn")
@@ -268,19 +294,19 @@ private fun RuneStone(tone: Tone, ring: String) {
         null
     }
     val measurer = rememberTextMeasurer()
-    val glyphs = remember(ring, measurer) {
+    val glyphs = remember(ring, measurer, c.rune) {
         val base = if (ring.isEmpty()) "" else "$ring᛫"
         // About forty runes around, the names repeated to fill the ring.
         val text = if (base.isEmpty()) "" else base.repeat(maxOf(1, (40 + base.length / 2) / base.length))
-        text.map { measurer.measure(it.toString(), TextStyle(fontSize = 12.sp, color = Gruvbox.Bg4)) }
+        text.map { measurer.measure(it.toString(), TextStyle(fontSize = 12.sp, color = c.rune)) }
     }
     Box(Modifier.size(156.dp), contentAlignment = Alignment.Center) {
         Canvas(Modifier.size(156.dp)) {
             val line = 1.dp.toPx()
             val outer = size.minDimension / 2 - line
             val inner = outer - 24.dp.toPx()
-            drawCircle(Gruvbox.Bg2, outer, center, style = Stroke(line))
-            drawCircle(Gruvbox.Bg2, inner, center, style = Stroke(line))
+            drawCircle(c.ring, outer, center, style = Stroke(line))
+            drawCircle(c.ring, inner, center, style = Stroke(line))
             val g = inner * 0.85f
             drawCircle(
                 Brush.radialGradient(listOf(glyphColor.copy(alpha = 0.30f * (glow?.value ?: 0.8f)), Color.Transparent), center, g),

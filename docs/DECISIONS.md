@@ -866,3 +866,13 @@ Each one has its test (`core/node/redial_test.go`), which fails without the fix.
   `.hlekkr/`: Android's media store hides behind them a photo still being written and the photos in
   its trash. Synchronizing them would send a half-written photo, then a second copy of every photo
   put in the trash. Ignored on Linux too, so that the devices agree on what the folder holds.
+
+## D50. Light theme: a light stone, less yellow (2026-12-07)
+
+- Requested: in the light theme, the black stone of the home screen (D47) stood out as a dark block,
+  and the yellow of the background was too much.
+- The stone follows the theme: in light, a pale card with Gruvbox light's rings (bg3) and gray
+  runes, the glyph and its glow in the shades of the light theme. Dark stays as on the site.
+- Background in Gruvbox light's "hard" variant (bg0_h), cards and tiles paler than Gruvbox's own:
+  the yellow stays in the accents. Contrasts checked: 4.5:1 or more for text on the page and the
+  cards.

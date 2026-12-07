@@ -3,7 +3,7 @@
 # Local build (-d: Go may come from mise rather than pacman):
 #   make dist && cp dist/hlekkr-*.tar.gz packaging/arch/ && cd packaging/arch && makepkg -si -d
 pkgname=hlekkr
-pkgver=0.10.1
+pkgver=0.11.0
 pkgrel=1
 pkgdesc="Peer-to-peer folder sync with post-quantum encryption"
 arch=('x86_64' 'aarch64')

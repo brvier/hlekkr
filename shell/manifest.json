@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "fr.rvier.hlekkr",
   "name": "Hlekkr",
-  "version": "0.10.1",
+  "version": "0.11.0",
   "author": "Benoît HERVIER",
   "license": "MIT",
   "description": "État de la synchronisation Hlekkr : problèmes et actions, dossiers, appareils, appairage par QR code, et une fenêtre pour tout gérer.",

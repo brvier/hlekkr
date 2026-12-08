@@ -1,0 +1,53 @@
+[
+  {
+    "id": "documents-k3x9a",
+    "label": "Documents",
+    "path": "/home/moi/Documents",
+    "type": "sendreceive",
+    "devices": [
+      "PHON-E2AA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH-IIII-JJJJ-KKKK-LLLL",
+      "PIVO-T3AA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH-IIII-JJJJ-KKKK-LLLL"
+    ],
+    "paused": false,
+    "state": "idle",
+    "localFiles": 1284,
+    "localBytes": 5368709120,
+    "needFiles": 0,
+    "needDeletions": 0,
+    "pendingDeletions": 0
+  },
+  {
+    "id": "photos-7hq2m",
+    "label": "Photos",
+    "path": "/home/moi/Images/Photos",
+    "type": "receiveonly",
+    "devices": [
+      "PHON-E2AA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH-IIII-JJJJ-KKKK-LLLL",
+      "PIVO-T3AA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH-IIII-JJJJ-KKKK-LLLL",
+      "NOEU-D4AA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH-IIII-JJJJ-KKKK-LLLL"
+    ],
+    "paused": false,
+    "state": "idle",
+    "localFiles": 8421,
+    "localBytes": 38654705664,
+    "needFiles": 0,
+    "needDeletions": 0,
+    "pendingDeletions": 0
+  },
+  {
+    "id": "musique-p0d4z",
+    "label": "Musique",
+    "path": "/home/moi/Musique",
+    "type": "sendonly",
+    "devices": [
+      "PIVO-T3AA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH-IIII-JJJJ-KKKK-LLLL"
+    ],
+    "paused": false,
+    "state": "idle",
+    "localFiles": 3120,
+    "localBytes": 41875931136,
+    "needFiles": 0,
+    "needDeletions": 0,
+    "pendingDeletions": 0
+  }
+]

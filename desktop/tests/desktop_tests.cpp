@@ -109,9 +109,14 @@ static QByteArray json(const QJsonObject &object) {
     return QJsonDocument(object).toJson(QJsonDocument::Compact);
 }
 
-static void world(FakeDaemon &fake) {
+// world gives the fake daemon something to tell. Without a set, the made-up
+// group has its troubles (a conflict, altered data, deletions to confirm, an
+// offered folder, a paused folder, an absent node): what the tests look at.
+// The "healthy/" set is the same group when all is well: what the
+// documentation shows.
+static void world(FakeDaemon &fake, const char *set = "") {
     for (const char *part : {"status", "folders", "devices"}) {
-        QFile file(QStringLiteral(":/fixtures/%1.json").arg(QLatin1String(part)));
+        QFile file(QStringLiteral(":/fixtures/%1%2.json").arg(QLatin1String(set), QLatin1String(part)));
         const bool opened = file.open(QIODevice::ReadOnly);
         Q_ASSERT(opened);
         fake.reply(QByteArray("GET /") + part, file.readAll());
@@ -321,12 +326,14 @@ private slots:
         QTRY_COMPARE(theme.radius(), 6);
     }
 
-    // The window loads and shows each of its views without a warning. With
-    // GRAB_DIR set, a picture of each is saved there.
+    // The window loads and shows each of its views without a warning, first
+    // when all is well, then with the troubles of the made-up group. With
+    // GRAB_DIR set, a picture of each is saved there; the documentation uses
+    // those of the first part.
     void windowShowsEachView() {
         QTemporaryDir dir;
         FakeDaemon fake(dir.filePath("api.sock"));
-        world(fake);
+        world(fake, "healthy/");
         Catalog strings("fr");
         Theme theme(dir.path());
         Daemon daemon(dir.filePath("api.sock"));
@@ -354,11 +361,10 @@ private slots:
             if (!grabs.isEmpty())
                 QVERIFY(window->grabWindow().save(grabs + "/" + file + ".png"));
         };
+        QTRY_COMPARE(window->property("syncState").toString(), QString("ok"));
         show("", "", "overview");
         show("folder", "documents-k3x9a", "folder");
         show("device", PHONE, "device");
-        show("offered", "photos-7hq2m", "offered");
-        show("folder", "no-such-folder", "gone");
         show("new-folder", "", "new-folder");
         show("pair", "", "pair");
 
@@ -381,6 +387,15 @@ private slots:
         // Leaving the view cancels the code.
         show("", "", "overview");
         QTRY_COMPARE(fake.count("DELETE /pairing"), 1);
+
+        // The same group with its troubles.
+        world(fake);
+        daemon.refresh();
+        QTRY_COMPARE(window->property("syncState").toString(), QString("problem"));
+        show("", "", "problems");
+        show("folder", "documents-k3x9a", "problems-folder");
+        show("offered", "photos-7hq2m", "offered");
+        show("folder", "no-such-folder", "gone");
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
     }
 };

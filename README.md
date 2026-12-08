@@ -131,10 +131,7 @@ omarchy plugin enable fr.rvier.hlekkr
 After an update of the plugin, `omarchy restart shell`: Omarchy does not see files added to a plugin
 until it restarts.
 
-<p>
-  <img src="docs/img/panneau.png" alt="Panel: problems with their actions, an offered folder, folders and devices" width="300">
-  <img src="docs/img/panneau-appairage.png" alt="Panel: the QR code that pairs a new device" width="300">
-</p>
+<img src="docs/img/panneau-a-jour.png" alt="Panel: the bar icon, and the folders and devices when all is up to date" width="300">
 
 ## Desktop application
 
@@ -165,7 +162,7 @@ opens on four pages that say what it does and which permissions it needs. Buildi
 and each screen: [`docs/ANDROID.md`](docs/ANDROID.md).
 
 <p>
-  <img src="docs/img/android-dossier.png" alt="Android application: a folder, who it is shared with and how many devices keep its files" width="240">
+  <img src="docs/img/android-dossier.png" alt="Android application: the folder of the photos, who it is shared with and how many devices keep its files" width="240">
   <img src="docs/img/android-premiers-pas.png" alt="Android application: first page of the tour shown at first use" width="240">
   <img src="docs/img/android-reglages.png" alt="Android application: settings, with the permissions and the mobile data used" width="240">
 </p>

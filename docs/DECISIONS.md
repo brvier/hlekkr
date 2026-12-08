@@ -996,3 +996,26 @@ Sessions (§3, §5):
   which depend on what the screen holds and have nothing to point at on an empty one.
 - Checked on the emulator, in both themes: update of a linked install, first start, skip, end on
   the pairing screen, restart, Back key, reopening from the settings.
+
+## D54. GitHub Actions: checks, builds and releases (2026-12-08)
+
+- Requested: build automatically with GitHub's CI, with releases and artifacts.
+- `.github/workflows/ci.yml`, on every push to `main` and every pull request: `make check` (plus
+  the macOS build of the daemon and the CLI, which is not shipped yet), the Linux binaries
+  (amd64 and arm64, static), the Arch package and the debug APK, each kept as an artifact of the
+  run.
+- A tag `vX.Y.Z` also publishes the GitHub release: the two Linux archives, the Arch package,
+  `SHA256SUMS`, and the version's section of `CHANGELOG.md` as notes. The job fails when the
+  tag, `pkgver` and the changelog disagree. A release is still prepared locally (its commit and
+  its tag); pushing the tag is what publishes it.
+- The APK stays out of the release: the CI signs it with a debug key made for the run, Android
+  refuses an update signed with another key, and uninstalling the app loses the phone's
+  identity. It joins the release once a signing key is chosen (open).
+- `make e2e` runs on demand and once a week (`e2e.yml`), not on every push: a quarter of an
+  hour.
+- Only GitHub's own actions, pinned by commit; the token is read-only except in the release
+  job, which uses `gh`, already on the runners.
+- Left to the local machine: the panel's checks (`omarchy plugin validate`, `qmllint`), which
+  need Omarchy and Qt, the simulation and the fuzzing.
+- Checked locally before the first run: the helper scripts, the static build, the archives, the
+  pinned gomobile. The workflows themselves only run once pushed.

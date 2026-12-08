@@ -1,0 +1,191 @@
+# Checks every push, builds what a release ships and keeps the results as
+# artifacts. A version tag (vX.Y.Z) also publishes a GitHub release
+# (docs/DECISIONS.md D54).
+#
+# Actions are pinned by commit: the comment gives the release it belongs to.
+name: ci
+
+on:
+  push:
+    branches: [main, ci]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: make check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+      # zbarimg lets the pairing tests read back the QR codes they draw.
+      - name: Install zbarimg
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends zbar-tools
+      - run: make check
+      # Not shipped yet, but the daemon and the CLI must keep compiling there.
+      - name: Build for macOS
+        run: GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build ./cmd/...
+
+  linux:
+    name: Linux binaries
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # tags, for the version of a build that is not a release
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Version
+        id: version
+        run: .github/version.sh >> "$GITHUB_OUTPUT"
+      - name: Build
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          CGO_ENABLED: 0 # static: the archive runs on any distribution
+        run: |
+          make build build-arm64 VERSION="$VERSION"
+          bin/hlekkrd --version | grep -F "$VERSION"
+          .github/archive.sh "$VERSION" out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux
+          path: out/*.tar.gz
+          if-no-files-found: error
+
+  arch:
+    name: Arch package
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    timeout-minutes: 20
+    steps:
+      - name: Install git
+        run: pacman -Syu --noconfirm --needed git
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Go as go.mod wants it, not the distribution's: the same build as the
+      # documented local one (makepkg -d).
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          make dist
+          cp dist/hlekkr-*.tar.gz packaging/arch/
+          # makepkg refuses to run as root. The tests ran in the check job.
+          useradd -m builder
+          chown -R builder packaging/arch
+          cd packaging/arch
+          sudo -H -u builder env "PATH=$PATH" makepkg -f -d --nocheck
+          pacman -Qlp hlekkr-*.pkg.tar.zst | grep -q '/usr/bin/hlekkrd$'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: arch
+          path: packaging/arch/*.pkg.tar.zst
+          if-no-files-found: error
+
+  android:
+    name: Android APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - name: Version
+        id: version
+        run: .github/version.sh >> "$GITHUB_OUTPUT"
+      # The NDK version is the Makefile's; gomobile and gobind are those of
+      # go.mod.
+      - name: Install the NDK and gomobile
+        run: |
+          ndk="$(sed -n 's,^ANDROID_NDK_HOME.*/ndk/,,p' Makefile)"
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses > /dev/null || true
+          "$sdkmanager" --install "ndk;$ndk"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ndk" >> "$GITHUB_ENV"
+          mobile="$(go list -m -f '{{.Version}}' golang.org/x/mobile)"
+          go install "golang.org/x/mobile/cmd/gomobile@$mobile" "golang.org/x/mobile/cmd/gobind@$mobile"
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Build
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          make android-apk VERSION="$VERSION" JAVA_HOME_GRADLE="$JAVA_HOME"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "hlekkr-$VERSION-debug.apk"
+      # Signed with a debug key made for this run: it shows that the app
+      # builds, but it cannot update an installed app, so it stays out of the
+      # release.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-debug
+          path: hlekkr-*-debug.apk
+          if-no-files-found: error
+
+  release:
+    name: GitHub release
+    if: github.ref_type == 'tag'
+    needs: [check, linux, arch, android]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: arch
+          path: dist
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          .github/notes.sh "${TAG#v}" > notes.md
+          (cd dist && sha256sum -- * > SHA256SUMS)
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" --verify-tag --title "$TAG" --notes-file notes.md dist/*
+          fi

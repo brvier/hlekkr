@@ -3,5 +3,6 @@
         <file alias="status.json">fixtures/status.json</file>
         <file alias="folders.json">fixtures/folders.json</file>
         <file alias="devices.json">fixtures/devices.json</file>
+        <file alias="pairing.json">fixtures/pairing.json</file>
     </qresource>
 </RCC>

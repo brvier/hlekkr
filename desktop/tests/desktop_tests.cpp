@@ -362,20 +362,14 @@ private slots:
         show("new-folder", "", "new-folder");
         show("pair", "", "pair");
 
-        // Ask for a code: the view shows what the daemon answers.
-        QStringList rows;
-        for (int y = 0; y < 25; y++) {
-            QString row;
-            for (int x = 0; x < 25; x++)
-                row += (x * 7 + y * 3) % 5 < 2 || x == 0 || y == 0 || x == 24 || y == 24 ? '1' : '0';
-            rows << row;
-        }
-        fake.reply("POST /pairing", json({
-            {"kind", "pair"},
-            {"payload", "x://pair?v=1&id=BURE-AU1A&token=MADE-UP-FOR-THE-TEST"},
-            {"expires", QDateTime::currentDateTimeUtc().addSecs(300).toString(Qt::ISODate)},
-            {"qr", QJsonObject{{"size", 25}, {"rows", QJsonArray::fromStringList(rows)}}},
-        }));
+        // Ask for a code: the view shows what the daemon answers. The matrix
+        // is a real QR code of a made-up string, as the daemon would draw it.
+        QFile offered(":/fixtures/pairing.json");
+        QVERIFY(offered.open(QIODevice::ReadOnly));
+        QJsonObject offer = QJsonDocument::fromJson(offered.readAll()).object();
+        QVERIFY(!offer.isEmpty());
+        offer["expires"] = QDateTime::currentDateTimeUtc().addSecs(300).toString(Qt::ISODate);
+        fake.reply("POST /pairing", json(offer));
         QObject *pair = window->findChild<QObject *>("pairView");
         QVERIFY(pair);
         QVERIFY(QMetaObject::invokeMethod(pair, "show"));

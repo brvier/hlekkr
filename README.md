@@ -6,6 +6,11 @@ Peer-to-peer folder synchronization between your devices (Linux, Android), with 
 encryption, without a third-party server. Personal, **unaudited** project: see `docs/CRYPTO.md` for
 what is built and what is not guaranteed.
 
+<p align="center">
+  <img src="docs/img/bureau.png" alt="Desktop application: a folder, its state and the devices it is shared with" width="560">
+  <img src="docs/img/android-accueil.png" alt="Android application: home screen" width="176">
+</p>
+
 - Specification: [`SPEC.md`](SPEC.md)
 - Architecture decisions: [`docs/DECISIONS.md`](docs/DECISIONS.md)
 - Cryptographic construction: [`docs/CRYPTO.md`](docs/CRYPTO.md)
@@ -126,7 +131,10 @@ omarchy plugin enable fr.rvier.hlekkr
 After an update of the plugin, `omarchy restart shell`: Omarchy does not see files added to a plugin
 until it restarts.
 
-![Panel](docs/img/panneau.png)
+<p>
+  <img src="docs/img/panneau.png" alt="Panel: problems with their actions, an offered folder, folders and devices" width="300">
+  <img src="docs/img/panneau-appairage.png" alt="Panel: the QR code that pairs a new device" width="300">
+</p>
 
 ## Desktop application
 
@@ -141,7 +149,26 @@ It talks to the daemon's local API on its socket and needs no other program; the
 synchronizes with or without it. On Omarchy it follows the current theme. `--socket PATH` names
 another daemon's socket, `--language fr` or `en` another language than the desktop's.
 
-![Desktop application](docs/img/bureau.png)
+<p>
+  <img src="docs/img/bureau-appairage.png" alt="Desktop application: the QR code that pairs a new device" width="49%">
+  <img src="docs/img/bureau-nouveau-dossier.png" alt="Desktop application: creating a folder" width="49%">
+</p>
+
+The view of a folder is at the top of this page.
+
+## Android application
+
+The phone runs the same core as the daemon: same folders, same pairing, same encryption. It backs
+up photos as soon as they are taken and syncs other folders both ways, receive-only or send-only.
+It keeps no connection open: it wakes up when there is something to exchange. Its first launch
+opens on four pages that say what it does and which permissions it needs. Building, installing
+and each screen: [`docs/ANDROID.md`](docs/ANDROID.md).
+
+<p>
+  <img src="docs/img/android-dossier.png" alt="Android application: a folder, who it is shared with and how many devices keep its files" width="240">
+  <img src="docs/img/android-premiers-pas.png" alt="Android application: first page of the tour shown at first use" width="240">
+  <img src="docs/img/android-reglages.png" alt="Android application: settings, with the permissions and the mobile data used" width="240">
+</p>
 
 ## Terminal interface
 

@@ -4,6 +4,23 @@ All notable changes to this project are documented in this file. The format foll
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.12.0] - 2026-12-08
+
+### Added
+- A Qt Quick window on the daemon's folders, devices and problems (desktop)
+- Create a folder, pair with a code, adopt a device, join another device's group (desktop)
+- A tour of four pages at first use, opened again from the settings (android)
+
+### Changed
+- Package the window as `hlekkr-desktop` with its launcher entry (desktop)
+- Check every push, build the Linux binaries, the Arch packages and the APK, publish a release
+  on a version tag (ci)
+- Show the desktop application, the panel and the Android app in the README, in a group where
+  all is well
+
+### Fixed
+- Build the Arch packages and the APK from a fresh clone (build)
+
 ## [0.11.0] - 2026-12-07
 
 ### Added

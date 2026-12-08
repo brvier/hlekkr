@@ -6,6 +6,8 @@ Peer-to-peer folder synchronization between your devices (Linux, Android), with 
 encryption, without a third-party server. Personal, **unaudited** project: see `docs/CRYPTO.md` for
 what is built and what is not guaranteed.
 
+Website: [hlekkr.rvier.fr](https://hlekkr.rvier.fr), in English and in French.
+
 <p align="center">
   <img src="docs/img/bureau.png" alt="Desktop application: a folder, its state and the devices it is shared with" width="560">
   <img src="docs/img/android-accueil.png" alt="Android application: home screen" width="176">

@@ -1086,3 +1086,13 @@ Sessions (§3, §5):
   none with markup where an attribute takes it, every link inside the site leading somewhere,
   nothing loaded from elsewhere, the version of the changelog, and the name written nowhere in
   `site/`.
+- Hosted on GitHub Pages, like the author's other product site, but published from this
+  repository by `.github/workflows/site.yml` instead of a second repository to keep in step.
+  The workflow runs on demand, for a change to the page between two releases, and after each
+  release: the CI's tag run starts it on the default branch once the release is published, so
+  that the page never names files that are not there yet. It checks that every download link
+  answers before publishing.
+- The domain is set in the repository's Pages settings (a deployment by workflow takes no
+  `CNAME` file); its DNS record is a CNAME to `brvier.github.io`.
+- `404.html` answers a missing address. It has no text but the names of the languages, each a
+  link to that language's page, and its links start at the root: it is shown at any address.

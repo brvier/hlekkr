@@ -29,6 +29,8 @@ construction: `docs/CRYPTO.md`, to be changed **before** the code it describes.
   language from `site/src/index.html` and `site/i18n`; the name, the version and the pictures
   come from `core/brand`, `CHANGELOG.md` and `docs/img`. Its tests are part of `make check`.
   `make site-card` draws `site/src/card.png` again (needs Chromium) when the title changes.
+  GitHub Pages serves it at `hlekkr.rvier.fr`: `.github/workflows/site.yml` publishes it after
+  each release, and on demand with `gh workflow run site.yml` for a change in between.
 
 ## Environment
 

@@ -104,6 +104,10 @@ function values(language, catalogs, css) {
     return '<li><a class="lang" href="' + href + '" hreflang="' + l + '" lang="' + l + '">' +
       catalogs[l]["lang.name"] + "</a></li>"
   }).join("")
+  const homes = LANGUAGES.map(function (l, i) {
+    return '<a class="btn' + (i === 0 ? " main" : "") + '" href="/' + folder(l) + '" hreflang="' + l + '" lang="' + l + '">' +
+      catalogs[l]["lang.name"] + "</a>"
+  }).join("\n        ")
   return {
     name: b.name,
     Name: b.display,
@@ -119,6 +123,7 @@ function values(language, catalogs, css) {
     canonical: url + "/" + folder(language),
     alternates: alternates,
     languages: languages,
+    homes: homes,
     css: css,
     sprite: inline("runes.svg", 'class="sprite" aria-hidden="true"'),
     stone: inline("pierre.svg", 'aria-hidden="true"'),
@@ -157,6 +162,7 @@ function build(out) {
     for (const found of html.matchAll(/="(?:\.\.\/)?img\/([\w.-]+)"/g)) pictures.add(found[1])
     write(path.join(out, folder(language), "index.html"), html)
   }
+  write(path.join(out, "404.html"), page("404.html", LANGUAGES[0], catalogs, css))
   write(path.join(out, "style.css"), style)
   write(path.join(out, "favicon.svg"), fs.readFileSync(path.join(ROOT, "docs/img/icone.svg")))
   write(path.join(out, "logo.svg"), fs.readFileSync(path.join(ROOT, "docs/img/logo.svg")))

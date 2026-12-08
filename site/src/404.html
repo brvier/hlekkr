@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="{{lang}}">
+<!-- Shown for an address the site does not have, wherever it is: its links
+     start from the root, and it says nothing a language would have to carry
+     but the names of the languages. -->
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>404 · {{Name}}</title>
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#282828">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css?v={{css}}">
+</head>
+
+<body>
+  <header class="top">
+    <div class="wrap">
+      <a class="brand" href="/"><img src="/logo.svg" alt="" width="28" height="28">{{name}}</a>
+    </div>
+  </header>
+
+  <main class="wrap lost">
+    <div>
+      <h1>404</h1>
+      <p class="actions">{{homes}}</p>
+    </div>
+    <div class="stone">{{stone}}</div>
+  </main>
+</body>
+
+</html>

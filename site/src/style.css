@@ -178,6 +178,13 @@ pre .cm { color: var(--fg4); }
 .docs span { display: block; font-size: 15px; color: var(--fg4); }
 .docs a:hover span { color: var(--fg2); }
 
+/* The page of an address that does not exist */
+.lost { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: clamp(28px, 5vw, 72px); align-items: center; padding-block: clamp(32px, 8vw, 110px); }
+.lost h1 { font: 800 clamp(84px, 13vw, 170px)/1 var(--mono); letter-spacing: -.04em; margin: 0 0 30px; }
+@media (max-width: 860px) {
+  .lost { grid-template-columns: minmax(0, 1fr); }
+}
+
 footer.foot { border-top: 1px solid var(--bg1); background: var(--bg0h); }
 footer.foot .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 24px; padding-block: 20px 28px; font-size: 14px; color: var(--fg4); }
 footer.foot p { margin: 0; }

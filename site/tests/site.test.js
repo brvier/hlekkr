@@ -8,7 +8,7 @@ const path = require("node:path")
 const site = require("../build.js")
 
 const SITE = path.join(__dirname, "..")
-const TEMPLATES = ["index.html", "card.html"]
+const TEMPLATES = ["index.html", "card.html", "404.html"]
 
 const out = fs.mkdtempSync(path.join(os.tmpdir(), "site-"))
 site.build(out)
@@ -84,6 +84,13 @@ test("each language has its page, which names the others", () => {
   }
 })
 
+test("the page of a missing address works from any address", () => {
+  const html = fs.readFileSync(path.join(out, "404.html"), "utf8")
+  assert.doesNotMatch(html, /\{\{|\}\}|<script/)
+  for (const found of html.matchAll(/(?:src|href)="([^"]+)"/g)) assert.match(found[1], /^\//, found[0])
+  for (const language of site.LANGUAGES) assert.ok(html.includes(`href="/${site.folder(language)}" hreflang="${language}"`))
+})
+
 test("a page runs no script and loads nothing from another site", () => {
   for (const language of site.LANGUAGES) {
     const html = built(language)
@@ -97,23 +104,25 @@ test("a page runs no script and loads nothing from another site", () => {
 })
 
 test("every link inside the site leads somewhere", () => {
-  for (const language of site.LANGUAGES) {
-    const html = built(language)
-    const here = path.join(out, site.folder(language))
+  const pages = site.LANGUAGES.map((language) => site.folder(language) + "index.html").concat("404.html")
+  for (const name of pages) {
+    const html = fs.readFileSync(path.join(out, name), "utf8")
+    const here = path.join(out, path.dirname(name))
     let seen = 0
     for (const found of html.matchAll(/(?:src|href)="([^"]+)"/g)) {
       const target = found[1]
       if (/^[a-z]+:/i.test(target)) continue
       seen++
       if (target.startsWith("#")) {
-        assert.ok(html.includes(`id="${target.slice(1)}"`), `${language}: no ${target}`)
+        assert.ok(html.includes(`id="${target.slice(1)}"`), `${name}: no ${target}`)
         continue
       }
-      let file = path.join(here, target.replace(/[?#].*$/, ""))
+      // A link that starts at the root of the site, or from the page.
+      let file = path.join(target.startsWith("/") ? out : here, target.replace(/[?#].*$/, ""))
       if (fs.statSync(file, { throwIfNoEntry: false })?.isDirectory()) file = path.join(file, "index.html")
-      assert.ok(fs.existsSync(file), `${language}: ${target} is missing`)
+      assert.ok(fs.existsSync(file), `${name}: ${target} is missing`)
     }
-    assert.ok(seen > 10)
+    assert.ok(seen > 4, name)
   }
   for (const name of ["robots.txt", "sitemap.xml", "card.png", "favicon.svg"]) {
     assert.ok(fs.existsSync(path.join(out, name)), name)

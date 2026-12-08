@@ -10,7 +10,7 @@ VERSION   ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo de
 LDFLAGS   := -s -w -X hlekkr/core/brand.Version=$(VERSION)
 PKGVER    ?= $(shell sed -n 's/^pkgver=//p' packaging/arch/PKGBUILD)
 
-.PHONY: check vet test race build build-arm64 proto notices icon sim e2e e2e-big fuzz shell-test dist android-aar android-apk desktop desktop-test clean
+.PHONY: check vet test race build build-arm64 proto notices icon sim e2e e2e-big fuzz shell-test dist android-aar android-apk desktop desktop-test site site-card clean
 
 check: vet test shell-test
 
@@ -37,14 +37,15 @@ proto:
 notices:
 	$(GO) run ./internal/notices -o NOTICES
 
-# App icon (D48): docs/img/icone.svg, logo.svg and the Android adaptive icon layers.
+# App icon (D48): docs/img/icone.svg, logo.svg and the Android adaptive icon layers,
+# and the website's stone and runes (pierre.svg, runes.svg).
 icon:
 	python3 docs/img/icon.py
 
-# Panel model and the desktop application's requests (node's built-in test
-# runner).
+# Panel model, the desktop application's requests and the website (node's
+# built-in test runner).
 shell-test:
-	@if command -v node >/dev/null; then node --test shell/tests/ desktop/tests/requests.test.js; else echo "node absent: panel tests skipped"; fi
+	@if command -v node >/dev/null; then node --test shell/tests/ desktop/tests/requests.test.js site/tests/; else echo "node absent: panel tests skipped"; fi
 
 # Source archive for packaging/arch/PKGBUILD: the tracked and new files of
 # the working tree (not ignored ones).
@@ -90,5 +91,13 @@ desktop:
 desktop-test:
 	desktop/bin/test
 
+# Website (D56): one page per language, into site/dist. site-card draws
+# again the picture shown when a link to the site is shared (needs Chromium).
+site:
+	node site/build.js
+
+site-card:
+	node site/card.js
+
 clean:
-	rm -rf bin android/app/build android/app/libs/hlekkr.aar desktop/build
+	rm -rf bin android/app/build android/app/libs/hlekkr.aar desktop/build site/dist

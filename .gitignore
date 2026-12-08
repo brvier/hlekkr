@@ -19,6 +19,9 @@
 # Desktop application
 /desktop/build/
 
+# Website
+/site/dist/
+
 # Editors
 .idea/
 *.swp

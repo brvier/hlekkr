@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg">
+  <!-- The runes of the name, one symbol per letter (rune-<letter>), in the color of the
+       text around them: the website's headings (D56). Drawn by icon.py. -->
+  <symbol id="rune-h" viewBox="-2.15 -3.05 4.3 6.1"><path fill="none" stroke="currentColor" stroke-width="0.85" stroke-linecap="round" stroke-linejoin="round" d="M-1.3,-2.2 L-1.3,2.2M1.3,-2.2 L1.3,2.2M-1.3,-0.77 L1.3,0.77"/></symbol>
+  <symbol id="rune-l" viewBox="-2.15 -3.05 4.3 6.1"><path fill="none" stroke="currentColor" stroke-width="0.85" stroke-linecap="round" stroke-linejoin="round" d="M-0.78,2.2 L-0.78,-2.2 L1.04,-0.66"/></symbol>
+  <symbol id="rune-e" viewBox="-2.15 -3.05 4.3 6.1"><path fill="none" stroke="currentColor" stroke-width="0.85" stroke-linecap="round" stroke-linejoin="round" d="M-1.3,2.2 L-1.3,-2.2 L0,-0.66 L1.3,-2.2 L1.3,2.2"/></symbol>
+  <symbol id="rune-k" viewBox="-2.15 -3.05 4.3 6.1"><path fill="none" stroke="currentColor" stroke-width="0.85" stroke-linecap="round" stroke-linejoin="round" d="M0.91,-2.2 L-0.91,-0.66 L0.91,0.88"/></symbol>
+  <symbol id="rune-r" viewBox="-2.15 -3.05 4.3 6.1"><path fill="none" stroke="currentColor" stroke-width="0.85" stroke-linecap="round" stroke-linejoin="round" d="M-1.04,2.2 L-1.04,-2.2 L1.04,-1.1 L-1.04,0 L1.04,2.2"/></symbol>
+</svg>

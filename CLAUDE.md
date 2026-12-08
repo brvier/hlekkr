@@ -25,6 +25,10 @@ construction: `docs/CRYPTO.md`, to be changed **before** the code it describes.
   its tests, which run without a display; `GRAB_DIR=dir make desktop-test` also saves a picture
   of each view (the README's `docs/img/bureau*.png` are `folder`, `pair-code` and `new-folder`).
   Not part of `make check`.
+- `make site`: the website (`site/`, node, no dependency) into `site/dist`, one page per
+  language from `site/src/index.html` and `site/i18n`; the name, the version and the pictures
+  come from `core/brand`, `CHANGELOG.md` and `docs/img`. Its tests are part of `make check`.
+  `make site-card` draws `site/src/card.png` again (needs Chromium) when the title changes.
 
 ## Environment
 

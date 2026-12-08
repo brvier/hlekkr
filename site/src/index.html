@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="{{lang}}">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{meta.title}}</title>
+  <meta name="description" content="{{meta.description}}">
+  <link rel="canonical" href="{{canonical}}">
+  {{alternates}}
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="{{Name}}">
+  <meta property="og:locale" content="{{meta.locale}}">
+  <meta property="og:url" content="{{canonical}}">
+  <meta property="og:title" content="{{meta.title}}">
+  <meta property="og:description" content="{{meta.description}}">
+  <meta property="og:image" content="{{url}}/card.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="{{meta.card}}">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="theme-color" content="#282828">
+  <link rel="icon" href="{{base}}favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="{{base}}style.css?v={{css}}">
+</head>
+
+<body>
+  {{sprite}}
+  <a class="skip" href="#main">{{nav.skip}}</a>
+
+  <header class="top">
+    <div class="wrap">
+      <a class="brand" href="./"><img src="{{base}}logo.svg" alt="" width="28" height="28">{{name}}</a>
+      <nav aria-label="{{nav.label}}">
+        <ul class="nav">
+          <li class="opt"><a href="#what">{{nav.what}}</a></li>
+          <li class="opt"><a href="#screens">{{nav.screens}}</a></li>
+          <li><a href="#install">{{nav.install}}</a></li>
+          <li class="opt"><a href="#docs">{{nav.docs}}</a></li>
+          <li><a class="hot" href="{{repo}}">GitHub</a></li>
+          {{languages}}
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="wrap hero">
+      <div>
+        <p class="kicker">{{hero.kicker}}</p>
+        <h1>{{hero.title}} <span>{{hero.claim}}</span></h1>
+        <p class="tag">{{hero.tag}}</p>
+        <p class="lead">{{hero.lead}}</p>
+        <p class="actions">
+          <a class="btn main" href="#install">{{hero.install}}</a>
+          <a class="btn" href="{{repo}}">{{hero.source}}</a>
+        </p>
+        <p class="fine">{{hero.note}}</p>
+      </div>
+      <div class="stone">{{stone}}</div>
+    </section>
+
+    <section class="wrap show" aria-label="{{show.label}}">
+      <figure>
+        <div class="stage">
+          <img class="window" src="{{base}}img/bureau.png" alt="{{show.desktop}}" width="1000" height="700">
+          <img class="phone" src="{{base}}img/android-accueil.png" alt="{{show.phone}}" width="540" height="1200">
+        </div>
+        <figcaption>{{show.caption}}</figcaption>
+      </figure>
+    </section>
+
+    <section class="band alt" id="what" aria-labelledby="what-h">
+      <div class="wrap">
+        <h2 class="sec-h" id="what-h">{{rune.0}}{{what.title}}</h2>
+        <p class="sec-p">{{what.intro}}</p>
+        <div class="cards">
+          <article class="card">
+            <h3>{{what.direct.title}}</h3>
+            <p>{{what.direct.text}}</p>
+            <p class="fact">{{what.direct.fact}}</p>
+          </article>
+          <article class="card">
+            <h3>{{what.crypto.title}}</h3>
+            <p>{{what.crypto.text}}</p>
+            <p class="fact">{{what.crypto.fact}}</p>
+          </article>
+          <article class="card">
+            <h3>{{what.trash.title}}</h3>
+            <p>{{what.trash.text}}</p>
+            <p class="fact">{{what.trash.fact}}</p>
+          </article>
+          <article class="card">
+            <h3>{{what.visible.title}}</h3>
+            <p>{{what.visible.text}}</p>
+            <p class="fact">{{what.visible.fact}}</p>
+          </article>
+          <article class="card">
+            <h3>{{what.vault.title}}</h3>
+            <p>{{what.vault.text}}</p>
+            <p class="fact">{{what.vault.fact}}</p>
+          </article>
+          <article class="card">
+            <h3>{{what.pairing.title}}</h3>
+            <p>{{what.pairing.text}}</p>
+            <p class="fact">{{what.pairing.fact}}</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="band" id="how" aria-labelledby="how-h">
+      <div class="wrap">
+        <h2 class="sec-h" id="how-h">{{rune.1}}{{how.title}}</h2>
+        <p class="sec-p">{{how.intro}}</p>
+        <ol class="steps">
+          <li>
+            <h3>{{how.start.title}}</h3>
+            <pre><code><span class="pr">$ </span>systemctl --user enable --now {{name}}d</code></pre>
+            <p>{{how.start.text}}</p>
+          </li>
+          <li>
+            <h3>{{how.code.title}}</h3>
+            <pre><code><span class="pr">$ </span>{{name}}ctl folder add docs ~/Documents
+<span class="pr">$ </span>{{name}}ctl pair --folder docs</code></pre>
+            <p>{{how.code.text}}</p>
+          </li>
+          <li>
+            <h3>{{how.scan.title}}</h3>
+            <pre><code><span class="pr">$ </span>{{name}}ctl pair '{{name}}://pair?…'
+<span class="pr">$ </span>{{name}}ctl folder add docs ~/Documents</code></pre>
+            <p>{{how.scan.text}}</p>
+          </li>
+        </ol>
+
+        <h3 class="sub-h">{{how.roles.title}}</h3>
+        <dl class="roles">
+          <div>
+            <dt>{{how.roles.trusted.title}}</dt>
+            <dd>{{how.roles.trusted.text}}</dd>
+          </div>
+          <div>
+            <dt>{{how.roles.hub.title}}</dt>
+            <dd>{{how.roles.hub.text}}</dd>
+          </div>
+          <div>
+            <dt>{{how.roles.untrusted.title}}</dt>
+            <dd>{{how.roles.untrusted.text}}</dd>
+          </div>
+        </dl>
+      </div>
+    </section>
+
+    <section class="band alt" id="screens" aria-labelledby="screens-h">
+      <div class="wrap">
+        <h2 class="sec-h" id="screens-h">{{rune.2}}{{screens.title}}</h2>
+        <p class="sec-p">{{screens.intro}}</p>
+
+        <div class="row">
+          <div>
+            <p class="fact">{{screens.desktop.fact}}</p>
+            <h3>{{screens.desktop.title}}</h3>
+            <p>{{screens.desktop.text}}</p>
+          </div>
+          <div class="plate">
+            <img src="{{base}}img/bureau-appairage.png" alt="{{screens.desktop.alt}}" width="1000" height="700" loading="lazy">
+          </div>
+        </div>
+
+        <div class="row flip">
+          <div>
+            <p class="fact">{{screens.panel.fact}}</p>
+            <h3>{{screens.panel.title}}</h3>
+            <p>{{screens.panel.text}}</p>
+          </div>
+          <div class="plate narrow">
+            <img src="{{base}}img/panneau-a-jour.png" alt="{{screens.panel.alt}}" width="460" height="620" loading="lazy">
+          </div>
+        </div>
+
+        <div class="row">
+          <div>
+            <p class="fact">{{screens.android.fact}}</p>
+            <h3>{{screens.android.title}}</h3>
+            <p>{{screens.android.text}}</p>
+          </div>
+          <div class="plate pair">
+            <img src="{{base}}img/android-dossier.png" alt="{{screens.android.folder}}" width="540" height="1200" loading="lazy">
+            <img src="{{base}}img/android-reglages.png" alt="{{screens.android.settings}}" width="540" height="1200" loading="lazy">
+          </div>
+        </div>
+
+        <div class="row flip">
+          <div>
+            <p class="fact">{{screens.terminal.fact}}</p>
+            <h3>{{screens.terminal.title}}</h3>
+            <p>{{screens.terminal.text}}</p>
+          </div>
+          <pre><code><span class="pr">$ </span>{{name}}ctl status                 <span class="cm"># {{screens.terminal.status}}</span>
+<span class="pr">$ </span>{{name}}ctl conflicts docs         <span class="cm"># {{screens.terminal.conflicts}}</span>
+<span class="pr">$ </span>{{name}}ctl confirm-deletions docs <span class="cm"># {{screens.terminal.deletions}}</span>
+<span class="pr">$ </span>{{name}}ctl device remove phone    <span class="cm"># {{screens.terminal.remove}}</span>
+<span class="pr">$ </span>{{name}}ctl ui                     <span class="cm"># {{screens.terminal.ui}}</span></code></pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="band" id="rules" aria-labelledby="rules-h">
+      <div class="wrap">
+        <h2 class="sec-h" id="rules-h">{{rune.3}}{{rules.title}}</h2>
+        <p class="sec-p">{{rules.intro}}</p>
+        <ul class="rules">
+          <li>{{rules.trash}}</li>
+          <li>{{rules.conflict}}</li>
+          <li>{{rules.mount}}</li>
+          <li>{{rules.mass}}</li>
+          <li>{{rules.visible}}</li>
+          <li>{{rules.vault}}</li>
+        </ul>
+        <p class="not"><strong>{{rules.not.title}}</strong> {{rules.not.text}}</p>
+      </div>
+    </section>
+
+    <section class="band alt" id="install" aria-labelledby="install-h">
+      <div class="wrap">
+        <h2 class="sec-h" id="install-h">{{rune.4}}{{install.title}}</h2>
+        <p class="sec-p">{{install.intro}}</p>
+        <article class="way">
+          <div>
+            <h3>{{install.arch.title}}</h3>
+            <ul class="files">
+              <li><a href="{{files}}/{{name}}-{{version}}-1-x86_64.pkg.tar.zst">{{name}}-{{version}}-1-x86_64.pkg.tar.zst</a> {{install.arch.daemon}}</li>
+              <li><a href="{{files}}/{{name}}-desktop-{{version}}-1-x86_64.pkg.tar.zst">{{name}}-desktop-{{version}}-1-x86_64.pkg.tar.zst</a> {{install.arch.desktop}}</li>
+            </ul>
+            <p>{{install.arch.note}}</p>
+          </div>
+          <pre><code><span class="pr">$ </span>sudo pacman -U {{name}}-*.pkg.tar.zst
+<span class="pr">$ </span>systemctl --user enable --now {{name}}d</code></pre>
+        </article>
+        <article class="way">
+          <div>
+            <h3>{{install.linux.title}}</h3>
+            <ul class="files">
+              <li><a href="{{files}}/{{name}}-{{version}}-linux-amd64.tar.gz">{{name}}-{{version}}-linux-amd64.tar.gz</a> {{install.linux.amd64}}</li>
+              <li><a href="{{files}}/{{name}}-{{version}}-linux-arm64.tar.gz">{{name}}-{{version}}-linux-arm64.tar.gz</a> {{install.linux.arm64}}</li>
+            </ul>
+            <p>{{install.linux.note}}</p>
+          </div>
+          <pre><code><span class="pr">$ </span>tar xzf {{name}}-{{version}}-linux-amd64.tar.gz  <span class="cm"># {{install.linux.other}}</span>
+<span class="pr">$ </span>cd {{name}}-{{version}}-linux-amd64
+<span class="pr">$ </span>sudo install -m755 {{name}}d {{name}}ctl /usr/local/bin/
+<span class="pr">$ </span>mkdir -p ~/.config/systemd/user
+<span class="pr">$ </span>sed 's|/usr/bin/{{name}}d|/usr/local/bin/{{name}}d|' {{name}}d.service \
+    &gt; ~/.config/systemd/user/{{name}}d.service
+<span class="pr">$ </span>systemctl --user daemon-reload
+<span class="pr">$ </span>systemctl --user enable --now {{name}}d</code></pre>
+        </article>
+        <article class="way">
+          <div>
+            <h3>{{install.source.title}}</h3>
+            <p>{{install.source.text}}</p>
+            <p>{{install.source.note}}</p>
+          </div>
+          <pre><code><span class="pr">$ </span>git clone {{repo}}
+<span class="pr">$ </span>cd {{name}}
+<span class="pr">$ </span>make build        <span class="cm"># {{install.source.build}}</span>
+<span class="pr">$ </span>make desktop      <span class="cm"># {{install.source.desktop}}</span>
+<span class="pr">$ </span>make android-apk  <span class="cm"># {{install.source.android}}</span></code></pre>
+        </article>
+      </div>
+    </section>
+
+    <section class="band" id="docs" aria-labelledby="docs-h">
+      <div class="wrap">
+        <h2 class="sec-h" id="docs-h">{{rune.5}}{{docs.title}}</h2>
+        <p class="sec-p">{{docs.intro}}</p>
+        <ul class="docs">
+          <li><a href="{{blob}}/README.md"><b>README.md</b><span>{{docs.readme}}</span></a></li>
+          <li><a href="{{blob}}/SPEC.md"><b>SPEC.md</b><span>{{docs.spec}}</span></a></li>
+          <li><a href="{{blob}}/docs/CRYPTO.md"><b>docs/CRYPTO.md</b><span>{{docs.crypto}}</span></a></li>
+          <li><a href="{{blob}}/docs/PROTOCOL.md"><b>docs/PROTOCOL.md</b><span>{{docs.protocol}}</span></a></li>
+          <li><a href="{{blob}}/docs/DECISIONS.md"><b>docs/DECISIONS.md</b><span>{{docs.decisions}}</span></a></li>
+          <li><a href="{{blob}}/docs/UNTRUSTED-NODE.md"><b>docs/UNTRUSTED-NODE.md</b><span>{{docs.untrusted}}</span></a></li>
+          <li><a href="{{blob}}/docs/HUB.md"><b>docs/HUB.md</b><span>{{docs.hub}}</span></a></li>
+          <li><a href="{{blob}}/docs/ANDROID.md"><b>docs/ANDROID.md</b><span>{{docs.android}}</span></a></li>
+          <li><a href="{{blob}}/docs/API.md"><b>docs/API.md</b><span>{{docs.api}}</span></a></li>
+          <li><a href="{{blob}}/docs/ACCEPTANCE.md"><b>docs/ACCEPTANCE.md</b><span>{{docs.acceptance}}</span></a></li>
+          <li><a href="{{blob}}/docs/DEPENDENCIES.md"><b>docs/DEPENDENCIES.md</b><span>{{docs.dependencies}}</span></a></li>
+          <li><a href="{{blob}}/CHANGELOG.md"><b>CHANGELOG.md</b><span>{{docs.changelog}}</span></a></li>
+        </ul>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <div class="wrap">
+      <p>{{foot.left}}</p>
+      <p>{{foot.right}}</p>
+    </div>
+  </footer>
+</body>
+
+</html>

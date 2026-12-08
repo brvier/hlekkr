@@ -1056,3 +1056,33 @@ Sessions (§3, §5):
   a picture of each view.
 - Qt is LGPL-3.0, linked dynamically and not shipped on Linux (`docs/DEPENDENCIES.md`).
 - Still to come: a tray icon, then what macOS and Windows need on the daemon's side.
+
+## D56. Website: one static page per language, built from the repository (2026-12-08)
+
+- Requested: the product's website, to be served at `hlekkr.rvier.fr`.
+- `site/` holds one page, in English at the root and in French under `/fr/`. `site/build.js`
+  (node, no dependency; `make site`) writes it into `site/dist` from one template
+  (`site/src/index.html`) and one catalog of strings per language (`site/i18n`), as the panel
+  does. The reader changes language with a link: nothing redirects them.
+- What the page says about the project is read where it is written, so that nothing has to be
+  kept in step by hand: the name in `core/brand`, the version and its day in `CHANGELOG.md` (the
+  download links follow the latest release, with no version to bump), the pictures in
+  `docs/img`, which are the README's, of a group where all is well.
+- It says what the README says and no more, the limits included: unaudited, Android acceptance
+  run on an emulator only, no APK published yet.
+- A sibling of the author's site: dark Gruvbox only, the icon's stone with its ring of runes
+  turning slowly, mono labels. Each of the six sections starts with one rune of the name, in
+  order. The runes are drawn, not typed: `docs/img/icon.py` also writes `pierre.svg` (the stone
+  without its tile) and `runes.svg` (one symbol per letter of the name) from the icon's
+  geometry, and the page includes them. No font is needed for them, and none is loaded for the
+  text either: the page uses the reader's own.
+- The page runs no script, sets no cookie and loads nothing from another site; the commands it
+  shows are copied by hand. French punctuation gets its non-breaking spaces from `build.js`,
+  the catalogs are written with plain ones.
+- `site/src/card.png` is the picture shown when a link to the site is shared. `make site-card`
+  draws it again with Chromium from `site/src/card.html`; it is committed, so that building the
+  site needs no browser.
+- `site/tests` is part of `make check`: the same strings in every language, each one shown,
+  none with markup where an attribute takes it, every link inside the site leading somewhere,
+  nothing loaded from elsewhere, the version of the changelog, and the name written nowhere in
+  `site/`.

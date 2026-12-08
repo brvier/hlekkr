@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="{{lang}}">
+<!-- The picture a link to the site shows when it is shared: card.js draws it
+     into card.png, 1200 by 630, from this page. -->
+
+<head>
+  <meta charset="UTF-8">
+  <title>{{meta.card}}</title>
+  <style>
+    html, body { margin: 0; width: 1200px; height: 630px; overflow: hidden; }
+    body { box-sizing: border-box; display: grid; grid-template-columns: minmax(0, 1fr) 410px; align-items: center; gap: 48px; padding: 0 76px; background: #282828; color: #ebdbb2; font-family: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    p, h1 { margin: 0; }
+    .host { font: 700 27px/1 "JetBrains Mono", "Fira Code", ui-monospace, monospace; color: #a89984; margin-bottom: 36px; }
+    h1 { font-size: 60px; font-weight: 800; line-height: 1.07; letter-spacing: -.03em; margin-bottom: 30px; }
+    h1 span { display: block; color: #fe8019; }
+    .tag { font: 500 24px/1.45 "JetBrains Mono", "Fira Code", ui-monospace, monospace; color: #fabd2f; }
+    svg { display: block; width: 410px; height: 410px; }
+  </style>
+</head>
+
+<body>
+  <div>
+    <p class="host">{{host}}</p>
+    <h1>{{hero.title}} <span>{{hero.claim}}</span></h1>
+    <p class="tag">{{hero.tag}}</p>
+  </div>
+  {{stone}}
+</body>
+
+</html>

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Draws the app icon (D48, D51): docs/img/icone.svg, docs/img/logo.svg and the three
 layers of the Android adaptive icon, from one geometry, so that they stay identical.
+The website (D56) takes its stone and its runes from the same geometry:
+docs/img/pierre.svg and docs/img/runes.svg.
 
 Run from the repository root: `make icon`. The runes spell the project name, read
 from core/brand (the only place it is written), with the app's table (ui/Theme.kt).
@@ -162,26 +164,71 @@ def svg_links(scale):
             f'stroke-width="{f(W)}" stroke-linecap="round">\n{paths}  </g>\n')
 
 
+def svg_glow(k):
+    return (f'    <radialGradient id="glow" cx="256" cy="256" r="{f(k * GLOW_R)}" gradientUnits="userSpaceOnUse">'
+            f'<stop offset="0" stop-color="{ORANGE}" stop-opacity="0.30"/>'
+            f'<stop offset="1" stop-color="{ORANGE}" stop-opacity="0"/></radialGradient>\n')
+
+
+def svg_stone_body(k, indent, ring_class=""):
+    """The stone in a 512 box: its two circles, the glow and the rune ring."""
+    ring = "".join('<path transform="rotate(%s 256 256)" d="%s"/>' % (f(a), d) for a, d in rune_ring(256, 256, k))
+    cls = f' class="{ring_class}"' if ring_class else ""
+    return (f'{indent}<circle cx="256" cy="256" r="{f(k * R_OUT)}" fill="{STONE}" stroke="{LINE}" stroke-width="{f(k * RING_W)}"/>\n'
+            f'{indent}<circle cx="256" cy="256" r="{f(k * R_IN)}" fill="none" stroke="{LINE}" stroke-width="{f(k * RING_W)}"/>\n'
+            f'{indent}<circle cx="256" cy="256" r="{f(k * GLOW_R)}" fill="url(#glow)"/>\n'
+            f'{indent}<g{cls} fill="none" stroke="{RUNE}" stroke-width="{f(k * RUNE_S)}" stroke-linecap="round" '
+            f'stroke-linejoin="round">{ring}</g>\n')
+
+
 def svg_tile():
     k = 512 / 72.0  # the 72 dp a launcher shows fill the 512 tile
-    ring = "".join('<path transform="rotate(%s 256 256)" d="%s"/>' % (f(a), d) for a, d in rune_ring(256, 256, k))
     return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <!-- The app icon (D48, D51), drawn by icon.py with the Android layers: the logo's
        chain on the rune stone of the author's site, the name in runes between its two
        circles, an orange glow. Gruvbox colors. -->
   <defs>
 {LINK_GRADIENTS}
-    <radialGradient id="glow" cx="256" cy="256" r="{f(k * GLOW_R)}" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="{ORANGE}" stop-opacity="0.30"/><stop offset="1" stop-color="{ORANGE}" stop-opacity="0"/></radialGradient>
-    <clipPath id="tile"><rect width="512" height="512" rx="112"/></clipPath>
+{svg_glow(k)}    <clipPath id="tile"><rect width="512" height="512" rx="112"/></clipPath>
   </defs>
   <g clip-path="url(#tile)">
     <rect width="512" height="512" fill="{TILE}"/>
-    <circle cx="256" cy="256" r="{f(k * R_OUT)}" fill="{STONE}" stroke="{LINE}" stroke-width="{f(k * RING_W)}"/>
-    <circle cx="256" cy="256" r="{f(k * R_IN)}" fill="none" stroke="{LINE}" stroke-width="{f(k * RING_W)}"/>
-    <circle cx="256" cy="256" r="{f(k * GLOW_R)}" fill="url(#glow)"/>
-    <g fill="none" stroke="{RUNE}" stroke-width="{f(k * RUNE_S)}" stroke-linecap="round" stroke-linejoin="round">{ring}</g>
-  </g>
+{svg_stone_body(k, "    ")}  </g>
 {svg_links(LINK_SCALE * k)}</svg>
+'''
+
+
+def svg_stone():
+    k = 512 / 72.0  # the same scale as the tile: the stone fills the box
+    return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- The icon's stone without its tile, for the website (D56): the name in runes
+       between two circles, in a group of its own (class "ring") that a page can turn,
+       the orange glow and the logo's chain. Drawn by icon.py. -->
+  <defs>
+{LINK_GRADIENTS}
+{svg_glow(k)}  </defs>
+{svg_stone_body(k, "  ", "ring")}{svg_links(LINK_SCALE * k)}</svg>
+'''
+
+
+def svg_runes():
+    """One symbol per letter of the name, as the rune the ring draws for it."""
+    name = brand_name()
+    runes(name)  # stops on a rune that has no glyph
+    m = RUNE_S  # room for the stroke and its round ends
+    box = "%s %s %s %s" % (f(-RUNE_W / 2 - m), f(-RUNE_H / 2 - m), f(RUNE_W + 2 * m), f(RUNE_H + 2 * m))
+    symbols = []
+    for c in dict.fromkeys(name.lower()):
+        if c not in FUTHARK:
+            continue
+        d = "".join("M" + " L".join("%s,%s" % (f(u * RUNE_W / 2), f(v * RUNE_H / 2)) for u, v in line)
+                    for line in GLYPHS[FUTHARK[c]])
+        symbols.append(f'  <symbol id="rune-{c}" viewBox="{box}"><path fill="none" stroke="currentColor" '
+                       f'stroke-width="{f(RUNE_S)}" stroke-linecap="round" stroke-linejoin="round" d="{d}"/></symbol>\n')
+    return f'''<svg xmlns="http://www.w3.org/2000/svg">
+  <!-- The runes of the name, one symbol per letter (rune-<letter>), in the color of the
+       text around them: the website's headings (D56). Drawn by icon.py. -->
+{"".join(symbols)}</svg>
 '''
 
 
@@ -295,6 +342,8 @@ def vd_monochrome():
 FILES = {
     os.path.join(IMG, "icone.svg"): svg_tile,
     os.path.join(IMG, "logo.svg"): svg_logo,
+    os.path.join(IMG, "pierre.svg"): svg_stone,
+    os.path.join(IMG, "runes.svg"): svg_runes,
     os.path.join(DRAWABLE, "ic_launcher_background.xml"): vd_background,
     os.path.join(DRAWABLE, "ic_launcher_foreground.xml"): vd_foreground,
     os.path.join(DRAWABLE, "ic_launcher_monochrome.xml"): vd_monochrome,

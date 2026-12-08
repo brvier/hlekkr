@@ -35,3 +35,17 @@ translated to Go), `ncruces/julianday`, `golang.org/x/sys`.
 The platform provides the rest: `NsdManager` (local discovery), `ConnectivityManager` (metered
 network or not), the Keystore (secrets, `docs/CRYPTO.md` §1). No Android library does cryptography
 for the core: TLS, signatures and encryption stay in the Go core.
+
+## Desktop application
+
+| Library | Reason | Rejected alternative |
+|---|---|---|
+| Qt 6: Core, Gui, Network, Qml, Quick, Quick Controls 2 (Material style), Quick Shapes, Quick Dialogs | the window and its link to the daemon's socket, on Linux, macOS and Windows with one code (D55); `qt6-base` and `qt6-declarative` on Arch | Wails, Flutter, Compose Multiplatform, Fyne (D55) |
+
+Qt is LGPL-3.0 and linked dynamically. On Linux it is the system's, and the package only depends
+on it. A build for macOS or Windows would carry Qt's libraries: its license texts go with them,
+and the libraries stay replaceable files.
+
+Nothing else: no icon font (the icons are drawn), no QR code library (the daemon sends the
+matrix), no HTTP library (one request per connection on the local socket). The way it follows
+the Omarchy theme is adapted from Omacut, under its MIT license: `desktop/THIRD-PARTY.md`.

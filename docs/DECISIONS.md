@@ -1050,4 +1050,9 @@ Sessions (§3, §5):
   device without a screen). One thing more, for a computer that joins a group: using the
   string of a code shown by another device (`POST /pairing/use`).
 - Leaving the pairing view cancels the code it shows.
+- Packaged apart, as `hlekkr-desktop`, from the same PKGBUILD: a machine without a screen
+  installs the daemon without Qt. It brings the launcher entry and the icon. The CI runs the
+  desktop tests in its Arch job, whose Qt is the one the application is written for, and keeps
+  a picture of each view.
+- Qt is LGPL-3.0, linked dynamically and not shipped on Linux (`docs/DEPENDENCIES.md`).
 - Still to come: a tray icon, then what macOS and Windows need on the daemon's side.

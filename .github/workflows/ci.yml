@@ -75,14 +75,18 @@ jobs:
           path: out/*.tar.gz
           if-no-files-found: error
 
+  # Arch has the Qt the desktop application is written for (Ubuntu's is too
+  # old): its tests run here, before the packages are built.
   arch:
-    name: Arch package
+    name: Desktop tests, Arch packages
     runs-on: ubuntu-24.04
     container: archlinux:base-devel
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
-      - name: Install git
-        run: pacman -Syu --noconfirm --needed git
+      # Qt comes from pacman here because makepkg runs with -d below. The font
+      # is for the window the tests load: the image has none.
+      - name: Install git and Qt
+        run: pacman -Syu --noconfirm --needed git qt6-base qt6-declarative ttf-dejavu
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -92,9 +96,18 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - name: Desktop tests
+        run: GRAB_DIR="$PWD/views" make desktop-test
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-views
+          path: views/*.png
+          if-no-files-found: error
       - name: Build
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          # Not for the source archive, which takes every file git does not ignore.
+          rm -rf views
           make dist
           cp dist/hlekkr-*.tar.gz packaging/arch/
           # makepkg refuses to run as root. The tests ran in the check job.
@@ -102,7 +115,10 @@ jobs:
           chown -R builder packaging/arch
           cd packaging/arch
           sudo -H -u builder env "PATH=$PATH" makepkg -f -d --nocheck
-          pacman -Qlp hlekkr-*.pkg.tar.zst | grep -q '/usr/bin/hlekkrd$'
+          # The debug symbols are of no use without the machine that built them.
+          rm -f hlekkr-debug-*.pkg.tar.zst
+          pacman -Qlp hlekkr-[0-9]*.pkg.tar.zst | grep -q '/usr/bin/hlekkrd$'
+          pacman -Qlp hlekkr-desktop-[0-9]*.pkg.tar.zst | grep -q '/usr/bin/hlekkr$'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: arch

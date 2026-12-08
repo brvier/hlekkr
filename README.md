@@ -27,7 +27,7 @@ them, untrusted node that keeps encrypted copies (recovery sheet, restore), hub 
 outside (Raspberry Pi, `linux/arm64`), pairing by QR code or by string, group of devices with signed
 announcements and revocations, discovery on the local network, local firewall traversal (ufw) with
 no rule to add, problems of each device visible from the others (a headless hub is monitored from
-the laptop), Omarchy panel, desktop notifications.
+the laptop), Omarchy panel, desktop application, desktop notifications.
 
 ## Building
 
@@ -38,6 +38,13 @@ make check        # go vet + tests
 ```
 
 Go 1.27 or newer; no system dependency (no cgo).
+
+Desktop application (Qt 6 with `qmake6`: `qt6-base` and `qt6-declarative` on Arch):
+
+```sh
+make desktop       # desktop/build/hlekkr
+make desktop-test  # its tests, without a display
+```
 
 Android application (Android SDK and NDK, `gomobile`):
 
@@ -52,6 +59,9 @@ make dist && cp dist/hlekkr-*.tar.gz packaging/arch/ && (cd packaging/arch && ma
 systemctl --user enable --now hlekkrd
 journalctl --user -u hlekkrd -f       # structured logs
 ```
+
+Two packages come out of it: `hlekkr` (the daemon, `hlekkrctl`, the panel) and `hlekkr-desktop`
+(the window, which needs Qt). A machine without a screen takes the first one only.
 
 Without a package: `make build`, then `bin/hlekkrd &`. The configuration is created in
 `~/.config/hlekkr/config.toml`; by default the daemon listens on port 22100 on all interfaces and
@@ -118,6 +128,21 @@ until it restarts.
 
 ![Panel](docs/img/panneau.png)
 
+## Desktop application
+
+`hlekkr` (package `hlekkr-desktop`) opens a window on what the daemon knows. On the left, its
+problems with their actions, the folders offered to this computer, its folders and the devices of
+the group; on the right, the one that is chosen and what can be done about it: create a folder,
+share it, suspend it, stop synchronizing it, accept an offered folder, pair a device with a QR
+code, adopt a headless device, join the group of a device that shows a code, remove a device from
+the group.
+
+It talks to the daemon's local API on its socket and needs no other program; the daemon
+synchronizes with or without it. On Omarchy it follows the current theme. `--socket PATH` names
+another daemon's socket, `--language fr` or `en` another language than the desktop's.
+
+![Desktop application](docs/img/bureau.png)
+
 ## Terminal interface
 
 `hlekkrctl ui` opens the same management full screen in a terminal, also over SSH on the hub or a
@@ -172,4 +197,6 @@ if it differs from that of `hlekkrctl` (package updated without restarting the d
 
 MIT: see [`LICENSE`](LICENSE). Third-party components contained in the binaries keep their license:
 [`NOTICES`](NOTICES) for the Go modules (`make notices`), the application's Réglages, Licences
-(Settings, Licenses) screen for the Android libraries.
+(Settings, Licenses) screen for the Android libraries,
+[`desktop/THIRD-PARTY.md`](desktop/THIRD-PARTY.md) for the desktop application. That one uses the
+system's Qt (LGPL-3.0) and does not contain it.

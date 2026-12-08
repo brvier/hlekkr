@@ -345,6 +345,8 @@ private slots:
         QTRY_VERIFY(daemon.online());
 
         const QString grabs = qEnvironmentVariable("GRAB_DIR");
+        if (!grabs.isEmpty())
+            QVERIFY(QDir().mkpath(grabs));
         auto show = [&](const QString &view, const QString &id, const QString &file) {
             QVERIFY(QMetaObject::invokeMethod(window, "choose", Q_ARG(QVariant, view), Q_ARG(QVariant, id)));
             QTest::qWait(250);

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Hlekkr
+Comment=Folders synchronized between your devices
+Comment[fr]=Vos dossiers, synchronisés entre vos appareils
+Exec=hlekkr
+Icon=hlekkr
+Terminal=false
+Categories=Network;FileTransfer;
+StartupWMClass=hlekkr

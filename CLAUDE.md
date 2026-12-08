@@ -9,8 +9,8 @@ construction: `docs/CRYPTO.md`, to be changed **before** the code it describes.
 - `make check`: `go vet` + `go test ./...` + tests of the panel model (`node --test
   shell/tests/`); must pass before every commit.
 - `make e2e`: acceptance run with real daemons (`test/e2e`), `make e2e-big` with a 2 GiB file.
-- `make dist`, then `makepkg -d` in `packaging/arch/`: Arch package (`-d` because Go comes from
-  mise, not from pacman).
+- `make dist`, then `makepkg -d` in `packaging/arch/`: Arch packages `hlekkr` and
+  `hlekkr-desktop` (`-d` because Go comes from mise, not from pacman).
 - Panel: `omarchy plugin validate shell/`; `/usr/lib/qt6/bin/qmllint` (the one in `/usr/bin` is
   the silent Qt 5 version).
 - `make sim SEEDS=1000`: multi-node simulation bench.

@@ -1,34 +1,41 @@
 # Maintainer: Benoît HERVIER
 #
+# Two packages from one build: hlekkr (daemon, CLI, Omarchy panel) and
+# hlekkr-desktop (the Qt Quick application), so that a machine without a
+# screen does not pull Qt.
+#
 # Local build (-d: Go may come from mise rather than pacman):
 #   make dist && cp dist/hlekkr-*.tar.gz packaging/arch/ && cd packaging/arch && makepkg -si -d
-pkgname=hlekkr
+pkgbase=hlekkr
+pkgname=('hlekkr' 'hlekkr-desktop')
 pkgver=0.11.0
 pkgrel=1
 pkgdesc="Peer-to-peer folder sync with post-quantum encryption"
 arch=('x86_64' 'aarch64')
 license=('MIT')
-depends=('glibc')
-makedepends=('go>=1.27')
-optdepends=('libnotify: desktop notifications (notify-send)'
-            'wl-clipboard: copy the pairing string from the panel')
-source=("$pkgname-$pkgver.tar.gz")
+makedepends=('go>=1.27' 'qt6-base' 'qt6-declarative')
+source=("$pkgbase-$pkgver.tar.gz")
 sha256sums=('SKIP')
 
 build() {
-  cd "$pkgname-$pkgver"
+  cd "$pkgbase-$pkgver"
   export CGO_ENABLED=0
   export GOFLAGS="-buildmode=pie -trimpath -mod=readonly -modcacherw"
   go build -ldflags "-s -w -X hlekkr/core/brand.Version=$pkgver" -o bin/ ./cmd/hlekkrd ./cmd/hlekkrctl
+  VERSION=$pkgver desktop/bin/build
 }
 
 check() {
-  cd "$pkgname-$pkgver"
+  cd "$pkgbase-$pkgver"
   go test ./core/... ./cmd/... ./internal/...
 }
 
-package() {
-  cd "$pkgname-$pkgver"
+package_hlekkr() {
+  depends=('glibc')
+  optdepends=('libnotify: desktop notifications (notify-send)'
+              'wl-clipboard: copy the pairing string from the panel'
+              'hlekkr-desktop: a window to manage folders and devices')
+  cd "$pkgbase-$pkgver"
   install -Dm755 bin/hlekkrd "$pkgdir/usr/bin/hlekkrd"
   install -Dm755 bin/hlekkrctl "$pkgdir/usr/bin/hlekkrctl"
   install -Dm644 packaging/hlekkrd.service "$pkgdir/usr/lib/systemd/user/hlekkrd.service"
@@ -46,4 +53,16 @@ package() {
   install -dm755 "$pkgdir/usr/share/$pkgname/shell/i18n"
   install -m644 shell/manifest.json shell/*.qml shell/Model.js "$pkgdir/usr/share/$pkgname/shell/"
   install -m644 shell/i18n/*.json "$pkgdir/usr/share/$pkgname/shell/i18n/"
+}
+
+package_hlekkr-desktop() {
+  pkgdesc="Desktop application of Hlekkr: folders, devices and pairing in a window"
+  depends=('hlekkr' 'qt6-base' 'qt6-declarative')
+  optdepends=('qt6-wayland: a native Wayland window')
+  cd "$pkgbase-$pkgver"
+  install -Dm755 desktop/build/hlekkr "$pkgdir/usr/bin/hlekkr"
+  install -Dm644 packaging/hlekkr.desktop "$pkgdir/usr/share/applications/hlekkr.desktop"
+  install -Dm644 docs/img/icone.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/hlekkr.svg"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 desktop/THIRD-PARTY.md "$pkgdir/usr/share/licenses/$pkgname/THIRD-PARTY.md"
 }

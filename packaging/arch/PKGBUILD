@@ -20,7 +20,9 @@ sha256sums=('SKIP')
 build() {
   cd "$pkgbase-$pkgver"
   export CGO_ENABLED=0
-  export GOFLAGS="-buildmode=pie -trimpath -mod=readonly -modcacherw"
+  # -buildvcs=false: the source is an archive. A repository around the build
+  # folder is not its history, and go stops when it cannot read one.
+  export GOFLAGS="-buildmode=pie -trimpath -mod=readonly -modcacherw -buildvcs=false"
   go build -ldflags "-s -w -X hlekkr/core/brand.Version=$pkgver" -o bin/ ./cmd/hlekkrd ./cmd/hlekkrctl
   VERSION=$pkgver desktop/bin/build
 }

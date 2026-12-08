@@ -72,7 +72,9 @@ fuzz:
 		done; \
 	done
 
+# The folder of the AAR is not in a fresh clone: git keeps no empty folder.
 android-aar:
+	mkdir -p android/app/libs
 	ANDROID_HOME=$(ANDROID_HOME) ANDROID_NDK_HOME=$(ANDROID_NDK_HOME) \
 		gomobile bind -target=android/arm64,android/amd64 -androidapi 30 -javapkg fr.rvier.hlekkr.core \
 		-ldflags '$(LDFLAGS)' -o android/app/libs/hlekkr.aar ./mobile

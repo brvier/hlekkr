@@ -1,0 +1,32 @@
+{
+  "state": "warning",
+  "name": "bureau",
+  "version": "0.0.0",
+  "deviceId": "BURE-AU1A-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH-IIII-JJJJ-KKKK-LLLL",
+  "folders": 2,
+  "devices": 3,
+  "problems": [
+    {
+      "level": "warning",
+      "kind": "conflict",
+      "folder": "documents-k3x9a",
+      "name": "notes.md.conflict-phone",
+      "message": "deux versions de notes.md",
+      "action": "resolve-conflict"
+    },
+    {
+      "level": "error",
+      "kind": "vault-tampered",
+      "device": "NOEU-D4AA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH-IIII-JJJJ-KKKK-LLLL",
+      "message": "un bloc ne correspond pas",
+      "action": "dismiss"
+    }
+  ],
+  "offered": [
+    {
+      "id": "photos-7hq2m",
+      "label": "Photos",
+      "device": "PHON-E2AA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH-IIII-JJJJ-KKKK-LLLL"
+    }
+  ]
+}

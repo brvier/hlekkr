@@ -1,0 +1,14 @@
+<RCC>
+    <qresource prefix="/">
+        <file>Main.qml</file>
+        <file>Glyph.qml</file>
+        <file>Icons.js</file>
+        <file>Requests.js</file>
+        <!-- Shared with the Omarchy panel: one model, one set of texts. -->
+        <file alias="Model.js">../../shell/Model.js</file>
+        <file alias="i18n/panel/fr.json">../../shell/i18n/fr.json</file>
+        <file alias="i18n/panel/en.json">../../shell/i18n/en.json</file>
+        <file>i18n/fr.json</file>
+        <file>i18n/en.json</file>
+    </qresource>
+</RCC>

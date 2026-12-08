@@ -1,0 +1,365 @@
+#include <QDir>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QQmlApplicationEngine>
+#include <QQmlError>
+#include <QQuickStyle>
+#include <QQuickWindow>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QtTest>
+
+#include "app.h"
+
+// A daemon that answers what a test tells it to, on a local socket like the
+// real one, and remembers what it was asked.
+class FakeDaemon : public QObject {
+public:
+    struct Hit {
+        QByteArray method, path, body;
+    };
+
+    explicit FakeDaemon(const QString &path) {
+        connect(&m_server, &QLocalServer::newConnection, this, [this] {
+            while (QLocalSocket *socket = m_server.nextPendingConnection()) {
+                connect(socket, &QLocalSocket::readyRead, this, [this, socket] { read(socket); });
+                connect(socket, &QLocalSocket::disconnected, this, [this, socket] {
+                    m_followers.removeAll(socket);
+                    m_buffers.remove(socket);
+                    socket->deleteLater();
+                });
+            }
+        });
+        m_server.listen(path);
+    }
+
+    bool listening() const { return m_server.isListening(); }
+    bool followed() const { return !m_followers.isEmpty(); }
+
+    // route is "GET /status".
+    void reply(const QByteArray &route, const QByteArray &json, int status = 200) { m_replies[route] = {status, json}; }
+
+    int count(const QByteArray &route) const {
+        int n = 0;
+        for (const Hit &hit : hits)
+            if (hit.method + ' ' + hit.path == route)
+                n++;
+        return n;
+    }
+
+    // publish sends an event to whoever follows them.
+    void publish(const QByteArray &event) {
+        for (QLocalSocket *socket : std::as_const(m_followers)) {
+            socket->write(event + "\n");
+            socket->flush();
+        }
+    }
+
+    QList<Hit> hits;
+
+private:
+    void read(QLocalSocket *socket) {
+        QByteArray &buffer = m_buffers[socket];
+        buffer += socket->readAll();
+        const qsizetype end = buffer.indexOf("\r\n\r\n");
+        if (end < 0)
+            return;
+        const QList<QByteArray> lines = buffer.left(end).split('\n');
+        qsizetype length = 0;
+        for (const QByteArray &line : lines)
+            if (line.toLower().startsWith("content-length:"))
+                length = line.mid(15).trimmed().toLongLong();
+        if (buffer.size() < end + 4 + length)
+            return;
+        const QList<QByteArray> first = lines.value(0).trimmed().split(' ');
+        const Hit hit{first.value(0), first.value(1), buffer.mid(end + 4, length)};
+        hits.append(hit);
+        buffer.clear();
+
+        if (hit.path.startsWith("/events")) {
+            socket->write("HTTP/1.0 200 OK\r\nContent-Type: application/x-ndjson\r\n\r\n");
+            socket->flush();
+            m_followers.append(socket);
+            return;
+        }
+        const auto answer = m_replies.value(hit.method + ' ' + hit.path, {404, "{\"error\":\"introuvable\"}"});
+        socket->write("HTTP/1.0 " + QByteArray::number(answer.first) + " -\r\nContent-Type: application/json\r\n\r\n"
+                      + answer.second);
+        socket->disconnectFromServer();
+    }
+
+    QHash<QByteArray, QPair<int, QByteArray>> m_replies;
+    QHash<QLocalSocket *, QByteArray> m_buffers;
+    QList<QLocalSocket *> m_followers;
+    // Last, so that it goes first: closing its connections still reaches the
+    // lists above.
+    QLocalServer m_server;
+};
+
+// Made-up devices and folders (fixtures/): a computer, its phone, a hub and a
+// node that is not trusted. They are files rather than text in here: moc
+// loses the test class behind raw strings.
+static const char PHONE[] = "PHON-E2AA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH-IIII-JJJJ-KKKK-LLLL";
+
+static QByteArray json(const QJsonObject &object) {
+    return QJsonDocument(object).toJson(QJsonDocument::Compact);
+}
+
+static void world(FakeDaemon &fake) {
+    for (const char *part : {"status", "folders", "devices"}) {
+        QFile file(QStringLiteral(":/fixtures/%1.json").arg(QLatin1String(part)));
+        const bool opened = file.open(QIODevice::ReadOnly);
+        Q_ASSERT(opened);
+        fake.reply(QByteArray("GET /") + part, file.readAll());
+    }
+}
+
+class DesktopTests : public QObject {
+    Q_OBJECT
+
+private slots:
+    void initTestCase() { QQuickStyle::setStyle("Material"); }
+
+    void overviewLoads() {
+        QTemporaryDir dir;
+        FakeDaemon fake(dir.filePath("api.sock"));
+        QVERIFY(fake.listening());
+        world(fake);
+
+        Daemon daemon(dir.filePath("api.sock"));
+        QVERIFY(!daemon.loaded());
+        QTRY_VERIFY(daemon.online());
+        QVERIFY(daemon.loaded());
+        QCOMPARE(daemon.overview().value("status").toObject().value("name").toString(), QString("bureau"));
+        QCOMPARE(daemon.overview().value("folders").toArray().size(), 2);
+        QCOMPARE(daemon.overview().value("devices").toArray().size(), 3);
+    }
+
+    void offlineWithoutDaemon() {
+        QTemporaryDir dir;
+        Daemon daemon(dir.filePath("absent.sock"));
+        QTRY_VERIFY(daemon.loaded());
+        QVERIFY(!daemon.online());
+    }
+
+    // A daemon that stops is seen, and what it said before is kept.
+    void offlineWhenTheDaemonStops() {
+        QTemporaryDir dir;
+        auto *fake = new FakeDaemon(dir.filePath("api.sock"));
+        world(*fake);
+        Daemon daemon(dir.filePath("api.sock"));
+        QTRY_VERIFY(daemon.online());
+        QTRY_VERIFY(fake->followed());
+
+        delete fake;
+        QFile::remove(dir.filePath("api.sock"));
+        QTRY_VERIFY(!daemon.online());
+        QCOMPARE(daemon.overview().value("folders").toArray().size(), 2);
+    }
+
+    void runReportsWhatTheDaemonSays() {
+        QTemporaryDir dir;
+        FakeDaemon fake(dir.filePath("api.sock"));
+        world(fake);
+        fake.reply("POST /folders/documents-k3x9a/pause", "{}");
+        fake.reply("DELETE /devices/INCONNU", json({{"error", "appareil inconnu"}}), 404);
+
+        Daemon daemon(dir.filePath("api.sock"));
+        daemon.setUnreachableText("injoignable");
+        QTRY_VERIFY(daemon.online());
+
+        daemon.run("POST", "/folders/documents-k3x9a/pause", QJsonValue(), "Fait");
+        QVERIFY(daemon.busy());
+        QTRY_COMPARE(daemon.notice(), QString("Fait"));
+        QVERIFY(daemon.error().isEmpty());
+        QTRY_VERIFY(!daemon.busy());
+
+        daemon.run("DELETE", "/devices/INCONNU", QJsonValue(), "Fait");
+        QTRY_COMPARE(daemon.error(), QString("appareil inconnu"));
+        daemon.clearError();
+        QVERIFY(daemon.error().isEmpty());
+    }
+
+    void runSaysWhenTheDaemonIsAway() {
+        QTemporaryDir dir;
+        Daemon daemon(dir.filePath("absent.sock"));
+        daemon.setUnreachableText("injoignable");
+        daemon.run("POST", "/folders/x/pause");
+        QTRY_COMPARE(daemon.error(), QString("injoignable"));
+    }
+
+    void callSendsTheBodyAndGivesTheReply() {
+        QTemporaryDir dir;
+        FakeDaemon fake(dir.filePath("api.sock"));
+        world(fake);
+        fake.reply("POST /pairing", json({{"payload", "x:pair?abc"}}));
+
+        Daemon daemon(dir.filePath("api.sock"));
+        QTRY_VERIFY(daemon.online());
+        QSignalSpy replied(&daemon, &Daemon::replied);
+        const int id = daemon.call("POST", "/pairing", QJsonObject{{"trust", "untrusted"}});
+        QTRY_COMPARE(replied.count(), 1);
+        QCOMPARE(replied.at(0).at(0).toInt(), id);
+        QVERIFY(replied.at(0).at(1).toBool());
+        QCOMPARE(replied.at(0).at(2).toJsonValue().toObject().value("payload").toString(), QString("x:pair?abc"));
+
+        QByteArray sent;
+        for (const FakeDaemon::Hit &hit : std::as_const(fake.hits))
+            if (hit.path == "/pairing")
+                sent = hit.body;
+        QCOMPARE(QJsonDocument::fromJson(sent).object().value("trust").toString(), QString("untrusted"));
+    }
+
+    void eventsRefreshTheOverview() {
+        QTemporaryDir dir;
+        FakeDaemon fake(dir.filePath("api.sock"));
+        world(fake);
+
+        Daemon daemon(dir.filePath("api.sock"));
+        QSignalSpy events(&daemon, &Daemon::published);
+        QTRY_VERIFY(daemon.online());
+        QTRY_VERIFY(fake.followed());
+        const int before = fake.count("GET /status");
+
+        fake.publish(json({{"id", 1}, {"type", "device-connected"}, {"time", "2026-01-01T10:00:00Z"}}));
+        QTRY_COMPARE(events.count(), 1);
+        QCOMPARE(events.at(0).at(0).toJsonObject().value("type").toString(), QString("device-connected"));
+        QTRY_VERIFY(fake.count("GET /status") > before);
+    }
+
+    void stringsSpeakTheLanguageAsked() {
+        Catalog fr("fr");
+        QCOMPARE(fr.language(), QString("fr"));
+        QCOMPARE(fr.t("state.ok"), QString::fromUtf8("À jour"));
+        QCOMPARE(fr.t("no.such.key"), QString("no.such.key"));
+        QCOMPARE(fr.n("state.problem", 0), QString::fromUtf8("0 problème"));
+        QCOMPARE(fr.n("state.problem", 1), QString::fromUtf8("1 problème"));
+        QCOMPARE(fr.n("state.problem", 3), QString::fromUtf8("3 problèmes"));
+
+        Catalog en("en");
+        QCOMPARE(en.language(), QString("en"));
+        QVERIFY(en.t("state.ok") != fr.t("state.ok"));
+        QVERIFY(en.n("state.problem", 0) != en.n("state.problem", 1));
+
+        // A language without a catalog reads English.
+        QCOMPARE(Catalog("de").language(), QString("en"));
+    }
+
+    void stringsFollowTheDesktop() {
+        QTemporaryDir dir;
+        QFile file(dir.filePath("language"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("fr\n");
+        file.close();
+
+        QCOMPARE(Catalog::pick("", dir.filePath("language"), "en_US"), QString("fr"));
+        QCOMPARE(Catalog::pick("en", dir.filePath("language"), "fr_FR"), QString("en"));
+        QCOMPARE(Catalog::pick("", dir.filePath("absent"), "fr_CA"), QString("fr"));
+        QCOMPARE(Catalog("", ":/i18n", dir.filePath("language")).language(), QString("fr"));
+    }
+
+    // The application's own texts exist in both languages.
+    void catalogsHaveTheSameKeys() {
+        auto keys = [](const QString &path) {
+            QFile file(path);
+            return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).object().keys() : QStringList();
+        };
+        QVERIFY(!keys(":/i18n/fr.json").isEmpty());
+        QCOMPARE(keys(":/i18n/en.json"), keys(":/i18n/fr.json"));
+        QCOMPARE(keys(":/i18n/panel/en.json"), keys(":/i18n/panel/fr.json"));
+    }
+
+    void themeFallsBack() {
+        QTemporaryDir dir;
+        Theme theme(dir.path());
+        QCOMPARE(theme.accent(), QString("#fabd2f"));
+        QCOMPARE(theme.accentForeground(), QString("black"));
+        QCOMPARE(theme.background(), QString("#282828"));
+        QVERIFY(theme.dark());
+        QCOMPARE(theme.radius(), 8);
+    }
+
+    void themeReadsThePalette() {
+        QTemporaryDir dir;
+        QDir(dir.path()).mkpath("theme");
+        QFile colors(dir.path() + "/theme/colors.toml");
+        QVERIFY(colors.open(QIODevice::WriteOnly));
+        colors.write("mode = \"light\"\n\naccent = \"#112233\"\nbackground = \"#fafafa\"\nforeground = '#202020'\n");
+        colors.close();
+
+        Theme theme(dir.path());
+        QCOMPARE(theme.accent(), QString("#112233"));
+        QCOMPARE(theme.accentForeground(), QString("white"));
+        QCOMPARE(theme.background(), QString("#fafafa"));
+        QCOMPARE(theme.foreground(), QString("#202020"));
+        QVERIFY(!theme.dark());
+        // No lighter background named: one is made from the background.
+        QVERIFY(theme.surface() != theme.background());
+        QCOMPARE(theme.dim(), QString("#ad202020"));
+        // A color the theme does not name keeps its default.
+        QCOMPARE(theme.red(), QString("#fb4934"));
+    }
+
+    void themeFollowsHyprlandRounding() {
+        QTemporaryDir dir;
+        const QString response = dir.filePath("response.json"), command = dir.filePath("hyprctl");
+        auto write = [](const QString &path, const QByteArray &data) {
+            QFile file(path);
+            return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
+        };
+        QVERIFY(write(command, "#!/bin/sh\ncat '" + response.toUtf8() + "'\n"));
+        QVERIFY(QFile::setPermissions(command, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(write(response, "{\"int\":0}"));
+
+        Theme theme(dir.path(), nullptr, command);
+        QCOMPARE(theme.radius(), 0);
+        QVERIFY(write(response, "{\"int\":6}"));
+        QTRY_COMPARE(theme.radius(), 6);
+    }
+
+    // The window loads and shows each of its views without a warning. With
+    // GRAB_DIR set, a picture of each is saved there.
+    void windowShowsEachView() {
+        QTemporaryDir dir;
+        FakeDaemon fake(dir.filePath("api.sock"));
+        world(fake);
+        Catalog strings("fr");
+        Theme theme(dir.path());
+        Daemon daemon(dir.filePath("api.sock"));
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&warnings](const QList<QQmlError> &list) {
+            for (const QQmlError &warning : list)
+                warnings << warning.toString();
+        });
+        exposeToQml(engine, &daemon, &strings, &theme);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QCOMPARE(engine.rootObjects().size(), 1);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+        QVERIFY(window);
+        QTRY_VERIFY(daemon.online());
+
+        const QString grabs = qEnvironmentVariable("GRAB_DIR");
+        auto show = [&](const QString &view, const QString &id, const QString &file) {
+            QVERIFY(QMetaObject::invokeMethod(window, "choose", Q_ARG(QVariant, view), Q_ARG(QVariant, id)));
+            QTest::qWait(250);
+            QCOMPARE(window->property("view").toString(), view);
+            if (!grabs.isEmpty())
+                QVERIFY(window->grabWindow().save(grabs + "/" + file + ".png"));
+        };
+        show("", "", "overview");
+        show("folder", "documents-k3x9a", "folder");
+        show("device", PHONE, "device");
+        show("offered", "photos-7hq2m", "offered");
+        show("folder", "no-such-folder", "gone");
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
+    }
+};
+
+QTEST_MAIN(DesktopTests)
+#include "desktop_tests.moc"

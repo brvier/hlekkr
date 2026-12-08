@@ -21,6 +21,9 @@ construction: `docs/CRYPTO.md`, to be changed **before** the code it describes.
   change; a test checks it. A new Android library goes into `noticeRules` in
   `android/app/build.gradle.kts`, license checked.
 - `make android-aar`, `make android-apk`: Go core as an AAR, then the debug APK.
+- `make desktop`, `make desktop-test`: the Qt Quick application (`desktop/`, Qt 6 and qmake) and
+  its tests, which run without a display; `GRAB_DIR=dir make desktop-test` also saves a picture
+  of each view. Not part of `make check`.
 
 ## Environment
 

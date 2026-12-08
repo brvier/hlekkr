@@ -1019,3 +1019,32 @@ Sessions (§3, §5):
   need Omarchy and Qt, the simulation and the fuzzing.
 - Checked locally before the first run: the helper scripts, the static build, the archives, the
   pinned gomobile. The workflows themselves only run once pushed.
+
+## D55. Desktop application: Qt Quick, a client of the local API (2026-12-08)
+
+- Requested: an interface for Linux, with macOS and Windows likely to follow. Chosen with the
+  user: Qt Quick, over Wails, Flutter, Compose Multiplatform and Fyne. One code for the three
+  systems, native on Wayland, and the panel's QML, model and texts to build on.
+- `desktop/`: a window on what the daemon knows. On the left its problems, the folders offered
+  to this computer, its folders and the devices of the group; on the right the one that is
+  chosen, with what can be done about it. It replaces neither the daemon nor the panel: the
+  daemon synchronizes with or without it.
+- It talks to the local API itself, over the daemon's socket (`QLocalSocket`, a named pipe on
+  Windows), where the panel has to run `hlekkrctl`: it follows the events and needs no other
+  program. HTTP/1.0, one connection per request, so that a reply ends with its connection and
+  is never chunked.
+- Shared with the panel, not copied: `shell/Model.js` and the catalogs of `shell/i18n`, compiled
+  into the binary. The requests are in `desktop/src/Requests.js`, pure and tested with node
+  like the model.
+- Its icons are drawn, in the family of the Android app's (24-unit grid, round strokes): no
+  icon font to install on macOS or Windows.
+- On Omarchy it takes the current theme's palette and Hyprland's rounding, live; elsewhere, a
+  dark Gruvbox palette. Its language is the one asked for (`--language`), else Omarchy's, else
+  the system's: French or English.
+- Built with qmake (`make desktop`). `make desktop-test` runs without a display, against a fake
+  daemon; it also loads the window and each view, and fails on any QML warning. Neither is part
+  of `make check`, which must not need Qt.
+- This first step: the state, the problems and their actions, folders (pause, share, stop),
+  devices (share, remove from the group), offered folders (accept, ignore). Still to come:
+  creating a folder, pairing, a tray icon, the package and its CI job, then what macOS and
+  Windows need on the daemon's side.

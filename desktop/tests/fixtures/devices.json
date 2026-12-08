@@ -1,0 +1,31 @@
+[
+  {
+    "id": "PHON-E2AA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH-IIII-JJJJ-KKKK-LLLL",
+    "name": "téléphone",
+    "trust": "trusted",
+    "hub": false,
+    "connected": true,
+    "address": "192.0.2.24:22100",
+    "addresses": ["192.0.2.24:22100"],
+    "lastSeen": "2026-01-01T10:00:00Z"
+  },
+  {
+    "id": "PIVO-T3AA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH-IIII-JJJJ-KKKK-LLLL",
+    "name": "pivot",
+    "trust": "trusted",
+    "hub": true,
+    "connected": true,
+    "address": "198.51.100.7:22100",
+    "addresses": ["pivot.example.org:22100"],
+    "lastSeen": "2026-01-01T10:00:00Z"
+  },
+  {
+    "id": "NOEU-D4AA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH-IIII-JJJJ-KKKK-LLLL",
+    "name": "coffre",
+    "trust": "untrusted",
+    "hub": false,
+    "connected": false,
+    "addresses": [],
+    "lastSeen": "2026-01-01T08:00:00Z"
+  }
+]

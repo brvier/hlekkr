@@ -10,7 +10,7 @@ VERSION   ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo de
 LDFLAGS   := -s -w -X hlekkr/core/brand.Version=$(VERSION)
 PKGVER    ?= $(shell sed -n 's/^pkgver=//p' packaging/arch/PKGBUILD)
 
-.PHONY: check vet test race build build-arm64 proto notices icon sim e2e e2e-big fuzz shell-test dist android-aar android-apk clean
+.PHONY: check vet test race build build-arm64 proto notices icon sim e2e e2e-big fuzz shell-test dist android-aar android-apk desktop desktop-test clean
 
 check: vet test shell-test
 
@@ -41,9 +41,10 @@ notices:
 icon:
 	python3 docs/img/icon.py
 
-# Desktop panel model (node's built-in test runner).
+# Panel model and the desktop application's requests (node's built-in test
+# runner).
 shell-test:
-	@if command -v node >/dev/null; then node --test shell/tests/; else echo "node absent: panel tests skipped"; fi
+	@if command -v node >/dev/null; then node --test shell/tests/ desktop/tests/requests.test.js; else echo "node absent: panel tests skipped"; fi
 
 # Source archive for packaging/arch/PKGBUILD: the tracked and new files of
 # the working tree (not ignored ones).
@@ -79,5 +80,13 @@ android-aar:
 android-apk: android-aar
 	cd android && JAVA_HOME=$(JAVA_HOME_GRADLE) ANDROID_HOME=$(ANDROID_HOME) ./gradlew assembleDebug --console=plain
 
+# Desktop application (Qt 6, qmake): desktop/build/, then its tests, which
+# need no display.
+desktop:
+	VERSION=$(VERSION) desktop/bin/build
+
+desktop-test:
+	desktop/bin/test
+
 clean:
-	rm -rf bin android/app/build android/app/libs/hlekkr.aar
+	rm -rf bin android/app/build android/app/libs/hlekkr.aar desktop/build

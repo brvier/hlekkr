@@ -16,6 +16,9 @@
 *.apk
 *.idsig
 
+# Desktop application
+/desktop/build/
+
 # Editors
 .idea/
 *.swp

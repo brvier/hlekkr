@@ -2,6 +2,7 @@
     <qresource prefix="/">
         <file>Main.qml</file>
         <file>Glyph.qml</file>
+        <file>QrCode.qml</file>
         <file>Icons.js</file>
         <file>Requests.js</file>
         <!-- Shared with the Omarchy panel: one model, one set of texts. -->

@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import "Model.js" as Model
 import "Requests.js" as Requests
@@ -29,7 +30,7 @@ ApplicationWindow {
     Material.roundedScale: theme.radius
 
     // What the right side shows: "folder", "device" or "offered" with
-    // viewId; empty when nothing is chosen.
+    // viewId, "new-folder" or "pair"; empty when nothing is chosen.
     property string view: ""
     property string viewId: ""
     // A destructive action waiting for confirmation.
@@ -94,12 +95,17 @@ ApplicationWindow {
         confirm.open()
     }
 
+    // say shows a word from the window itself, for a moment.
+    function say(text) {
+        flash = text
+        flashTimer.restart()
+    }
+
     function copy(text) {
         clipboard.text = String(text)
         clipboard.selectAll()
         clipboard.copy()
-        flash = tr("pair.copied")
-        flashTimer.restart()
+        say(tr("pair.copied"))
     }
 
     Timer { interval: 30000; repeat: true; running: true; onTriggered: win.now = Date.now() }
@@ -146,6 +152,18 @@ ApplicationWindow {
                     font.pixelSize: 13
                     elide: Text.ElideRight
                 }
+            }
+            Button {
+                visible: daemon.online
+                flat: true
+                text: win.tr("manager.newFolder")
+                onClicked: win.choose("new-folder", "")
+            }
+            Button {
+                visible: daemon.online
+                flat: true
+                text: win.tr("manager.addDevice")
+                onClicked: win.choose("pair", "")
             }
         }
 
@@ -292,6 +310,8 @@ ApplicationWindow {
                             sourceComponent: win.view === "folder" ? folderView
                                 : win.view === "device" ? deviceView
                                 : win.view === "offered" ? offeredView
+                                : win.view === "new-folder" ? newFolderView
+                                : win.view === "pair" ? pairView
                                 : emptyView
                         }
                     }
@@ -697,6 +717,327 @@ ApplicationWindow {
                 Hint {
                     text: win.tr("manager.ignoreHelp").arg(brand.cli + " folder add " + (ov.o.id || ""))
                     leftPadding: 0
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------- new folder
+    Component {
+        id: newFolderView
+
+        ColumnLayout {
+            id: nf
+            property string type: "sendreceive"
+            property var chosen: []
+            readonly property string defaultName: Model.labelFromPath(pathField.text)
+            spacing: 18
+
+            function toggle(id) {
+                chosen = chosen.indexOf(id) < 0 ? chosen.concat([id]) : chosen.filter(function(other) { return other !== id })
+            }
+
+            function create() {
+                var path = pathField.text.trim()
+                if (path === "") return
+                var label = nameField.text.trim() || defaultName || path
+                var id = Model.newFolderId(label, Model.randomTail())
+                win.run(Requests.createFolder(id, path, label, type, chosen))
+                win.choose("folder", id)
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 14
+                Glyph { name: "folder"; color: theme.accent; size: 32 }
+                Label {
+                    Layout.fillWidth: true
+                    text: win.tr("manager.newFolder")
+                    font.pixelSize: 22
+                    font.weight: Font.DemiBold
+                }
+            }
+            Hint { text: win.tr("manager.newFolderHelp"); leftPadding: 0 }
+
+            Card {
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    TextField {
+                        id: pathField
+                        Layout.fillWidth: true
+                        placeholderText: win.tr("manager.path")
+                        onAccepted: nf.create()
+                    }
+                    Button {
+                        flat: true
+                        text: win.tr("desktop.browse")
+                        onClicked: folderDialog.open()
+                    }
+                }
+                TextField {
+                    id: nameField
+                    Layout.fillWidth: true
+                    placeholderText: nf.defaultName !== ""
+                        ? win.tr("manager.nameDefault").arg(nf.defaultName) : win.tr("manager.name")
+                    onAccepted: nf.create()
+                }
+            }
+
+            Card {
+                Heading { text: win.tr("manager.type") }
+                Repeater {
+                    model: Model.FOLDER_TYPES
+                    RadioButton {
+                        required property string modelData
+                        text: win.tr("type." + modelData)
+                        checked: nf.type === modelData
+                        onClicked: nf.type = modelData
+                    }
+                }
+                Hint { text: win.tr("manager.typeHelp." + nf.type); leftPadding: 0 }
+            }
+
+            Card {
+                Heading { text: win.tr("manager.devices") }
+                Hint { visible: win.deviceList.length === 0; text: win.tr("manager.noDevice"); leftPadding: 0 }
+                Repeater {
+                    model: win.deviceList
+                    CheckBox {
+                        required property var modelData
+                        text: (modelData.name || Model.shortId(modelData.id)) + " · "
+                            + win.tr(modelData.trust === "untrusted" ? "device.untrusted" : "device.trusted")
+                        checked: nf.chosen.indexOf(modelData.id) >= 0
+                        onClicked: nf.toggle(modelData.id)
+                    }
+                }
+            }
+
+            Primary {
+                enabled: pathField.text.trim() !== ""
+                text: win.tr("manager.create")
+                onClicked: nf.create()
+            }
+
+            FolderDialog {
+                id: folderDialog
+                onAccepted: pathField.text = decodeURIComponent(String(selectedFolder).replace(/^file:\/\//, ""))
+            }
+        }
+    }
+
+    // ----------------------------------------------------------- pairing
+    Component {
+        id: pairView
+
+        ColumnLayout {
+            id: pv
+            objectName: "pairView"
+            property bool untrusted: false
+            property var granted: []
+            // The code being shown, and the call that asked for it.
+            property var offer: null
+            property int pending: -1
+            property double offerTime: 0
+            property double tick: Date.now()
+            property string joinError: ""
+            property string useError: ""
+            readonly property int remaining: offer ? Model.remainingSeconds(offer.expires, tick) : 0
+            readonly property var grantable: win.folderList.filter(function(f) { return f.type !== "vault" })
+            spacing: 18
+
+            function toggle(id) {
+                granted = granted.indexOf(id) < 0 ? granted.concat([id]) : granted.filter(function(other) { return other !== id })
+            }
+
+            // show asks the daemon for a code, with the trust and the folders
+            // chosen above.
+            function show() {
+                offer = null
+                var request = Requests.pairing(untrusted, granted)
+                pending = daemon.call(request.method, request.path, request.body)
+            }
+
+            function cancel() {
+                if (offer) win.run(Requests.cancelPairing())
+                offer = null
+            }
+
+            function adopt() {
+                if (!Requests.isJoinString(joinField.text)) {
+                    joinError = win.tr("manager.badJoin")
+                    return
+                }
+                joinError = ""
+                win.run(Requests.adopt(joinField.text, untrusted, granted))
+                joinField.text = ""
+            }
+
+            function use() {
+                if (!Requests.isPairString(useField.text)) {
+                    useError = win.tr("desktop.badPair")
+                    return
+                }
+                useError = ""
+                win.run(Requests.use(useField.text))
+                useField.text = ""
+            }
+
+            // A code left on the screen is of no use once the view is gone.
+            Component.onDestruction: if (offer) daemon.run("DELETE", "/pairing", null, "")
+
+            Timer { interval: 1000; repeat: true; running: !!pv.offer; onTriggered: pv.tick = Date.now() }
+
+            Connections {
+                target: daemon
+
+                function onReplied(id, ok, reply, error) {
+                    if (id !== pv.pending) return
+                    pv.pending = -1
+                    var parsed = ok ? Model.parseOffer(JSON.stringify(reply)) : null
+                    if (parsed && parsed.ok) {
+                        pv.offerTime = Date.now() - 1000
+                        pv.tick = Date.now()
+                        pv.offer = parsed
+                    } else {
+                        daemon.report(error)
+                    }
+                }
+
+                // The device that scanned the code is in: the code is spent.
+                function onPublished(event) {
+                    if (event.type === "device-paired" && pv.offer && Date.parse(event.time) >= pv.offerTime) {
+                        pv.offer = null
+                        win.say(win.tr("pair.done").arg(event.name || ""))
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 14
+                Glyph { name: "devices"; color: theme.accent; size: 32 }
+                Label {
+                    Layout.fillWidth: true
+                    text: win.tr("manager.addDevice")
+                    font.pixelSize: 22
+                    font.weight: Font.DemiBold
+                }
+            }
+
+            Card {
+                visible: !pv.offer
+                Heading { text: win.tr("manager.trust") }
+                RadioButton {
+                    text: win.tr("manager.trusted")
+                    checked: !pv.untrusted
+                    onClicked: pv.untrusted = false
+                }
+                RadioButton {
+                    text: win.tr("manager.untrusted")
+                    checked: pv.untrusted
+                    onClicked: pv.untrusted = true
+                }
+                Hint { text: win.tr(pv.untrusted ? "manager.untrustedHelp" : "manager.trustedHelp"); leftPadding: 0 }
+            }
+
+            Card {
+                visible: !pv.offer && pv.grantable.length > 0
+                Heading { text: win.tr("manager.grant") }
+                Repeater {
+                    model: pv.grantable
+                    CheckBox {
+                        required property var modelData
+                        text: Model.folderTitle(modelData)
+                        checked: pv.granted.indexOf(modelData.id) >= 0
+                        onClicked: pv.toggle(modelData.id)
+                    }
+                }
+            }
+
+            Primary {
+                visible: !pv.offer
+                enabled: pv.pending < 0
+                text: win.tr("manager.showCode")
+                onClicked: pv.show()
+            }
+
+            // The code: to scan, or to paste on the other device.
+            Card {
+                visible: !!pv.offer
+                Label { Layout.fillWidth: true; text: win.tr("pair.scan"); wrapMode: Text.Wrap }
+                QrCode { Layout.alignment: Qt.AlignHCenter; offer: pv.offer; faded: pv.remaining === 0 }
+                Label {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    text: pv.remaining > 0 ? win.tr("pair.expires").arg(Model.formatCountdown(pv.remaining)) : win.tr("pair.expired")
+                    color: pv.remaining > 0 ? theme.dim : theme.yellow
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: pv.offer ? pv.offer.payload : ""
+                    color: theme.dim
+                    font.pixelSize: 12
+                    wrapMode: Text.WrapAnywhere
+                }
+                RowLayout {
+                    spacing: 8
+                    Button {
+                        flat: true
+                        text: win.tr("pair.copy")
+                        onClicked: win.copy(pv.offer.payload)
+                    }
+                    Button {
+                        flat: true
+                        text: win.tr("desktop.newCode")
+                        onClicked: pv.show()
+                    }
+                    Button {
+                        flat: true
+                        text: win.tr("pair.cancel")
+                        onClicked: pv.cancel()
+                    }
+                }
+            }
+
+            // A device without a screen shows a string instead of scanning.
+            Card {
+                visible: !pv.offer
+                Heading { text: win.tr("manager.headless") }
+                Hint { text: win.tr("manager.headlessHelp").arg(brand.cli); leftPadding: 0 }
+                TextField {
+                    id: joinField
+                    Layout.fillWidth: true
+                    placeholderText: win.tr("manager.joinPlaceholder")
+                    onAccepted: pv.adopt()
+                }
+                Hint { visible: pv.joinError !== ""; text: pv.joinError; color: theme.red; leftPadding: 0 }
+                Button {
+                    flat: true
+                    enabled: joinField.text.trim() !== ""
+                    text: win.tr("manager.adopt")
+                    onClicked: pv.adopt()
+                }
+            }
+
+            // The other way round: this computer joins the group of a device
+            // that shows a code.
+            Card {
+                visible: !pv.offer
+                Heading { text: win.tr("desktop.use") }
+                Hint { text: win.tr("desktop.useHelp"); leftPadding: 0 }
+                TextField {
+                    id: useField
+                    Layout.fillWidth: true
+                    placeholderText: win.tr("desktop.usePlaceholder")
+                    onAccepted: pv.use()
+                }
+                Hint { visible: pv.useError !== ""; text: pv.useError; color: theme.red; leftPadding: 0 }
+                Button {
+                    flat: true
+                    enabled: useField.text.trim() !== ""
+                    text: win.tr("desktop.useButton")
+                    onClicked: pv.use()
                 }
             }
         }

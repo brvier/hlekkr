@@ -1,3 +1,9 @@
 {
-  "desktop.window": "Dossiers et appareils"
+  "desktop.browse": "Parcourir…",
+  "desktop.newCode": "Nouveau code",
+  "desktop.use": "Rejoindre un autre appareil",
+  "desktop.useHelp": "Un autre appareil affiche un code d'appairage ? Collez ici le texte qui l'accompagne : cet ordinateur rejoint son groupe.",
+  "desktop.usePlaceholder": "Texte du code d'appairage",
+  "desktop.useButton": "Rejoindre",
+  "desktop.badPair": "Ce texte n'est pas un code d'appairage (…://pair?…)."
 }

@@ -104,6 +104,17 @@ function use(payload) {
   return request("POST", "/pairing/use", { payload: String(payload).trim() })
 }
 
+// isPairString: whether a text is the string of a pairing code. Only such a
+// string is sent to be used: anything else would be another request.
+function isPairString(text) {
+  return /^[a-z][a-z0-9+.-]*:\/\/pair\?\S+$/i.test(String(text || "").trim())
+}
+
+// isJoinString: the same for the string a device without a screen shows.
+function isJoinString(text) {
+  return /^[a-z][a-z0-9+.-]*:\/\/join\?\S+$/i.test(String(text || "").trim())
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     forProblem: forProblem,
@@ -119,6 +130,8 @@ if (typeof module !== "undefined") {
     pairing: pairing,
     cancelPairing: cancelPairing,
     adopt: adopt,
-    use: use
+    use: use,
+    isPairString: isPairString,
+    isJoinString: isJoinString
   }
 }

@@ -79,6 +79,16 @@ test("pairing grants trust and folders", () => {
   assert.strictEqual(Requests.cancelPairing().method, "DELETE")
 })
 
+test("only pairing and adoption strings are recognized", () => {
+  assert.ok(Requests.isPairString(" x://pair?abc "))
+  assert.ok(!Requests.isPairString("x://join?abc"))
+  assert.ok(!Requests.isPairString("pair?abc"))
+  assert.ok(!Requests.isPairString("x://pair?a b"))
+  assert.ok(Requests.isJoinString("x://join?abc"))
+  assert.ok(!Requests.isJoinString("x://pair?abc"))
+  assert.ok(!Requests.isJoinString(""))
+})
+
 test("every icon a state or an action names is drawn", () => {
   for (const name of Object.values(Icons.ACTIONS).concat(Object.values(Icons.STATES)))
     assert.ok(Icons.PATHS[name], `no path for ${name}`)

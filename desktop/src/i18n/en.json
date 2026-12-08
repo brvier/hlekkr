@@ -1,3 +1,9 @@
 {
-  "desktop.window": "Folders and devices"
+  "desktop.browse": "Browse…",
+  "desktop.newCode": "New code",
+  "desktop.use": "Join another device",
+  "desktop.useHelp": "Another device shows a pairing code? Paste the text that comes with it here: this computer joins its group.",
+  "desktop.usePlaceholder": "Text of the pairing code",
+  "desktop.useButton": "Join",
+  "desktop.badPair": "This text is not a pairing code (…://pair?…)."
 }

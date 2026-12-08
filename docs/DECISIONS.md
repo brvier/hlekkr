@@ -1044,7 +1044,10 @@ Sessions (§3, §5):
 - Built with qmake (`make desktop`). `make desktop-test` runs without a display, against a fake
   daemon; it also loads the window and each view, and fails on any QML warning. Neither is part
   of `make check`, which must not need Qt.
-- This first step: the state, the problems and their actions, folders (pause, share, stop),
-  devices (share, remove from the group), offered folders (accept, ignore). Still to come:
-  creating a folder, pairing, a tray icon, the package and its CI job, then what macOS and
-  Windows need on the daemon's side.
+- It does what the panel's management window does: the state, the problems and their actions,
+  folders (create, pause, share, stop), devices (share, remove from the group), offered folders
+  (accept, ignore), pairing (a code to scan with the trust and the folders it gives, adopting a
+  device without a screen). One thing more, for a computer that joins a group: using the
+  string of a code shown by another device (`POST /pairing/use`).
+- Leaving the pairing view cancels the code it shows.
+- Still to come: a tray icon, then what macOS and Windows need on the daemon's side.

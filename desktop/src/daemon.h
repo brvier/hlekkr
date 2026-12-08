@@ -76,6 +76,8 @@ public:
     // with the number returned here.
     Q_INVOKABLE int call(const QString &method, const QString &path, const QJsonValue &body = {});
     Q_INVOKABLE void clearError() { setError({}); }
+    // report shows the error of a call(), as run() does for its own.
+    Q_INVOKABLE void report(const QString &error) { setError(error.isEmpty() ? m_unreachable : error); }
 
 signals:
     void changed();

@@ -357,6 +357,34 @@ private slots:
         show("device", PHONE, "device");
         show("offered", "photos-7hq2m", "offered");
         show("folder", "no-such-folder", "gone");
+        show("new-folder", "", "new-folder");
+        show("pair", "", "pair");
+
+        // Ask for a code: the view shows what the daemon answers.
+        QStringList rows;
+        for (int y = 0; y < 25; y++) {
+            QString row;
+            for (int x = 0; x < 25; x++)
+                row += (x * 7 + y * 3) % 5 < 2 || x == 0 || y == 0 || x == 24 || y == 24 ? '1' : '0';
+            rows << row;
+        }
+        fake.reply("POST /pairing", json({
+            {"kind", "pair"},
+            {"payload", "x://pair?v=1&id=BURE-AU1A&token=MADE-UP-FOR-THE-TEST"},
+            {"expires", QDateTime::currentDateTimeUtc().addSecs(300).toString(Qt::ISODate)},
+            {"qr", QJsonObject{{"size", 25}, {"rows", QJsonArray::fromStringList(rows)}}},
+        }));
+        QObject *pair = window->findChild<QObject *>("pairView");
+        QVERIFY(pair);
+        QVERIFY(QMetaObject::invokeMethod(pair, "show"));
+        QTRY_VERIFY(!pair->property("offer").isNull());
+        QTRY_VERIFY(pair->property("remaining").toInt() > 200);
+        QTest::qWait(100);
+        if (!grabs.isEmpty())
+            QVERIFY(window->grabWindow().save(grabs + "/pair-code.png"));
+        // Leaving the view cancels the code.
+        show("", "", "overview");
+        QTRY_COMPARE(fake.count("DELETE /pairing"), 1);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
     }
 };

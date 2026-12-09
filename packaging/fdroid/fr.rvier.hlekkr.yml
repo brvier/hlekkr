@@ -1,0 +1,55 @@
+# The Android app's recipe for F-Droid (D59): a draft of the file
+# metadata/fr.rvier.hlekkr.yml of https://gitlab.com/fdroid/fdroiddata, kept
+# here so that it follows the build it describes. F-Droid's own tools have not
+# run it yet (docs/ANDROID.md, "F-Droid").
+#
+# Before sending it: put under Builds the release to publish, the first that
+# holds fastlane/metadata/android, with its version code and the full hash of
+# its commit (git rev-parse vX.Y.Z^{commit}), and the same version under
+# CurrentVersion. The versions of Go, of gomobile and of the NDK are those of
+# go.mod and of the Makefile at that commit.
+Categories:
+  - Cloud Storage & File Sync
+  - File Transfer
+License: MIT
+AuthorName: Benoit HERVIER
+WebSite: https://hlekkr.rvier.fr
+SourceCode: https://github.com/brvier/hlekkr
+IssueTracker: https://github.com/brvier/hlekkr/issues
+Changelog: https://github.com/brvier/hlekkr/blob/HEAD/CHANGELOG.md
+
+AutoName: Hlekkr
+
+RepoType: git
+Repo: https://github.com/brvier/hlekkr.git
+
+Builds:
+  - versionName: X.Y.Z
+    versionCode: 0
+    commit: 0000000000000000000000000000000000000000
+    subdir: android/app
+    sudo:
+      - apt-get update
+      - apt-get install -y make openjdk-21-jdk-headless
+      - update-alternatives --auto java
+      # Go as go.mod wants it: Debian's is older.
+      - curl -fsSLo /tmp/go.tar.gz https://go.dev/dl/go1.27.4.linux-amd64.tar.gz
+      - echo "7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840  /tmp/go.tar.gz"
+        | sha256sum -c -
+      - tar -C /usr/local -xzf /tmp/go.tar.gz
+    gradle:
+      - yes
+    # The Go core, as `make android-aar` builds it: gomobile and gobind at the
+    # version of go.mod, the app's version in the binary.
+    build:
+      - export PATH="/usr/local/go/bin:$HOME/go/bin:$PATH"
+      - cd ../..
+      - mobile="$(go list -m -f '{{.Version}}' golang.org/x/mobile)"
+      - go install "golang.org/x/mobile/cmd/gomobile@$mobile" "golang.org/x/mobile/cmd/gobind@$mobile"
+      - make android-aar VERSION=$$VERSION$$ ANDROID_HOME=$$SDK$$ ANDROID_NDK_HOME=$$NDK$$
+    ndk: 28.2.13676358
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags ^v[\d.]+$
+CurrentVersion: X.Y.Z
+CurrentVersionCode: 0

@@ -95,7 +95,8 @@ shell/             Quickshell plugin for Omarchy
 android/           Android application
 sim/               multi-node simulation bench
 docs/              DECISIONS.md, DEPENDENCIES.md, PROTOCOL.md, CRYPTO.md
-packaging/         systemd user unit, PKGBUILD, launchd agent and application bundle (macOS)
+packaging/         systemd user unit, PKGBUILD, launchd agent and application bundle (macOS),
+                   F-Droid recipe
 ```
 
 ## 4. Identity and cryptography

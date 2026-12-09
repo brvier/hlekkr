@@ -1,0 +1,19 @@
+Hlekkr garde les mêmes dossiers sur votre téléphone et sur vos ordinateurs. Les appareils se parlent directement : pas de compte, et pas de serveur tiers entre les deux.
+
+Cette application est un appareil d'un groupe. Il lui faut au moins un autre appareil qui fait tourner Hlekkr, par exemple un ordinateur Linux avec son démon (https://hlekkr.rvier.fr). Seule, elle n'a rien avec quoi synchroniser.
+
+Ce qu'elle fait :
+
+* Sauvegarde les photos dès qu'elles sont prises, et indique combien de vos appareils gardent chacune.
+* Synchronise d'autres dossiers dans les deux sens, en réception seule ou en envoi seul.
+* Relie les appareils par un QR code ou une chaîne, valable cinq minutes et à usage unique. Retirer un appareil le révoque chez tous les autres.
+* Trouve les appareils sur le réseau local. Hors de chez vous, elle les rejoint par un pivot à vous, un Raspberry Pi par exemple.
+* Peut garder des copies chiffrées sur une machine qui n'est pas à vous, qui ne peut ni lire les fichiers ni connaître leurs noms. Une fiche de secours imprimée restaure tout depuis elle.
+* Ne remplace ni ne supprime jamais un fichier sans corbeille, gardée un an. Un fichier modifié sur deux appareils garde ses deux versions. Une suppression en masse attend votre confirmation.
+* Affiche tout état anormal avec ce qui le résout : un conflit, un fichier en erreur, un appareil absent.
+* Limite les données mobiles : Wi-Fi seulement pour un dossier, taille maximale par fichier, plafond mensuel.
+* Se réveille toutes les 15 minutes et à chaque photo prise, puis se rendort. Rester connecté est une option.
+
+Chiffrement : chaque connexion est en TLS 1.3 avec l'échange de clés hybride X25519MLKEM768, et chaque appareil prouve son identité par deux signatures, Ed25519 et ML-DSA-65. Le tout vient de la bibliothèque standard de Go. La construction est documentée, et elle n'a PAS été auditée : c'est un projet personnel.
+
+Autorisations : accès à tous les fichiers, pour lire et écrire les dossiers que vous choisissez ; appareil photo, pour scanner les QR codes ; notifications, affichées pendant un transfert en arrière-plan ; exemption d'optimisation de batterie, pour synchroniser en arrière-plan.

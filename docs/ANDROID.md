@@ -19,6 +19,32 @@ adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 Android 11 or later. You need the Android SDK and the NDK (see `CLAUDE.md`, Environment
 section).
 
+### F-Droid
+
+The app is not on F-Droid yet. What F-Droid needs is in the repository (`docs/DECISIONS.md` D59):
+
+- its page, in `fastlane/metadata/android`: the texts in English and in French, the icon, the
+  screenshots, and what each version changes in `changelogs/<versionCode>.txt`, to write at each
+  release (`make check` fails without the one of the version being released);
+- `make android-release`, the unsigned release APK that F-Droid builds and then signs;
+- `packaging/fdroid/fr.rvier.hlekkr.yml`, a draft of the recipe F-Droid builds from.
+
+Sending it is done by the author, on GitLab:
+
+1. Release a version that holds `fastlane/metadata/android`.
+2. Fork `https://gitlab.com/fdroid/fdroiddata`, on a branch named `fr.rvier.hlekkr`, and copy
+   the draft to `metadata/fr.rvier.hlekkr.yml`, with the version, its code and the full hash of
+   its commit.
+3. Check it with F-Droid's tools (`fdroid readmeta`, `fdroid rewritemeta fr.rvier.hlekkr`,
+   `fdroid checkupdates --allow-dirty fr.rvier.hlekkr`, `fdroid lint fr.rvier.hlekkr`, `fdroid
+   build fr.rvier.hlekkr`), or push the branch and let the fork's pipeline run them. They have
+   not run the draft yet.
+4. Commit as `New App: fr.rvier.hlekkr` and open a merge request.
+
+F-Droid signs what it builds with its own key: an app installed from this repository has to be
+uninstalled before F-Droid's can be installed, and it loses its identity and its links to the
+other devices, to make again.
+
 The first time, on a phone that is linked to nothing yet, the app opens on **Premiers pas**
 (First steps): four pages on what it does, how devices are linked, what is shared, and the
 permissions it needs, which can be granted from the last one. **Passer** (Skip) leaves it;

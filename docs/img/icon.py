@@ -2,9 +2,10 @@
 """Draws the app icon (D48, D51): docs/img/icone.svg, docs/img/logo.svg and the three
 layers of the Android adaptive icon, from one geometry, so that they stay identical.
 The website (D56) takes its stone and its runes from the same geometry:
-docs/img/pierre.svg and docs/img/runes.svg. The macOS application (D58) takes the tile,
-inside the margin the icons of a Mac keep: packaging/macos/app.icns, which needs
-rsvg-convert (librsvg) to be drawn.
+docs/img/pierre.svg and docs/img/runes.svg. Two pictures need rsvg-convert (librsvg) to be
+drawn: the macOS application's icon (D58), the tile inside the margin the icons of a Mac
+keep, packaging/macos/app.icns; and the icon of the Android app's page in a store (D59),
+the tile as it is, fastlane/metadata/android/en-US/images/icon.png.
 
 Run from the repository root: `make icon`. The runes spell the project name, read
 from core/brand (the only place it is written), with the app's table (ui/Theme.kt).
@@ -24,6 +25,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 DRAWABLE = os.path.join(ROOT, "android/app/src/main/res/drawable")
 IMG = os.path.join(ROOT, "docs/img")
 ICNS = os.path.join(ROOT, "packaging/macos/app.icns")
+STORE_ICON = os.path.join(ROOT, "fastlane/metadata/android/en-US/images/icon.png")
 
 # Gruvbox, as the author's site.
 TILE, STONE, LINE, RUNE = "#282828", "#1D2021", "#504945", "#7C6F64"
@@ -363,15 +365,26 @@ def svg_tile_macos():
             + rest.replace("</svg>", "</g>\n</svg>"))
 
 
+def png(svg, side):
+    return subprocess.run(["rsvg-convert", "-w", str(side), "-h", str(side)],
+                          input=svg.encode(), stdout=subprocess.PIPE, check=True).stdout
+
+
 def icns(svg):
     """The .icns file of a drawing: a header, then each picture with its type and length."""
     pictures, body = {}, b""
     for kind, side in ICNS_PICTURES:
         if side not in pictures:
-            pictures[side] = subprocess.run(["rsvg-convert", "-w", str(side), "-h", str(side)],
-                                            input=svg.encode(), stdout=subprocess.PIPE, check=True).stdout
+            pictures[side] = png(svg, side)
         body += kind.encode() + struct.pack(">I", 8 + len(pictures[side])) + pictures[side]
     return b"icns" + struct.pack(">I", 8 + len(body)) + body
+
+
+# The pictures that are not text: they need rsvg-convert.
+PICTURES = {
+    ICNS: lambda: icns(svg_tile_macos()),
+    STORE_ICON: lambda: png(svg_tile(), 512),
+}
 
 
 FILES = {
@@ -393,9 +406,12 @@ if __name__ == "__main__":
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(draw())
         print(os.path.relpath(path, ROOT))
-    path = os.path.join(into, os.path.basename(ICNS)) if into else ICNS
     if not shutil.which("rsvg-convert"):
-        sys.exit(f"{os.path.relpath(path, ROOT)}: not drawn, rsvg-convert (librsvg) is missing")
-    with open(path, "wb") as fh:
-        fh.write(icns(svg_tile_macos()))
-    print(os.path.relpath(path, ROOT))
+        sys.exit("rsvg-convert (librsvg) is missing, not drawn: "
+                 + ", ".join(os.path.relpath(path, ROOT) for path in PICTURES))
+    for path, draw in PICTURES.items():
+        if into:
+            path = os.path.join(into, os.path.basename(path))
+        with open(path, "wb") as fh:
+            fh.write(draw())
+        print(os.path.relpath(path, ROOT))

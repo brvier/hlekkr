@@ -254,7 +254,10 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          make android-apk VERSION="$VERSION" JAVA_HOME_GRADLE="$JAVA_HOME"
+          # The release one too, without a signature: it is what F-Droid
+          # builds (D59), and its checks are not the debug one's.
+          make android-apk android-release VERSION="$VERSION" JAVA_HOME_GRADLE="$JAVA_HOME"
+          test -f android/app/build/outputs/apk/release/app-release-unsigned.apk
           cp android/app/build/outputs/apk/debug/app-debug.apk "hlekkr-$VERSION-debug.apk"
       # Signed with a debug key made for this run: it shows that the app
       # builds, but it cannot update an installed app, so it stays out of the

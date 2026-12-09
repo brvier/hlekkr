@@ -1204,3 +1204,43 @@ Sessions (§3, §5):
 - 157 MB once installed, 68 MB as a disk image: `macdeployqt` brings every style of Qt Quick
   Controls, not Material alone. Left as it is: what could be removed can only be tried by
   running the application without it.
+
+## D59. Android: ready to be sent to F-Droid (2026-12-09)
+
+- Requested: prepare the Android app for a publication on F-Droid. F-Droid builds an app from its
+  source, with a recipe kept in its own repository, and reads the app's page from the app's
+  repository at the commit of a release. Sending the recipe is a merge request on
+  `gitlab.com/fdroid/fdroiddata` under the author's account: it is not done here.
+- The page is `fastlane/metadata/android`, the layout F-Droid reads at the root of a repository:
+  title, short and full descriptions in English and in French, what each version changes
+  (`changelogs/<versionCode>.txt`), and in English's directory only, the one F-Droid falls back
+  on for every language, the icon and four screenshots. The icon is drawn by `docs/img/icon.py`:
+  the APK's own is a vector drawing, which a store's tools may not turn into a picture. The
+  screenshots are copies of the documentation's, of a group where all is well.
+- `mobile/store_test.go` holds F-Droid's limits (50, 80, 4000 and 500 characters, no dot after
+  the short description), wants the text of the version code that `build.gradle.kts` names, and
+  compares the screenshots with the documentation's. A release that does not say what it changes
+  for the phone fails `make check`.
+- The page says what an English reader has to know before installing: the interface is in French
+  only, the app is of no use without another device that runs the daemon, the cryptography is
+  not audited.
+- F-Droid builds the release variant, without a signature, then signs it. `make android-release`
+  builds that APK, and the CI does on every push: its checks (lint's fatal ones) are not the
+  debug variant's.
+- `packaging/fdroid/fr.rvier.hlekkr.yml` is the recipe to send, a draft: Go as `go.mod` wants it,
+  fetched from go.dev against its SHA-256 because Debian's is older; gomobile and gobind at the
+  version of `go.mod`; the NDK of the Makefile; then `make android-aar` and Gradle. F-Droid's own
+  tools have not run it: nothing here installs them.
+- Checked against F-Droid's inclusion policy: the MIT license; no library that is not free
+  (AndroidX, CameraX, ZXing, from Google's Maven and Maven Central); no address of any service in
+  the app, which only talks to the person's devices; no compiled code in the repository but the
+  Gradle wrapper; none in the Go modules the app links (SQLite is there as Go source, translated
+  by a machine from its WebAssembly build, with a file of data).
+- Not met yet: the policy wants an app "actively developed for at least 3 months in public". The
+  repository is public since 2026-12-05. The policy lists exceptions (an app that has users, an
+  author who maintains other apps on F-Droid, an app made for an event).
+- Left to the author: whose signature the published APK carries. By default F-Droid signs with
+  its own key, and Android then refuses to replace an app installed from another source without
+  uninstalling it, data included. The other way is a reproducible build, which F-Droid checks
+  against an APK the author signs and publishes: it needs a release key, and a build that gives
+  the same bytes on two machines, which was not tried.

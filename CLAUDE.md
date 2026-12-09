@@ -22,13 +22,14 @@ construction: `docs/CRYPTO.md`, to be changed **before** the code it describes.
   The same job builds the desktop application's disk image (D58): `.github/qt-macos.sh` fetches
   the Qt it carries, `.github/macos-app.sh` builds, packs and checks it. Another Qt is a change to
   the first script: version, archive names, SHA-256.
-- `make icon`: draws the icons again from `docs/img/icon.py`; the macOS one needs `rsvg-convert`
-  (librsvg).
+- `make icon`: draws the icons again from `docs/img/icon.py`; the macOS one and the store's need
+  `rsvg-convert` (librsvg).
 - `make proto`: regenerates the protobuf code (`protoc` + `protoc-gen-go`).
 - `make notices`: regenerates `NOTICES` (licenses of the linked Go modules) after a dependency
   change; a test checks it. A new Android library goes into `noticeRules` in
   `android/app/build.gradle.kts`, license checked.
 - `make android-aar`, `make android-apk`: Go core as an AAR, then the debug APK.
+  `make android-release`: the unsigned release APK, the one F-Droid builds (D59).
 - `make desktop`, `make desktop-test`: the Qt Quick application (`desktop/`, Qt 6 and qmake) and
   its tests, which run without a display; `GRAB_DIR=dir make desktop-test` also saves a picture
   of each view (the README's `docs/img/bureau*.png` are `folder`, `pair-code` and `new-folder`).
@@ -55,7 +56,10 @@ construction: `docs/CRYPTO.md`, to be changed **before** the code it describes.
   `hlekkrctl` output) stays in French.
 - Commits: one line, in English, with a Conventional Commits prefix (`feat(android): ...`,
   `fix(core): ...`). Releases: `release: vX.Y.Z`, tag `vX.Y.Z`, `CHANGELOG.md`, and the version
-  in `android/app/build.gradle.kts`, `packaging/arch/PKGBUILD` and `shell/manifest.json`.
+  in `android/app/build.gradle.kts`, `packaging/arch/PKGBUILD` and `shell/manifest.json`. Each
+  release also says what it changes for the phone, in 500 characters at most, in
+  `fastlane/metadata/android/{en-US,fr-FR}/changelogs/<versionCode>.txt` (`make check` fails
+  without them).
 - The project name is hard-coded only in `core/brand`.
 - Cryptography: Go standard library only.
 - Never delete or overwrite a user file outside the trash `.hlekkr/trash/`.

@@ -11,7 +11,7 @@ LDFLAGS   := -s -w -X hlekkr/core/brand.Version=$(VERSION)
 PKGVER    ?= $(shell sed -n 's/^pkgver=//p' packaging/arch/PKGBUILD)
 MACOS_MIN ?= 13.0
 
-.PHONY: check vet test race build build-arm64 build-macos proto notices icon sim e2e e2e-big fuzz shell-test dist android-aar android-apk desktop desktop-test site site-card clean
+.PHONY: check vet test race build build-arm64 build-macos proto notices icon sim e2e e2e-big fuzz shell-test dist android-aar android-apk android-release desktop desktop-test site site-card clean
 
 check: vet test shell-test
 
@@ -98,6 +98,11 @@ android-aar:
 
 android-apk: android-aar
 	cd android && JAVA_HOME=$(JAVA_HOME_GRADLE) ANDROID_HOME=$(ANDROID_HOME) ./gradlew assembleDebug --console=plain
+
+# The release APK without a signature, as F-Droid builds it before signing
+# it (D59): android/app/build/outputs/apk/release/app-release-unsigned.apk.
+android-release: android-aar
+	cd android && JAVA_HOME=$(JAVA_HOME_GRADLE) ANDROID_HOME=$(ANDROID_HOME) ./gradlew assembleRelease --console=plain
 
 # Desktop application (Qt 6, qmake): desktop/build/, then its tests, which
 # need no display.

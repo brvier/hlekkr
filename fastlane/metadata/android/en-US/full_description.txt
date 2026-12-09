@@ -1,0 +1,21 @@
+Hlekkr keeps the same folders on your phone and on your computers. The devices talk to each other directly: no account, and no third-party server in between.
+
+This application is one device of a group. It needs at least one other device that runs Hlekkr, such as a Linux computer with its daemon (https://hlekkr.rvier.fr). Alone, it has nothing to synchronize with.
+
+What it does:
+
+* Backs up the photos as soon as they are taken, and shows how many of your devices keep each one.
+* Synchronizes other folders both ways, receive-only or send-only.
+* Links devices with a QR code or a string, valid five minutes and used once. Removing a device revokes it on all the others.
+* Finds the devices on the local network. Away from home, it reaches them through a hub of yours, a Raspberry Pi for instance.
+* Can keep encrypted copies on a machine that is not yours, which can neither read the files nor learn their names. A printed recovery sheet restores everything from it.
+* Never replaces or deletes a file without a trash, kept for a year. A file changed on two devices keeps both versions. A mass deletion waits for your confirmation.
+* Shows every abnormal state with what resolves it: a conflict, a file in error, an absent device.
+* Limits mobile data: Wi-Fi only for a folder, a maximum size per file, a monthly cap.
+* Wakes up every 15 minutes and when a photo is taken, then goes back to sleep. Staying connected is an option.
+
+Encryption: every connection is TLS 1.3 with the hybrid key exchange X25519MLKEM768, and each device proves its identity with two signatures, Ed25519 and ML-DSA-65. All of it comes from the Go standard library. The construction is documented, and it has NOT been audited: this is a personal project.
+
+Permissions: access to all files, to read and write the folders you choose; camera, to scan the QR codes; notifications, shown during a background transfer; exemption from battery optimization, to synchronize in the background.
+
+The interface is in French only for now.

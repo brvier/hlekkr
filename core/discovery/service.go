@@ -177,6 +177,34 @@ func multicastInterfaces() []net.Interface {
 // ErrUnavailable means no multicast socket could be opened.
 var ErrUnavailable = errors.New("discovery: no multicast socket")
 
+// Reachable tells whether the system lets a packet out to the mDNS group:
+// nil once an interface took a query, the last error otherwise. macOS
+// refuses, with "no route to host", a program that the person at the screen
+// has not allowed on the local network; root is not asked.
+func Reachable() error {
+	links := openLinks()
+	if len(links) == 0 {
+		return ErrUnavailable
+	}
+	defer func() {
+		for _, l := range links {
+			l.close()
+		}
+	}()
+	query, _ := buildQuery()
+	last := errors.New("discovery: no multicast interface")
+	for _, l := range links {
+		for _, ifi := range multicastInterfaces() {
+			err := l.send(query, &ifi)
+			if err == nil {
+				return nil
+			}
+			last = err
+		}
+	}
+	return last
+}
+
 // Run serves until ctx ends.
 func (s *Service) Run(ctx context.Context) error {
 	links := openLinks()
@@ -248,14 +276,30 @@ func (s *Service) Run(ctx context.Context) error {
 	}
 
 	query, _ := buildQuery()
+	refused := false
 	round := func() {
+		sent := false
+		var failure error
 		for _, l := range links {
 			for i := range ifs {
-				l.send(query, &ifs[i])
+				if err := l.send(query, &ifs[i]); err != nil {
+					failure = err
+				} else {
+					sent = true
+				}
 				if s.cfg.Port > 0 {
 					s.announce(l, &ifs[i])
 				}
 			}
+		}
+		// Said once, when it starts: on macOS it lasts until the daemon is
+		// allowed on the local network (Reachable).
+		switch {
+		case sent:
+			refused = false
+		case failure != nil && !refused:
+			refused = true
+			s.cfg.Log.Warn("discovery: the system lets nothing out to the local network", "err", failure)
 		}
 	}
 	// RFC 6762 §8.3: announce at start, then again a little later.

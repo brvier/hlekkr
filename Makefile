@@ -9,8 +9,9 @@ JAVA_HOME_GRADLE ?= /opt/android-studio/jbr
 VERSION   ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS   := -s -w -X hlekkr/core/brand.Version=$(VERSION)
 PKGVER    ?= $(shell sed -n 's/^pkgver=//p' packaging/arch/PKGBUILD)
+MACOS_MIN ?= 13.0
 
-.PHONY: check vet test race build build-arm64 proto notices icon sim e2e e2e-big fuzz shell-test dist android-aar android-apk desktop desktop-test site site-card clean
+.PHONY: check vet test race build build-arm64 build-macos proto notices icon sim e2e e2e-big fuzz shell-test dist android-aar android-apk desktop desktop-test site site-card clean
 
 check: vet test shell-test
 
@@ -28,6 +29,21 @@ build:
 
 build-arm64:
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o bin/linux-arm64/ ./cmd/...
+
+# macOS, to run on a Mac (the CI's): bin/macos/, one binary for both
+# processors, signed by nobody ("-") as Apple's processors require. cgo is
+# needed there, for the file change notification (D57); the oldest macOS
+# served is the one of Go itself.
+build-macos:
+	for arch in arm64 amd64; do \
+		CGO_ENABLED=1 GOOS=darwin GOARCH=$$arch MACOSX_DEPLOYMENT_TARGET=$(MACOS_MIN) \
+			$(GO) build -trimpath -ldflags '$(LDFLAGS)' -o bin/macos-$$arch/ ./cmd/... || exit 1; \
+	done
+	mkdir -p bin/macos
+	for b in hlekkrd hlekkrctl; do \
+		lipo -create -output bin/macos/$$b bin/macos-arm64/$$b bin/macos-amd64/$$b && \
+			codesign --force --sign - bin/macos/$$b || exit 1; \
+	done
 
 proto:
 	PATH="$$(dirname $$($(GO) tool -n protoc-gen-go)):$$PATH" protoc --go_out=. --go_opt=paths=source_relative core/protocol/pb/*.proto

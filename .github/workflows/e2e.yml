@@ -12,8 +12,15 @@ permissions:
 
 jobs:
   e2e:
-    name: make e2e
-    runs-on: ubuntu-24.04
+    name: make e2e (${{ matrix.system }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS too: nowhere else do two daemons run there (D57). Its local
+        # discovery test skips itself: the system lets no multicast out of a
+        # program nobody allowed, and nobody is there to allow it.
+        system: [ubuntu-24.04, macos-26]
+    runs-on: ${{ matrix.system }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -22,4 +29,9 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      # The hub test's scanners come from several loopback addresses. Linux
+      # answers on all of 127.0.0.0/8, macOS on the first alone until asked.
+      - name: Loopback addresses
+        if: runner.os == 'macOS'
+        run: for n in 2 3 4 5 6 7 8 9; do sudo ifconfig lo0 alias "127.0.0.$n" up; done
       - run: make e2e

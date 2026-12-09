@@ -344,6 +344,10 @@ func TestLocalDiscovery(t *testing.T) {
 	if len(discovery.LocalAddresses([]string{":1"})) == 0 {
 		t.Skip("no multicast-capable interface")
 	}
+	// macOS, to a program that was not allowed on the local network.
+	if err := discovery.Reachable(); err != nil {
+		t.Skipf("the system lets no multicast out: %v", err)
+	}
 	base := baseDir(t)
 	a, b := newDaemonListen(t, base, "alpha", true), newDaemonListen(t, base, "beta", true)
 	a.mustCtl("device", "add", b.id, "--name", "beta")

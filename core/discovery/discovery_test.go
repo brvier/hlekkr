@@ -93,6 +93,9 @@ func TestTwoServices(t *testing.T) {
 	if len(multicastInterfaces()) == 0 {
 		t.Skip("no multicast interface")
 	}
+	if err := Reachable(); err != nil {
+		t.Skipf("the system lets no multicast out: %v", err)
+	}
 	a, b := newID(t), newID(t)
 	var mu sync.Mutex
 	found := map[identity.DeviceID]string{}

@@ -367,6 +367,14 @@ func readAll(c net.Conn, d time.Duration) ([]byte, error, time.Duration) {
 // TestHubExposure: what an arbitrary client of the public port obtains.
 func TestHubExposure(t *testing.T) {
 	base := baseDir(t)
+	// The scanners below come from several addresses, as from several
+	// machines. Linux answers on all of 127.0.0.0/8; macOS on 127.0.0.1
+	// alone until lo0 is given the others (e2e.yml does).
+	if ln, err := net.Listen("tcp", "127.0.0.2:0"); err != nil {
+		t.Skipf("no second loopback address: %v", err)
+	} else {
+		ln.Close()
+	}
 	port := portOf(t)
 	h := newDaemonWith(t, base, "pivot", hubConfig("pivot", port, "localhost:"+port, ""), "")
 	addr := "127.0.0.1:" + port

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -398,15 +399,28 @@ func xdg(env, fallback string) string {
 	return filepath.Join(home, fallback)
 }
 
-// DefaultPaths follows the XDG base directory specification.
+// DefaultPaths follows the XDG base directory specification, on macOS too:
+// the same paths as on Linux, and the same documentation.
 func DefaultPaths() Paths {
-	runtime := os.Getenv("XDG_RUNTIME_DIR")
-	if runtime == "" {
-		runtime = filepath.Join(os.TempDir(), fmt.Sprintf("%s-%d", brand.Name, os.Getuid()))
-	}
+	state := filepath.Join(xdg("XDG_STATE_HOME", ".local/state"), brand.Name)
 	return Paths{
 		ConfigFile: filepath.Join(xdg("XDG_CONFIG_HOME", ".config"), brand.Name, "config.toml"),
-		StateDir:   filepath.Join(xdg("XDG_STATE_HOME", ".local/state"), brand.Name),
-		Socket:     filepath.Join(runtime, brand.SocketName),
+		StateDir:   state,
+		Socket:     filepath.Join(socketDir(runtime.GOOS, os.Getenv("XDG_RUNTIME_DIR"), state), brand.SocketName),
 	}
+}
+
+// socketDir is where the local API socket goes: the session's runtime
+// directory. Without one, a directory of the user's own among the temporary
+// files; except on macOS, which has no runtime directory and clears old
+// files out of the temporary ones, the socket of a running daemon included:
+// the state directory there.
+func socketDir(goos, runtimeDir, state string) string {
+	switch {
+	case runtimeDir != "":
+		return runtimeDir
+	case goos == "darwin":
+		return state
+	}
+	return filepath.Join(os.TempDir(), fmt.Sprintf("%s-%d", brand.Name, os.Getuid()))
 }

@@ -79,7 +79,16 @@ Daemon::Daemon(const QString &socket, QObject *parent)
 
 QString Daemon::defaultSocket() {
     QString directory = qEnvironmentVariable("XDG_RUNTIME_DIR");
-#ifdef Q_OS_UNIX
+#if defined(Q_OS_MACOS)
+    // As the daemon does (core/config): macOS has no runtime directory and
+    // clears its temporary ones, so the socket is in the state directory.
+    if (directory.isEmpty()) {
+        QString state = qEnvironmentVariable("XDG_STATE_HOME");
+        if (!QDir::isAbsolutePath(state))
+            state = QDir::homePath() + "/.local/state";
+        directory = state + "/" BRAND_NAME;
+    }
+#elif defined(Q_OS_UNIX)
     if (directory.isEmpty())
         directory = QDir::tempPath() + "/" BRAND_NAME "-" + QString::number(getuid());
 #endif

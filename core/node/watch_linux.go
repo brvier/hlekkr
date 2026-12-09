@@ -9,8 +9,6 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/unix"
-
-	"hlekkr/core/brand"
 )
 
 // watcher reports changes below a folder root through inotify. Any event
@@ -59,13 +57,7 @@ func startWatcher(root string, notify func(), onErr func(error)) (*watcher, erro
 	return w, nil
 }
 
-func (w *watcher) skip(dir string) bool {
-	rel, err := filepath.Rel(w.root, dir)
-	if err != nil {
-		return true
-	}
-	return rel == brand.ReservedDir || strings.HasPrefix(rel, brand.ReservedDir+string(filepath.Separator))
-}
+func (w *watcher) skip(dir string) bool { return reservedPath(w.root, dir) }
 
 // addTree watches dir and every directory below it (symlinks not followed).
 func (w *watcher) addTree(dir string) error {

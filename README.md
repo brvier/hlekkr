@@ -2,8 +2,8 @@
 
 <img src="docs/img/logo.svg" alt="" width="96" align="right">
 
-Peer-to-peer folder synchronization between your devices (Linux, Android), with post-quantum
-encryption, without a third-party server. Personal, **unaudited** project: see `docs/CRYPTO.md` for
+Peer-to-peer folder synchronization between your devices (Linux, Android, and macOS as far as a
+CI can tell), with post-quantum encryption, without a third-party server. Personal, **unaudited** project: see `docs/CRYPTO.md` for
 what is built and what is not guaranteed.
 
 Website: [hlekkr.rvier.fr](https://hlekkr.rvier.fr), in English and in French.
@@ -41,10 +41,12 @@ the laptop), Omarchy panel, desktop application, desktop notifications.
 ```sh
 make build        # bin/hlekkrd, bin/hlekkrctl
 make build-arm64  # bin/linux-arm64/: the hub (Raspberry Pi)
+make build-macos  # bin/macos/, on a Mac: both processors in one binary
 make check        # go vet + tests
 ```
 
-Go 1.27 or newer; no system dependency (no cgo).
+Go 1.27 or newer; no system dependency (no cgo), except on macOS, where being told of file changes
+takes cgo and Apple's command line tools.
 
 Desktop application (Qt 6 with `qmake6`: `qt6-base` and `qt6-declarative` on Arch):
 
@@ -80,6 +82,47 @@ other's call through as the reply to its own (`docs/PROTOCOL.md`). A phone on th
 announces itself and the computer calls it: nothing to open there either. The package provides a ufw
 profile for a network that does not relay multicast (guest Wi-Fi), for example `sudo ufw allow from
 192.168.1.0/24 to any app hlekkr`.
+
+## Installing (macOS)
+
+The macOS build is compiled, tested and installed under launchd by the CI, on GitHub's Macs; its
+author has no Mac, so nobody has used it for real yet. What a person at the screen would see
+(permission requests, warnings about an unidentified developer) is not known.
+
+The release's `hlekkr-X.Y.Z-macos.tar.gz` holds the daemon and `hlekkrctl` for both processors
+(macOS 13 or later) and the launchd agent that starts the daemon with the session:
+
+```sh
+curl -LO https://github.com/brvier/hlekkr/releases/download/vX.Y.Z/hlekkr-X.Y.Z-macos.tar.gz
+tar xzf hlekkr-X.Y.Z-macos.tar.gz && cd hlekkr-X.Y.Z-macos
+sudo mkdir -p /usr/local/bin
+sudo install -m 755 hlekkrd hlekkrctl /usr/local/bin/
+mkdir -p ~/Library/LaunchAgents ~/Library/Logs
+sed "s|@HOME@|$HOME|" fr.rvier.hlekkrd.plist > ~/Library/LaunchAgents/fr.rvier.hlekkrd.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/fr.rvier.hlekkrd.plist
+tail -f ~/Library/Logs/hlekkrd.log                    # logs
+launchctl bootout gui/$(id -u)/fr.rvier.hlekkrd       # stops it, until the next bootstrap
+```
+
+`hlekkrctl` and its terminal interface work as on Linux, with the same files in `~/.config/hlekkr`
+and `~/.local/state/hlekkr`. What differs:
+
+- macOS lets a program reach the local network only once the person at the screen has allowed it
+  (System Settings, Privacy & Security, Local Network). Until `hlekkrd` is allowed there, it finds
+  no device and connects to none on the network, and its log says that the system lets nothing
+  out; the CI's Macs show it, where nobody can answer.
+- The binaries are signed by nobody. Fetched with `curl` they carry no mark; a browser marks what it
+  downloads, and macOS may then refuse to run it until `xattr -d com.apple.quarantine hlekkrd
+  hlekkrctl`.
+- The local API's socket is `~/.local/state/hlekkr/hlekkr.sock`: macOS has no runtime directory and
+  clears its temporary ones.
+- File changes come from FSEvents, one watch for a whole folder whatever its size.
+- A file name that is not in the composed form of Unicode (NFC) is reported and not synchronized, as
+  everywhere; applications on a Mac often write accented names in the other form.
+- The daemon dials from any port, not from its listening one: a device behind a firewall has to be
+  the one that calls the Mac, or has to let it in.
+- No desktop notification (the daemon sends them through `notify-send`), no panel, and the desktop
+  application is not built for macOS yet.
 
 ## Pairing two devices
 
@@ -217,7 +260,7 @@ if it differs from that of `hlekkrctl` (package updated without restarting the d
 | `~/.local/state/hlekkr/index/<folder>.db` | SQLite index of each folder (sealed entries on an untrusted node) |
 | `~/.local/state/hlekkr/vault/<folder>/` | encrypted blocks of a vault (untrusted node) |
 | `~/.local/state/hlekkr/recovery-pending` | secret of a restore in progress, erased once the nodes have accepted the restore |
-| `$XDG_RUNTIME_DIR/hlekkr.sock` | local API (permissions `0600`) |
+| `$XDG_RUNTIME_DIR/hlekkr.sock` | local API (permissions `0600`); on macOS, `~/.local/state/hlekkr/hlekkr.sock` |
 
 ## License
 

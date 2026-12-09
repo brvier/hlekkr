@@ -42,9 +42,6 @@ jobs:
       - name: Install zbarimg
         run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends zbar-tools
       - run: make check
-      # Not shipped yet, but the daemon and the CLI must keep compiling there.
-      - name: Build for macOS
-        run: GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build ./cmd/...
 
   linux:
     name: Linux binaries
@@ -72,6 +69,75 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux
+          path: out/*.tar.gz
+          if-no-files-found: error
+
+  # Nobody here has a Mac: this job is the only place where the macOS code is
+  # compiled whole (the file change notification needs cgo and Apple's SDK)
+  # and run (docs/DECISIONS.md D57); the acceptance run with two daemons is
+  # in e2e.yml. Each step runs even when an earlier one failed, so that one
+  # run tells all there is to fix.
+  macos:
+    name: macOS tests and binaries
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Test
+        run: |
+          sw_vers
+          # Without cgo the watcher is the one that does nothing.
+          go env CGO_ENABLED | grep -x 1
+          go vet ./...
+          go test ./...
+      # macOS lets no multicast out of a program that was not given access to
+      # the local network, which only a person at the screen can give
+      # (actions/runner-images#10924): the discovery test skipped itself
+      # above. Root is not asked, so it runs there, and must pass.
+      - name: Discovery on the local network, as root
+        if: ${{ !cancelled() }}
+        run: |
+          go test -c -o "$RUNNER_TEMP/discovery.test" ./core/discovery
+          sudo "$RUNNER_TEMP/discovery.test" -test.run TestTwoServices -test.v | tee "$RUNNER_TEMP/discovery.log"
+          grep -q -- '--- PASS: TestTwoServices' "$RUNNER_TEMP/discovery.log"
+      - name: Version
+        id: version
+        if: ${{ !cancelled() }}
+        run: .github/version.sh >> "$GITHUB_OUTPUT"
+      - name: Build
+        if: ${{ !cancelled() }}
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          make build-macos VERSION="$VERSION"
+          go version -m bin/macos-arm64/hlekkrd | grep -F CGO_ENABLED=1
+          for b in bin/macos/hlekkrd bin/macos/hlekkrctl; do
+            lipo -archs "$b" | grep -w arm64 | grep -w x86_64
+            codesign --verify --strict --all-architectures --verbose "$b"
+            # The oldest macOS each half accepts.
+            vtool -show-build "$b" | grep -E 'architecture|minos'
+            test "$(vtool -show-build "$b" | grep -c 'minos 13.0')" = 2
+          done
+          bin/macos/hlekkrd --version | grep -F "$VERSION"
+          # The Intel half, through Rosetta when the machine has it.
+          if arch -x86_64 /usr/bin/true 2> /dev/null; then
+            arch -x86_64 bin/macos/hlekkrd --version | grep -F "$VERSION"
+          else
+            echo "no Rosetta here: the Intel half is not run"
+          fi
+          .github/archive.sh "$VERSION" out macos
+      - name: Install as the README says, under launchd
+        if: ${{ !cancelled() }}
+        run: .github/macos-check.sh out/hlekkr-*-macos.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos
           path: out/*.tar.gz
           if-no-files-found: error
 
@@ -175,7 +241,7 @@ jobs:
   release:
     name: GitHub release
     if: github.ref_type == 'tag'
-    needs: [check, linux, arch, android]
+    needs: [check, linux, macos, arch, android]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -187,6 +253,10 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: linux
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos
           path: dist
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

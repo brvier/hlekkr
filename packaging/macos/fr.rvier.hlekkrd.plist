@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  launchd user agent of the sync daemon: started when the session opens,
+  started again if it fails. launchd expands neither "~" nor variables, so
+  the installation writes the home folder into the two log paths (README.md),
+  then:
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/fr.rvier.hlekkrd.plist
+  The daemon only touches your folders, ~/.config and ~/.local/state.
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>fr.rvier.hlekkrd</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/local/bin/hlekkrd</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<!-- 0077, in decimal: property lists have no octal. -->
+	<key>Umask</key>
+	<integer>63</integer>
+	<key>StandardOutPath</key>
+	<string>@HOME@/Library/Logs/hlekkrd.log</string>
+	<key>StandardErrorPath</key>
+	<string>@HOME@/Library/Logs/hlekkrd.log</string>
+</dict>
+</plist>

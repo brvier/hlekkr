@@ -1096,3 +1096,52 @@ Sessions (§3, §5):
   `CNAME` file); its DNS record is a CNAME to `brvier.github.io`.
 - `404.html` answers a missing address. It has no text but the names of the languages, each a
   link to that language's page, and its links start at the root: it is shown at any address.
+
+## D57. macOS: the daemon and the CLI, built and tested by the CI alone (2026-12-09)
+
+- Requested: a macOS version built by the CI, with the file change notification and a launchd
+  agent. The author has no Mac: GitHub's are the only ones this code has run on, and nobody has
+  used it. `SPEC.md` §2 is amended; iOS stays out (an application to write, and no background
+  synchronization there).
+- File changes come from FSEvents (`core/node/watch_darwin.go`): one stream for a folder's whole
+  tree. As with inotify, any event only asks for a scan, and what happens in the reserved
+  directory is dropped. Events name files by the path the system itself gives them (links
+  followed, letters in the disk's case), so the root is asked for in that form (`F_GETPATH`)
+  before paths are compared.
+- Rejected: kqueue through `golang.org/x/sys`, which needs no cgo. A watched directory only tells
+  of its entries: seeing a file written in place takes one open file per file of the folder,
+  thousands for a folder of photos, against the limit of the process.
+- The price is cgo on macOS, for that one file, and so a build on a Mac (`make build-macos`).
+  Without cgo the macOS build still compiles, as from Linux, and has no notification: the
+  hourly rescan alone, and a visible `watch-error`. The CI checks that what it ships has cgo.
+- One binary for both processors, for macOS 13 and later (Go 1.27's own floor), signed by
+  nobody: enough for Apple's processors to run it, not for macOS to trust a download. No
+  notarization: it takes a paid Apple account.
+- `packaging/macos/fr.rvier.hlekkrd.plist` is the launchd user agent: started with the session,
+  started again when it fails, its log in `~/Library/Logs`. launchd expands neither `~` nor
+  variables, so the installation writes the home folder into it. Rejected: `sh -c` around the
+  daemon to expand `$HOME`, which the system would then list as `sh`.
+- Same paths as on Linux (`~/.config`, `~/.local/state`), so that the documentation holds for
+  both. The socket alone moves, into the state directory: macOS has no runtime directory, and
+  clears old files out of its temporary ones, the socket of a running daemon included.
+- `hlekkrctl ui` runs there too: only the two requests that read and write a terminal's
+  settings differ.
+- The CI's `macos` job vets and tests with cgo (the watcher's test runs against the real
+  FSEvents, as it runs against inotify on Linux), builds, checks the binary (both processors,
+  signature, oldest macOS, cgo), then `.github/macos-check.sh` installs the archive as the
+  README says and lets launchd start the daemon: it answers the CLI, sees a new file with no
+  rescan asked, is started again after a kill, and the terminal interface opens. `e2e.yml` runs
+  the acceptance tests on a Mac too, once its loopback interface has the addresses the hub test
+  dials from. A release gains `hlekkr-X.Y.Z-macos.tar.gz`.
+- macOS lets a program that the person at the screen has not allowed send nothing to the local
+  network, multicast included ("no route to host"). Nobody can allow it on the CI's Macs
+  (actions/runner-images#10924): the discovery tests skip themselves there (the one of the
+  package and the one between two daemons), and the job runs the first again as root, which is
+  not asked, where it must pass. On a real Mac the daemon stays alone until it is allowed in the
+  system's settings, and says so once in its log (`discovery.Reachable`).
+- Not ported: dialing from the listening port (D37), so a device behind a firewall has to call
+  the Mac; desktop notifications (`notify-send`); the desktop application.
+- Known and left as they are: applications on a Mac often write accented names in decomposed
+  Unicode, which the engine reports and does not synchronize (`SPEC.md` §7); the Finder's
+  `.DS_Store` files are synchronized like any other. What macOS asks the person at the screen
+  (access to Documents, to the local network, the unidentified developer) is not known.

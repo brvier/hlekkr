@@ -21,6 +21,10 @@ the Réglages, Licences (Settings, Licenses) screen.
 Notable transitive dependencies of `ncruces/go-sqlite3`: `ncruces/go-sqlite3-wasm` (SQLite
 translated to Go), `ncruces/julianday`, `golang.org/x/sys`.
 
+On macOS only, the daemon also links Apple's CoreServices framework, through cgo, for FSEvents
+(D57): part of the system, nothing to ship, no license to reproduce. Rejected: kqueue through
+`golang.org/x/sys` (one open file per watched file), `fsnotify` (kqueue as well).
+
 ## Android
 
 | Library | Reason | Rejected alternative |

@@ -16,6 +16,9 @@ construction: `docs/CRYPTO.md`, to be changed **before** the code it describes.
 - `make sim SEEDS=1000`: multi-node simulation bench.
 - `make fuzz FUZZTIME=30s`: short fuzzing of every target.
 - `make build`, `make build-arm64`: Linux binaries (amd64, arm64 without cgo).
+- macOS (D57) is built and run by the CI only (`macos` job, `.github/macos-check.sh`):
+  `make build-macos` needs a Mac (cgo for FSEvents, `lipo`, `codesign`). From Linux,
+  `GOOS=darwin CGO_ENABLED=0 go vet ./...` checks everything but `core/node/watch_darwin.go`.
 - `make proto`: regenerates the protobuf code (`protoc` + `protoc-gen-go`).
 - `make notices`: regenerates `NOTICES` (licenses of the linked Go modules) after a dependency
   change; a test checks it. A new Android library goes into `noticeRules` in

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"hlekkr/core/brand"
 	"hlekkr/core/identity"
 )
 
@@ -95,5 +96,22 @@ func TestValidationErrors(t *testing.T) {
 		if _, err := Load(path); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+func TestSocketDir(t *testing.T) {
+	state := filepath.FromSlash("/home/u/.local/state/" + brand.Name)
+	if got := socketDir("linux", "/run/user/1000", state); got != "/run/user/1000" {
+		t.Errorf("linux, with a runtime directory: %q", got)
+	}
+	if got := socketDir("darwin", "/run/user/1000", state); got != "/run/user/1000" {
+		t.Errorf("macOS, with a runtime directory asked for: %q", got)
+	}
+	// macOS clears its temporary directories: the socket stays out of them.
+	if got := socketDir("darwin", "", state); got != state {
+		t.Errorf("macOS: %q", got)
+	}
+	if got := socketDir("linux", "", state); got == state || !strings.HasPrefix(got, os.TempDir()) {
+		t.Errorf("linux, without a runtime directory: %q", got)
 	}
 }

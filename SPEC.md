@@ -50,7 +50,8 @@ Goals:
 
 - NAT traversal (hole punching), third-party relays, global discovery.
 - Intra-block differential synchronization (rsync), deduplication across files.
-- Windows, macOS, iOS.
+- Windows, iOS. macOS came after version 1, for the daemon and `hlekkrctl` only, built and tested
+  by the CI and never run by a person (`docs/DECISIONS.md` D57).
 - Sharing with third parties, multi-user management, web interface.
 - Encryption at rest on trusted devices (disks are assumed to be encrypted by the OS). Untrusted
   nodes, on the other hand, store only encrypted data (section 14).
@@ -93,7 +94,7 @@ shell/             Quickshell plugin for Omarchy
 android/           Android application
 sim/               multi-node simulation bench
 docs/              DECISIONS.md, DEPENDENCIES.md, PROTOCOL.md, CRYPTO.md
-packaging/         systemd user unit, PKGBUILD
+packaging/         systemd user unit, PKGBUILD, launchd agent (macOS)
 ```
 
 ## 4. Identity and cryptography
@@ -231,8 +232,8 @@ from synchronization.
 
 ## 8. Synchronization engine
 
-- **Local detection**: inotify (Linux) with event batching, plus a full periodic rescan (1 h by
-  default) and at startup. On Android: rescan on trigger (section 10).
+- **Local detection**: inotify (Linux) or FSEvents (macOS) with event batching, plus a full
+  periodic rescan (1 h by default) and at startup. On Android: rescan on trigger (section 10).
 - **File being written**: do not index a file whose size or mtime changed during hashing, or that
   disappeared between the listing and the reading (renamed, removed); retry later, with no error.
   Android's media store temporaries (`.pending-*`, `.trashed-*`) are never synchronized.
@@ -307,10 +308,12 @@ on the interface side.
 
 - `hlekkrd` as a systemd user service; TOML configuration in `$XDG_CONFIG_HOME/hlekkr/`.
 - Structured logging to journald.
+- On macOS: a launchd user agent, the same paths, the log in `~/Library/Logs/hlekkrd.log`.
 
 ### Local API
 
-HTTP + JSON over the Unix socket `$XDG_RUNTIME_DIR/hlekkr.sock` (permissions `0600`):
+HTTP + JSON over the Unix socket `$XDG_RUNTIME_DIR/hlekkr.sock` (permissions `0600`; in the state
+directory on macOS, which has no runtime directory):
 
 - `GET /status`: global state (`ok`, `syncing`, `warning`, `error`);
 - `GET /folders`, `GET /folders/{id}`: state, pending files, errors, conflicts;

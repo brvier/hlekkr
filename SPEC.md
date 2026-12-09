@@ -50,8 +50,9 @@ Goals:
 
 - NAT traversal (hole punching), third-party relays, global discovery.
 - Intra-block differential synchronization (rsync), deduplication across files.
-- Windows, iOS. macOS came after version 1, for the daemon and `hlekkrctl` only, built and tested
-  by the CI and never run by a person (`docs/DECISIONS.md` D57).
+- Windows, iOS. macOS came after version 1, for the daemon, `hlekkrctl` and the desktop
+  application, built and tested by the CI and never run by a person (`docs/DECISIONS.md` D57,
+  D58).
 - Sharing with third parties, multi-user management, web interface.
 - Encryption at rest on trusted devices (disks are assumed to be encrypted by the OS). Untrusted
   nodes, on the other hand, store only encrypted data (section 14).
@@ -94,7 +95,7 @@ shell/             Quickshell plugin for Omarchy
 android/           Android application
 sim/               multi-node simulation bench
 docs/              DECISIONS.md, DEPENDENCIES.md, PROTOCOL.md, CRYPTO.md
-packaging/         systemd user unit, PKGBUILD, launchd agent (macOS)
+packaging/         systemd user unit, PKGBUILD, launchd agent and application bundle (macOS)
 ```
 
 ## 4. Identity and cryptography

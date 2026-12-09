@@ -135,6 +135,16 @@ const (
 // WiFiOnly reports whether the folder waits for an unmetered network.
 func (f Folder) WiFiOnly() bool { return f.Network == NetworkWiFiOnly }
 
+// hostName makes a device's name of the machine's: macOS gives its own with
+// the ".local" under which it announces itself on the network.
+func hostName(h string) string {
+	h = strings.TrimSuffix(h, ".local")
+	if h == "" {
+		return brand.Name
+	}
+	return h
+}
+
 // Defaults fills unset options.
 func (c *Config) Defaults() {
 	if c.Device.Listen == nil {
@@ -144,10 +154,7 @@ func (c *Config) Defaults() {
 	}
 	if c.Device.Name == "" {
 		h, _ := os.Hostname()
-		if h == "" {
-			h = brand.Name
-		}
-		c.Device.Name = h
+		c.Device.Name = hostName(h)
 	}
 	if c.Options.RescanInterval.Duration == 0 {
 		c.Options.RescanInterval.Duration = time.Hour

@@ -396,6 +396,22 @@ private slots:
         show("folder", "documents-k3x9a", "problems-folder");
         show("offered", "photos-7hq2m", "offered");
         show("folder", "no-such-folder", "gone");
+
+        // The daemon stops answering: the window says how the system at
+        // hand starts it.
+        for (const char *part : {"GET /status", "GET /folders", "GET /devices"})
+            fake.reply(part, "{}", 500);
+        daemon.refresh();
+        QTRY_COMPARE(window->property("syncState").toString(), QString("offline"));
+        show("", "", "offline");
+        QObject *help = window->findChild<QObject *>("offlineHelp");
+        QVERIFY(help);
+        const QString command = help->property("text").toString();
+#if defined(Q_OS_MACOS)
+        QVERIFY2(command.contains("launchctl bootstrap") && command.contains(BRAND_NAME "d.plist"), qPrintable(command));
+#else
+        QVERIFY2(command.contains("systemctl --user") && command.contains(BRAND_NAME "d"), qPrintable(command));
+#endif
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
     }
 };

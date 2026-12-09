@@ -78,9 +78,9 @@ jobs:
   # in e2e.yml. Each step runs even when an earlier one failed, so that one
   # run tells all there is to fix.
   macos:
-    name: macOS tests and binaries
+    name: macOS tests, binaries and application
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -135,10 +135,37 @@ jobs:
       - name: Install as the README says, under launchd
         if: ${{ !cancelled() }}
         run: .github/macos-check.sh out/hlekkr-*-macos.tar.gz
+      # The desktop application (D58). A Mac has no Qt: the Qt Project's own
+      # builds, as the script names them, are the ones the application carries.
+      - name: Qt
+        id: qt
+        if: ${{ !cancelled() }}
+        run: .github/qt-macos.sh "$RUNNER_TEMP/qt" >> "$GITHUB_OUTPUT"
+      - name: Desktop tests
+        if: ${{ !cancelled() }}
+        env:
+          QMAKE: ${{ steps.qt.outputs.qt }}/bin/qmake
+        run: GRAB_DIR="$PWD/views" make desktop-test
+      - name: Application, in a disk image
+        if: ${{ !cancelled() }}
+        env:
+          QT: ${{ steps.qt.outputs.qt }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: .github/macos-app.sh "$VERSION" out "$PWD/views"
+      # What the application looks like on a Mac, where nobody sees it: each
+      # view as the tests draw it, and the window the last step opened.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: macos-views
+          path: views/*.png
+          if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos
-          path: out/*.tar.gz
+          path: |
+            out/*.tar.gz
+            out/*.dmg
           if-no-files-found: error
 
   # Arch has the Qt the desktop application is written for (Ubuntu's is too

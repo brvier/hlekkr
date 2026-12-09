@@ -20,3 +20,16 @@ SOURCES += \
     src/theme.cpp
 
 RESOURCES += src/resources.qrc
+
+# macOS (D58): a bundle that carries the name people read, for both kinds of
+# Mac, with the properties and the icon of packaging/macos. The system wants
+# three numbers for a version: what follows them in a build between two
+# releases is left out, and a build without a version says 0.0.0.
+macos {
+    TARGET = $$BRAND_DISPLAY
+    QMAKE_APPLE_DEVICE_ARCHS = x86_64 arm64
+    VERSION = $$replace(APP_VERSION, "^v?([0-9]+\\.[0-9]+\\.[0-9]+).*$", "\\1")
+    !contains(VERSION, "[0-9]+\\.[0-9]+\\.[0-9]+"): VERSION = 0.0.0
+    QMAKE_INFO_PLIST = $$PWD/../packaging/macos/Info.plist
+    ICON = $$PWD/../packaging/macos/app.icns
+}

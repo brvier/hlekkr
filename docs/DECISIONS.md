@@ -1140,8 +1140,67 @@ Sessions (§3, §5):
   not asked, where it must pass. On a real Mac the daemon stays alone until it is allowed in the
   system's settings, and says so once in its log (`discovery.Reachable`).
 - Not ported: dialing from the listening port (D37), so a device behind a firewall has to call
-  the Mac; desktop notifications (`notify-send`); the desktop application.
+  the Mac; desktop notifications (`notify-send`). The desktop application came next (D58).
 - Known and left as they are: applications on a Mac often write accented names in decomposed
   Unicode, which the engine reports and does not synchronize (`SPEC.md` §7); the Finder's
   `.DS_Store` files are synchronized like any other. What macOS asks the person at the screen
   (access to Documents, to the local network, the unidentified developer) is not known.
+
+## D58. macOS: the desktop application, in a disk image that carries Qt (2026-12-09)
+
+- Requested, after D57: the window too. There is still no Mac: GitHub's build the application,
+  test it and open it, and nobody has clicked in it.
+- The code is the one of Linux (D55). What a Mac needed: a bundle with the name people read, for
+  both processors, whose properties are `packaging/macos/Info.plist`; an icon; a hint that names
+  launchd where the Linux one names systemd, when the daemon does not answer; build scripts that
+  take the Qt to use (`QMAKE`). The socket was already looked for where the daemon puts it (D57).
+- The icon is `packaging/macos/app.icns`, drawn by `docs/img/icon.py` from the same geometry as
+  the others: the tile takes 824 of the 1024 pixels, the margin the icons of a Mac keep. The
+  script writes the file itself, PNG pictures behind a header, so that no tool of a Mac is
+  needed; the CI's Mac reads it back with `iconutil`.
+- A Mac has no Qt. The application is built with the Qt Project's own builds for macOS, version
+  6.12.1, the minor version it is written with on Arch: both processors in each library.
+  `.github/qt-macos.sh` fetches the three archives it needs (qtbase, qtdeclarative, qtsvg) from
+  `download.qt.io` and holds their names and their SHA-256. Rejected: Homebrew's Qt, for one
+  processor and for nothing older than the macOS of the machine that builds; `aqtinstall` or an
+  action that wraps it, a program and its own dependencies inside the job that builds what a
+  release ships, for what a few lines of shell do; building Qt, which takes hours.
+- The price: macOS 14.4 or later for the application, Qt's own floor, where the daemon runs from
+  macOS 13.
+- `macdeployqt` puts Qt inside the bundle. The database drivers it brings along are removed:
+  they want libraries no Mac has, and the application stores nothing in a database.
+- Carrying Qt means carrying its license (LGPL-3.0). `Contents/Resources/licenses`, which the
+  disk image shows as `Licenses`, holds the license texts, the application's own, a note that
+  says which Qt this is, where its source is and how to put another build in its place, and the
+  Qt Project's own account of each module (SPDX). Qt stays a set of separate libraries, and a
+  signature by nobody lets anyone sign again after replacing them. This is the author's reading
+  of the license, not a lawyer's.
+- Signed by nobody and not notarized, as the daemon (D57): macOS refuses to open a downloaded
+  copy until the person at the screen allows it.
+- A release gains `hlekkr-X.Y.Z-macos.dmg`, beside the daemon's archive. The application does not
+  install the daemon, as `hlekkr-desktop` does not on Linux. Rejected for now: the daemon inside
+  the application, which would register it with the system itself; it is code for macOS alone
+  that nobody could try.
+- The bundle names its two languages, so that the system gives it the person's among them, and
+  English to everyone else.
+- The CI's `macos` job fetches Qt and runs the desktop tests (the fake daemon on a real socket,
+  each view drawn with the system's fonts). `.github/macos-app.sh` then builds the disk image,
+  mounts it and checks: every program in it is for both processors and needs nothing outside the
+  application and the system; the signature holds; the system reads the properties and the icon.
+  With Qt's own directory moved away, the application says its version, on each processor's
+  side. Opened by `open`, as the Finder does, next to a daemon of its own that it finds without
+  being told where, with French asked for in its preferences, it shows a window, stays open and
+  writes no QML error. Pictures of each view and of that window are kept with the run.
+- The pictures showed what the tests could not. The texts stayed in English: the language was
+  taken from the region whose dates and numbers the person uses, which a Mac sets apart from the
+  languages they read; it is now the first of those (`QLocale::uiLanguages`), on Linux too. The
+  window's frame, the system's, was light around the dark palette: on macOS the application now
+  tells the system which side its palette is on. The device was named after the machine with the
+  `.local` macOS adds: the daemon leaves it out. And over the window, the system's own question,
+  "Allow "hlekkrd" to find devices on local networks?": the first thing a person will have to
+  answer (D57).
+- Not known: what a person sees and does beyond that. The system's refusal of an unsigned
+  application and the way around it, the file dialog, the menu bar, a trackpad.
+- 157 MB once installed, 68 MB as a disk image: `macdeployqt` brings every style of Qt Quick
+  Controls, not Material alone. Left as it is: what could be removed can only be tried by
+  running the application without it.

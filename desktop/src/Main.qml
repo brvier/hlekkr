@@ -187,11 +187,13 @@ ApplicationWindow {
                     text: win.tr("state.offline")
                     font.pixelSize: 18
                 }
+                // systemd starts it on Linux, launchd on a Mac.
                 Label {
+                    objectName: "offlineHelp"
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
-                    text: win.tr("state.offlineHelp").arg(brand.daemon)
+                    text: win.tr(Qt.platform.os === "osx" ? "desktop.offlineHelpMac" : "state.offlineHelp").arg(brand.daemon)
                     color: theme.dim
                 }
             }

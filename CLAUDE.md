@@ -19,6 +19,11 @@ construction: `docs/CRYPTO.md`, to be changed **before** the code it describes.
 - macOS (D57) is built and run by the CI only (`macos` job, `.github/macos-check.sh`):
   `make build-macos` needs a Mac (cgo for FSEvents, `lipo`, `codesign`). From Linux,
   `GOOS=darwin CGO_ENABLED=0 go vet ./...` checks everything but `core/node/watch_darwin.go`.
+  The same job builds the desktop application's disk image (D58): `.github/qt-macos.sh` fetches
+  the Qt it carries, `.github/macos-app.sh` builds, packs and checks it. Another Qt is a change to
+  the first script: version, archive names, SHA-256.
+- `make icon`: draws the icons again from `docs/img/icon.py`; the macOS one needs `rsvg-convert`
+  (librsvg).
 - `make proto`: regenerates the protobuf code (`protoc` + `protoc-gen-go`).
 - `make notices`: regenerates `NOTICES` (licenses of the linked Go modules) after a dependency
   change; a test checks it. A new Android library goes into `noticeRules` in

@@ -1,11 +1,12 @@
 #!/bin/sh
 # Builds the desktop application into desktop/build/. VERSION=X.Y.Z sets the
-# version it reports.
+# version it reports; QMAKE names the qmake of the Qt to build with where the
+# system has none (macOS).
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 mkdir -p "$ROOT/build"
 cd "$ROOT/build"
 
-qmake6 "$ROOT/desktop.pro" "APP_VERSION=${VERSION:-dev}"
-make -j"$(nproc)"
+"${QMAKE:-qmake6}" "$ROOT/desktop.pro" "APP_VERSION=${VERSION:-dev}"
+make -j"$(getconf _NPROCESSORS_ONLN)"

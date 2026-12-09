@@ -1,12 +1,13 @@
 #!/bin/sh
 # Builds and runs the desktop application's tests, without a display. With
-# GRAB_DIR set, the window test also saves pictures of each view there.
+# GRAB_DIR set, the window test also saves pictures of each view there. QMAKE
+# names the qmake of the Qt to build with where the system has none (macOS).
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 mkdir -p "$ROOT/build/tests"
 cd "$ROOT/build/tests"
 
-qmake6 "$ROOT/tests/tests.pro"
-make -j"$(nproc)"
+"${QMAKE:-qmake6}" "$ROOT/tests/tests.pro"
+make -j"$(getconf _NPROCESSORS_ONLN)"
 QT_QPA_PLATFORM=offscreen QT_FORCE_STDERR_LOGGING=1 ./desktop_tests "$@"

@@ -55,6 +55,10 @@ make desktop       # desktop/build/hlekkr
 make desktop-test  # its tests, without a display
 ```
 
+On a Mac, which has no Qt, `.github/qt-macos.sh DIR` fetches the one the CI builds with and prints
+where it is; `QT=there .github/macos-app.sh X.Y.Z out pictures`, after `make build-macos`, builds
+the application, packs it with that Qt into `out/hlekkr-X.Y.Z-macos.dmg` and checks it.
+
 Android application (Android SDK and NDK, `gomobile`):
 
 ```sh
@@ -107,10 +111,11 @@ launchctl bootout gui/$(id -u)/fr.rvier.hlekkrd       # stops it, until the next
 `hlekkrctl` and its terminal interface work as on Linux, with the same files in `~/.config/hlekkr`
 and `~/.local/state/hlekkr`. What differs:
 
-- macOS lets a program reach the local network only once the person at the screen has allowed it
-  (System Settings, Privacy & Security, Local Network). Until `hlekkrd` is allowed there, it finds
-  no device and connects to none on the network, and its log says that the system lets nothing
-  out; the CI's Macs show it, where nobody can answer.
+- macOS lets a program reach the local network only once the person at the screen has allowed it.
+  It asks by itself, the first time the daemon runs: "Allow "hlekkrd" to find devices on local
+  networks?" (later: System Settings, Privacy & Security, Local Network). Until `hlekkrd` is
+  allowed, it finds no device and connects to none on the network, and its log says that the
+  system lets nothing out; the CI's Macs show both, where nobody can answer.
 - The binaries are signed by nobody. Fetched with `curl` they carry no mark; a browser marks what it
   downloads, and macOS may then refuse to run it until `xattr -d com.apple.quarantine hlekkrd
   hlekkrctl`.
@@ -121,8 +126,15 @@ and `~/.local/state/hlekkr`. What differs:
   everywhere; applications on a Mac often write accented names in the other form.
 - The daemon dials from any port, not from its listening one: a device behind a firewall has to be
   the one that calls the Mac, or has to let it in.
-- No desktop notification (the daemon sends them through `notify-send`), no panel, and the desktop
-  application is not built for macOS yet.
+- No desktop notification (the daemon sends them through `notify-send`), and no panel.
+
+The release's `hlekkr-X.Y.Z-macos.dmg` holds the desktop application, for both processors (macOS
+14.4 or later, the oldest that the Qt inside it runs on): open the image and drag Hlekkr to
+Applications. It is a window on the daemon installed above, and does not install it. Like the
+daemon it is signed by nobody: macOS refuses to open a copy that a browser downloaded until it is
+allowed in System Settings (Privacy & Security), or until its mark is removed with `xattr -dr
+com.apple.quarantine /Applications/Hlekkr.app`. The CI's Mac builds it, runs its tests and opens
+it next to a daemon; nobody has clicked in it.
 
 ## Pairing two devices
 
@@ -180,7 +192,8 @@ until it restarts.
 
 ## Desktop application
 
-`hlekkr` (package `hlekkr-desktop`) opens a window on what the daemon knows. On the left, its
+`hlekkr` (package `hlekkr-desktop`; on macOS, the application Hlekkr of the release's disk
+image) opens a window on what the daemon knows. On the left, its
 problems with their actions, the folders offered to this computer, its folders and the devices of
 the group; on the right, the one that is chosen and what can be done about it: create a folder,
 share it, suspend it, stop synchronizing it, accept an offered folder, pair a device with a QR
@@ -268,4 +281,6 @@ MIT: see [`LICENSE`](LICENSE). Third-party components contained in the binaries 
 [`NOTICES`](NOTICES) for the Go modules (`make notices`), the application's Réglages, Licences
 (Settings, Licenses) screen for the Android libraries,
 [`desktop/THIRD-PARTY.md`](desktop/THIRD-PARTY.md) for the desktop application. That one uses the
-system's Qt (LGPL-3.0) and does not contain it.
+system's Qt (LGPL-3.0) and does not contain it, except on macOS: the application of the disk image
+carries Qt, with its license, the address of its source and the way to replace it in its
+`Licenses` folder ([`packaging/macos/licenses`](packaging/macos/licenses)).

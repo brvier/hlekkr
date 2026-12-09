@@ -9,8 +9,11 @@
 
 Catalog::Catalog(const QString &language, const QString &directory, const QString &omarchyFile, QObject *parent)
     : QObject(parent) {
+    // The languages the person reads, the first one first: not the region
+    // whose dates and numbers they use, which a Mac sets apart.
+    const QLocale system = QLocale::system();
     m_language = pick(language, omarchyFile.isEmpty() ? QDir::homePath() + "/.config/omarchy/language" : omarchyFile,
-                      QLocale::system().name());
+                      system.uiLanguages().value(0, system.name()));
     if (!QFile::exists(directory + "/" + m_language + ".json"))
         m_language = "en";
     for (const QString &code : QStringList{"fr", m_language}) {

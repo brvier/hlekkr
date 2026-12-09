@@ -99,6 +99,22 @@ func TestValidationErrors(t *testing.T) {
 	}
 }
 
+func TestHostName(t *testing.T) {
+	for host, want := range map[string]string{
+		"xps":                "xps",
+		"Mac-de-Lea.local":   "Mac-de-Lea",
+		"pi.example.org":     "pi.example.org",
+		"local":              "local",
+		"":                   brand.Name,
+		".local":             brand.Name,
+		"a.local.example.fr": "a.local.example.fr",
+	} {
+		if got := hostName(host); got != want {
+			t.Errorf("hostName(%q) = %q, want %q", host, got, want)
+		}
+	}
+}
+
 func TestSocketDir(t *testing.T) {
 	state := filepath.FromSlash("/home/u/.local/state/" + brand.Name)
 	if got := socketDir("linux", "/run/user/1000", state); got != "/run/user/1000" {

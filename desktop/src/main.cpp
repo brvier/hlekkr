@@ -7,6 +7,7 @@
 #include <QIcon>
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
+#include <QStyleHints>
 #include <QUrl>
 
 #include "app.h"
@@ -18,9 +19,12 @@ int main(int argc, char *argv[]) {
     app.setApplicationVersion(APP_VERSION);
 
     // Matches the window to its .desktop file, so that the compositor
-    // (Wayland app_id) and the launcher pick up the installed icon.
+    // (Wayland app_id) and the launcher pick up the installed icon. Where
+    // there is no icon theme (macOS), the bundle's icon stays.
     app.setDesktopFileName(BRAND_NAME);
-    app.setWindowIcon(QIcon::fromTheme(BRAND_NAME));
+    const QIcon icon = QIcon::fromTheme(BRAND_NAME);
+    if (!icon.isNull())
+        app.setWindowIcon(icon);
 
     QCommandLineParser parser;
     parser.addHelpOption();
@@ -34,6 +38,16 @@ int main(int argc, char *argv[]) {
     Catalog strings(parser.value("language"));
     Theme theme;
     Daemon daemon(parser.value("socket"));
+
+#if defined(Q_OS_MACOS)
+    // The frame of the window is the system's: it takes the palette's side,
+    // dark or light, whichever the system itself is on.
+    const auto frame = [&] {
+        app.styleHints()->setColorScheme(theme.dark() ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light);
+    };
+    QObject::connect(&theme, &Theme::changed, &app, frame);
+    frame();
+#endif
 
     QQmlApplicationEngine engine;
     exposeToQml(engine, &daemon, &strings, &theme);

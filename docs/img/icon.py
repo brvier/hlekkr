@@ -2,7 +2,9 @@
 """Draws the app icon (D48, D51): docs/img/icone.svg, docs/img/logo.svg and the three
 layers of the Android adaptive icon, from one geometry, so that they stay identical.
 The website (D56) takes its stone and its runes from the same geometry:
-docs/img/pierre.svg and docs/img/runes.svg.
+docs/img/pierre.svg and docs/img/runes.svg. The macOS application (D58) takes the tile,
+inside the margin the icons of a Mac keep: packaging/macos/app.icns, which needs
+rsvg-convert (librsvg) to be drawn.
 
 Run from the repository root: `make icon`. The runes spell the project name, read
 from core/brand (the only place it is written), with the app's table (ui/Theme.kt).
@@ -12,12 +14,16 @@ central 72 dp; the stone (radius 33) fits the 66 dp safe zone, so no mask cuts i
 import math
 import os
 import re
+import shutil
+import struct
+import subprocess
 import sys
 import unicodedata
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DRAWABLE = os.path.join(ROOT, "android/app/src/main/res/drawable")
 IMG = os.path.join(ROOT, "docs/img")
+ICNS = os.path.join(ROOT, "packaging/macos/app.icns")
 
 # Gruvbox, as the author's site.
 TILE, STONE, LINE, RUNE = "#282828", "#1D2021", "#504945", "#7C6F64"
@@ -339,6 +345,35 @@ def vd_monochrome():
             + body + vd_links(["#FFFFFFFF"] * len(LINKS)) + '</vector>\n')
 
 
+# macOS draws an icon in a 1024 px square of which the tile takes 824: one that fills
+# the square looks bigger than its neighbours in the Dock.
+MAC_TILE = 824 / 1024.0
+
+# The pictures of an .icns file, all PNG: its type, its side in pixels. "ic11" to "ic14"
+# are the ones of a dense screen (16, 32, 128 and 256 points); the system scales the two
+# smallest down for the others.
+ICNS_PICTURES = (("ic11", 32), ("ic12", 64), ("ic07", 128), ("ic13", 256),
+                 ("ic08", 256), ("ic14", 512), ("ic09", 512), ("ic10", 1024))
+
+
+def svg_tile_macos():
+    first, rest = svg_tile().split("\n", 1)
+    margin = 512 * (1 - MAC_TILE) / 2
+    return (f'{first}\n<g transform="translate({margin:.3f} {margin:.3f}) scale({MAC_TILE:.5f})">\n'
+            + rest.replace("</svg>", "</g>\n</svg>"))
+
+
+def icns(svg):
+    """The .icns file of a drawing: a header, then each picture with its type and length."""
+    pictures, body = {}, b""
+    for kind, side in ICNS_PICTURES:
+        if side not in pictures:
+            pictures[side] = subprocess.run(["rsvg-convert", "-w", str(side), "-h", str(side)],
+                                            input=svg.encode(), stdout=subprocess.PIPE, check=True).stdout
+        body += kind.encode() + struct.pack(">I", 8 + len(pictures[side])) + pictures[side]
+    return b"icns" + struct.pack(">I", 8 + len(body)) + body
+
+
 FILES = {
     os.path.join(IMG, "icone.svg"): svg_tile,
     os.path.join(IMG, "logo.svg"): svg_logo,
@@ -358,3 +393,9 @@ if __name__ == "__main__":
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(draw())
         print(os.path.relpath(path, ROOT))
+    path = os.path.join(into, os.path.basename(ICNS)) if into else ICNS
+    if not shutil.which("rsvg-convert"):
+        sys.exit(f"{os.path.relpath(path, ROOT)}: not drawn, rsvg-convert (librsvg) is missing")
+    with open(path, "wb") as fh:
+        fh.write(icns(svg_tile_macos()))
+    print(os.path.relpath(path, ROOT))

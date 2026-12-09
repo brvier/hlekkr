@@ -7,7 +7,8 @@
 # holds fastlane/metadata/android, with its version code and the full hash of
 # its commit (git rev-parse vX.Y.Z^{commit}), and the same version under
 # CurrentVersion. The versions of Go, of gomobile and of the NDK are those of
-# go.mod and of the Makefile at that commit.
+# go.mod and of the Makefile at that commit. F-Droid signs what it builds
+# with its own key: there is no Binaries nor AllowedAPKSigningKeys here.
 Categories:
   - Cloud Storage & File Sync
   - File Transfer

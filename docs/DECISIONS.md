@@ -1239,8 +1239,9 @@ Sessions (§3, §5):
 - Not met yet: the policy wants an app "actively developed for at least 3 months in public". The
   repository is public since 2026-12-05. The policy lists exceptions (an app that has users, an
   author who maintains other apps on F-Droid, an app made for an event).
-- Left to the author: whose signature the published APK carries. By default F-Droid signs with
-  its own key, and Android then refuses to replace an app installed from another source without
-  uninstalling it, data included. The other way is a reproducible build, which F-Droid checks
-  against an APK the author signs and publishes: it needs a release key, and a build that gives
-  the same bytes on two machines, which was not tried.
+- The published APK carries F-Droid's signature, its default: chosen by the author. Android then
+  refuses to replace an app installed from another source without uninstalling it, data
+  included: a phone that runs a build of this repository has to be linked again. Rejected: a
+  reproducible build, which F-Droid checks against an APK the author signs and publishes, and
+  which keeps one signature everywhere. It needs a release key and a build that gives the same
+  bytes on two machines, which was not tried; changing to it later means uninstalling again.

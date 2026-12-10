@@ -70,7 +70,7 @@ fun FolderForm(core: Core, offered: String?, nav: Nav) {
     var ignoring by remember { mutableStateOf(false) }
     var label by remember { mutableStateOf("") }
     var path by remember { mutableStateOf("") }
-    var editingPath by remember { mutableStateOf(false) }
+    var browsing by remember { mutableStateOf(false) }
     var options by remember { mutableStateOf(false) }
     var type by remember { mutableStateOf("sendreceive") }
     var chosen by remember { mutableStateOf(setOf<String>()) }
@@ -82,6 +82,10 @@ fun FolderForm(core: Core, offered: String?, nav: Nav) {
         if (offer != null && path.isEmpty()) path = defaultPath(offer.optString("label").ifEmpty { offer.optString("id") })
     }
     val name = offer?.optString("label")?.ifEmpty { offered } ?: offered.orEmpty()
+    if (browsing) {
+        FolderPicker(path, if (offered != null) name else label, onPick = { path = it; browsing = false }, onDismiss = { browsing = false })
+        return
+    }
     Page(
         if (offered != null) stringResource(R.string.folder_accept_title, name) else stringResource(R.string.folder_new),
         onBack = nav::back,
@@ -106,17 +110,13 @@ fun FolderForm(core: Core, offered: String?, nav: Nav) {
                 }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.folder_label)) }, singleLine = true)
             }
             Group(stringResource(R.string.folder_path)) {
-                if (editingPath) {
-                    OutlinedTextField(path, { path = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                        singleLine = true)
-                } else {
-                    Item(
-                        if (path.isEmpty()) "…" else prettyPath(path),
-                        null,
-                        icon = { Badge(Glyphs.Folder, Tone.IDLE) },
-                        trailing = { TextButton(onClick = { editingPath = true }) { Text(stringResource(R.string.change)) } },
-                    )
-                }
+                Item(
+                    if (path.isEmpty()) "…" else prettyPath(path),
+                    null,
+                    icon = { Badge(Glyphs.Folder, Tone.IDLE) },
+                    onClick = { browsing = true },
+                    trailing = { TextButton(onClick = { browsing = true }) { Text(stringResource(R.string.change)) } },
+                )
             }
             val shared = path.startsWith(Environment.getExternalStorageDirectory().path)
             if (shared && allFiles == false) Permissions(compact = true, only = setOf("files"))

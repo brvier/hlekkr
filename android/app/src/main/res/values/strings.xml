@@ -278,6 +278,18 @@
     <string name="folder_shared_with">Partagé avec</string>
     <string name="folder_shared_none">Aucun appareil : ce dossier ne quitte pas ce téléphone.</string>
     <string name="folder_create">Ajouter le dossier</string>
+    <string name="picker_title">Choisir l\'emplacement</string>
+    <string name="picker_storages">Stockages</string>
+    <string name="picker_up">Dossier parent</string>
+    <string name="picker_empty">Aucun dossier ici.</string>
+    <string name="picker_unreadable">Ce dossier ne peut pas être lu.</string>
+    <string name="picker_use">Choisir ce dossier</string>
+    <string name="picker_new">Nouveau dossier ici…</string>
+    <string name="picker_new_title">Nouveau dossier dans %1$s</string>
+    <string name="picker_type">Saisir</string>
+    <string name="picker_type_title">Saisir un chemin</string>
+    <string name="picker_path">Chemin</string>
+    <string name="picker_choose">Choisir</string>
 
     <string name="network_title">Réseau</string>
     <string name="network_text">Le Wi-Fi n\'est jamais limité. En données mobiles, les fichiers plus gros attendent le Wi-Fi.</string>

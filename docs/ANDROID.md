@@ -141,8 +141,12 @@ folder list. **Accepter** (Accept) shows what will be done, and a second **Accep
 each choice can be changed with a single tap:
 
 - **emplacement** (location): by default at the root of the shared storage, under the folder's
-  name ("Stockage interne › Documents" for "Documents"); **Modifier** (Edit) lets you enter
-  another path; if it already exists, its content is merged with that of the other devices;
+  name ("Stockage interne › Documents" for "Documents"); **Modifier** (Edit) opens a browser of
+  the phone's storage: tap a folder to go in, Back to go up, **Choisir ce dossier** (Choose this
+  folder) to take the one shown, or **Nouveau dossier ici…** (New folder here) to put the folder
+  under a new name, created when it is added; **Saisir** (Type) takes a path typed in full. If
+  the place already exists, its content is merged with that of the other devices. A new folder
+  (**Nouveau dossier** on the home screen) chooses its place the same way;
 - **options**: the **sens** (direction), send and receive (the default), receive-only (changes
   made on the phone do not go out; they are counted in the folder's details) or send-only, and
   the **réseau** (network, see below).

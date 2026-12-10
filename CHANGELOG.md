@@ -4,6 +4,14 @@ All notable changes to this project are documented in this file. The format foll
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.14.0] - 2026-12-10
+
+### Added
+- Create and print the recovery sheet from its warning, in the terminal interface, the desktop
+  application and the panel
+- Choose a folder's place in a browser of the phone's storage, when accepting or creating a
+  folder (android)
+
 ## [0.13.0] - 2026-12-10
 
 ### Added

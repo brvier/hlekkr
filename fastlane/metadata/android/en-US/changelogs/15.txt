@@ -1,0 +1,1 @@
+When accepting or creating a folder, its place is chosen in a browser of the phone's storage: tap a folder to go in, propose a new one, or still type a path.

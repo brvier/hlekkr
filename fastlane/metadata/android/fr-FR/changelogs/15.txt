@@ -1,0 +1,1 @@
+Pour accepter ou créer un dossier, son emplacement se choisit dans un explorateur du stockage du téléphone : on entre dans un dossier d'un tap, on en propose un nouveau, ou on tape encore un chemin.

@@ -30,8 +30,9 @@ ApplicationWindow {
     Material.roundedScale: theme.radius
 
     // What the right side shows: "folder", "device" or "offered" with
-    // viewId, "new-folder" or "pair"; empty when nothing is chosen.
-    property string view: ""
+    // viewId, "new-folder", "pair" or "sheet"; empty when nothing is chosen.
+    // The command line can open one (--view).
+    property string view: startView
     property string viewId: ""
     // A destructive action waiting for confirmation.
     property var pendingAction: null
@@ -239,7 +240,10 @@ ApplicationWindow {
                                             required property var modelData
                                             glyph: Icons.ACTIONS[modelData.id] || "check"
                                             tip: win.tr(modelData.tip)
-                                            onClicked: win.run(Requests.forProblem(problem.modelData, modelData.id))
+                                            // An action with a view of its own opens it
+                                            // (the recovery sheet); the others are requests.
+                                            onClicked: modelData.view ? win.choose(modelData.view, "")
+                                                : win.run(Requests.forProblem(problem.modelData, modelData.id))
                                         }
                                     }
                                 }
@@ -314,6 +318,7 @@ ApplicationWindow {
                                 : win.view === "offered" ? offeredView
                                 : win.view === "new-folder" ? newFolderView
                                 : win.view === "pair" ? pairView
+                                : win.view === "sheet" ? sheetView
                                 : emptyView
                         }
                     }
@@ -824,6 +829,118 @@ ApplicationWindow {
             FolderDialog {
                 id: folderDialog
                 onAccepted: pathField.text = decodeURIComponent(String(selectedFolder).replace(/^file:\/\//, ""))
+            }
+        }
+    }
+
+    // ---------------------------------------------------- recovery sheet
+    // Created on request, shown to be printed, and forgotten with the view:
+    // the daemon does not keep its secret either (SPEC.md section 14).
+    Component {
+        id: sheetView
+
+        ColumnLayout {
+            id: sv
+            objectName: "sheetView"
+            property var sheet: null
+            property int pending: -1
+            readonly property string layout: sv.sheet ? Model.sheetLayout(sv.sheet.text) : ""
+            readonly property var lines: sv.sheet ? [
+                win.tr("sheet.created").arg(new Date(sv.sheet.created).toLocaleString(Qt.locale(), Locale.ShortFormat)),
+                win.tr("sheet.folders").arg((sv.sheet.folders || []).join(", ")),
+                win.tr("sheet.nodes").arg((sv.sheet.nodes || []).join(", "))
+            ] : []
+            spacing: 18
+
+            function create() {
+                sv.pending = daemon.call("POST", "/recovery-sheet", null)
+            }
+
+            function printSheet() {
+                var page = sv.lines.concat(["", win.tr("sheet.restore").arg(brand.cli), win.tr("sheet.warning")])
+                if (printer.printSheet(win.tr("sheet.title"), page, sv.layout, sv.sheet.qr ? sv.sheet.qr.rows : []))
+                    win.say(win.tr("sheet.printed"))
+            }
+
+            Connections {
+                target: daemon
+
+                function onReplied(id, ok, reply, error) {
+                    if (id !== sv.pending) return
+                    sv.pending = -1
+                    if (ok && reply && reply.text) sv.sheet = reply
+                    else daemon.report(error)
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 14
+                Glyph { name: "lock"; color: theme.accent; size: 32 }
+                Label {
+                    Layout.fillWidth: true
+                    text: win.tr("sheet.title")
+                    font.pixelSize: 22
+                    font.weight: Font.DemiBold
+                }
+            }
+
+            Card {
+                Label { Layout.fillWidth: true; text: win.tr("sheet.text"); wrapMode: Text.Wrap }
+                Label { Layout.fillWidth: true; text: win.tr("sheet.warning"); color: theme.yellow; wrapMode: Text.Wrap }
+                Primary {
+                    visible: !sv.sheet
+                    enabled: sv.pending < 0
+                    text: win.tr("sheet.create")
+                    onClicked: sv.create()
+                }
+            }
+
+            Card {
+                visible: !!sv.sheet
+                Label {
+                    Layout.fillWidth: true
+                    text: sv.lines.join("\n")
+                    color: theme.dim
+                    wrapMode: Text.Wrap
+                }
+                TextEdit {
+                    objectName: "sheetText"
+                    Layout.fillWidth: true
+                    readOnly: true
+                    selectByMouse: true
+                    text: sv.layout
+                    color: theme.foreground
+                    selectionColor: theme.accent
+                    selectedTextColor: theme.accentForeground
+                    font.family: fixedFont.family
+                    font.pixelSize: 14
+                    wrapMode: TextEdit.WrapAnywhere
+                }
+                QrCode {
+                    Layout.alignment: Qt.AlignHCenter
+                    visible: !!(sv.sheet && sv.sheet.qr)
+                    offer: sv.sheet && sv.sheet.qr ? sv.sheet.qr : null
+                    side: 300
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: win.tr("sheet.restore").arg(brand.cli)
+                    color: theme.dim
+                    wrapMode: Text.Wrap
+                }
+                RowLayout {
+                    spacing: 8
+                    Primary {
+                        text: win.tr("sheet.print")
+                        onClicked: sv.printSheet()
+                    }
+                    Button {
+                        flat: true
+                        text: win.tr("sheet.hide")
+                        onClicked: sv.sheet = null
+                    }
+                }
             }
         }
     }

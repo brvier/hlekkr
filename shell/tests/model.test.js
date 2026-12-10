@@ -70,8 +70,27 @@ test("problem actions map to hlekkrctl commands", () => {
   assert.deepEqual(Model.problemActions(untrusted)[0].args, ["dismiss", "untrusted-statement", "--device", "VPS7654321"])
   assert.deepEqual(Model.problemActions({ action: "confirm-deletions", folder: "docs" })[0].args, ["confirm-deletions", "docs"])
   assert.deepEqual(Model.problemActions({ action: "rotate-key", folder: "docs" })[0].args, ["rotate-key", "docs"])
+  // The sheet is shown by a view, never created blind by the command; not
+  // from a warning another device reported.
+  const sheet = Model.problemActions({ kind: "no-recovery-sheet", action: "recovery-sheet", folder: "docs" })
+  assert.deepEqual(sheet.map(a => [a.id, a.args, a.view]), [["sheet", null, "sheet"]])
+  assert.ok(fr[sheet[0].tip] && en[sheet[0].tip], "missing " + sheet[0].tip)
+  assert.deepEqual(Model.problemActions({ kind: "no-recovery-sheet", action: "recovery-sheet", source: "X13" }), [])
+  assert.deepEqual(Model.app("", "sheet"), [Model.APP, "--view", "sheet"])
+  assert.deepEqual(Model.app("/run/s.sock", "sheet"), [Model.APP, "--socket", "/run/s.sock", "--view", "sheet"])
   for (const p of overview.status.problems)
     for (const a of Model.problemActions(p)) assert.ok(fr[a.tip], "missing " + a.tip)
+})
+
+test("the recovery sheet is laid out as the command line prints it", () => {
+  const body = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".repeat(2) + "ABCDE"
+  const lines = Model.sheetLayout("X-RECOVERY-V1:" + body).split("\n")
+  assert.deepEqual(lines, [
+    "X-RECOVERY-V1:",
+    "ABCDEF GHIJKL MNOPQR STUVWX YZ2345 67ABCD EFGHIJ KLMNOP",
+    "QRSTUV WXYZ23 4567AB CDE"
+  ])
+  assert.equal(lines.slice(1).join("").replace(/ /g, ""), body)
 })
 
 test("problem titles and places", () => {

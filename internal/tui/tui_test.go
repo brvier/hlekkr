@@ -15,6 +15,7 @@ import (
 	"hlekkr/core/model"
 	"hlekkr/core/node"
 	"hlekkr/core/pairing"
+	"hlekkr/core/vault"
 )
 
 // fakeAPI answers like the daemon from fixed data and records the other
@@ -272,6 +273,39 @@ func TestProblemAction(t *testing.T) {
 	press(a, KeyEnter)
 	if want := []string{`POST /problems/dismiss {"kind":"peer-error","device":"PIXEL","source":"PIXEL"}`}; !slices.Equal(f.calls, want) {
 		t.Fatalf("calls %q, want %q", f.calls, want)
+	}
+}
+
+// TestRecoverySheet: the warning's action asks first, then creates the sheet
+// and shows it until Escape.
+func TestRecoverySheet(t *testing.T) {
+	f := fixture()
+	f.status.Problems = []node.Problem{{Level: "warning", Kind: "no-recovery-sheet", Folder: "docs-a1b2c", Action: "recovery-sheet"}}
+	body := strings.Repeat("ABCDEFGH", 12)
+	f.answer["POST /recovery-sheet"] = node.RecoverySheet{Text: vault.SheetPrefix + body, Folders: []string{"docs-a1b2c"},
+		Nodes: []string{"pi"}, Created: t0}
+	a := newApp(f)
+	goTo(t, a, entProblem, problemKey(f.status.Problems[0]))
+	press(a, KeyEnter, KeyEsc)
+	if len(f.calls) != 0 || a.modal != nil {
+		t.Fatalf("Enter then Escape: calls %q, modal %v", f.calls, a.modal)
+	}
+	press(a, KeyEnter, "o")
+	if want := []string{"POST /recovery-sheet"}; !slices.Equal(f.calls, want) {
+		t.Fatalf("calls %q, want %q", f.calls, want)
+	}
+	if _, ok := a.modal.(*sheetView); !ok {
+		t.Fatalf("no sheet shown: %#v", a.modal)
+	}
+	screen := csi.ReplaceAllString(a.Frame(100, 40), "")
+	for _, want := range []string{"Fiche de secours", "docs-a1b2c", "pi", body[:6] + " " + body[6:12]} {
+		if !strings.Contains(screen, want) {
+			t.Fatalf("sheet screen lacks %q:\n%s", want, screen)
+		}
+	}
+	press(a, KeyEsc)
+	if a.modal != nil || strings.Contains(csi.ReplaceAllString(a.Frame(100, 40), ""), body[:6]) {
+		t.Fatal("the sheet stays on the screen after Escape")
 	}
 }
 

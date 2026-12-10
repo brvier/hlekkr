@@ -149,6 +149,20 @@ Item {
     Quickshell.execDetached(["wl-copy", "--", String(text)])
   }
 
+  // openView opens the desktop application on one of its views, on the same
+  // socket as the panel.
+  function openView(view) {
+    Quickshell.execDetached(Model.app(root.socket, view))
+  }
+
+  // Whether the desktop application is installed (package hlekkr-desktop).
+  property bool hasApp: false
+  Process {
+    running: true
+    command: ["sh", "-c", "command -v \"$1\" >/dev/null", "sh", Model.APP]
+    onExited: function(exitCode) { root.hasApp = exitCode === 0 }
+  }
+
   onPanelOpenChanged: if (panelOpen) refresh()
 
   Timer {

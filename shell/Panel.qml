@@ -328,12 +328,20 @@ Panel {
     meta: Model.problemMeta(problem, root.now, root.tr, root.fmt)
 
     Repeater {
-      model: Model.problemActions(problem)
+      // An action shown by the desktop application needs it installed.
+      model: Model.problemActions(problem).filter(function(a) { return a.args || sync.hasApp })
       Action {
         required property var modelData
         iconText: modelData.glyph
         tooltipText: root.tr(modelData.tip)
-        onClicked: sync.run(modelData.args)
+        onClicked: {
+          if (modelData.args) {
+            sync.run(modelData.args)
+          } else {
+            root.close()
+            sync.openView(modelData.view)
+          }
+        }
       }
     }
   }

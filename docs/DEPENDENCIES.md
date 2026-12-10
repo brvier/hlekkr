@@ -44,7 +44,7 @@ for the core: TLS, signatures and encryption stay in the Go core.
 
 | Library | Reason | Rejected alternative |
 |---|---|---|
-| Qt 6: Core, Gui, Network, Qml, Quick, Quick Controls 2 (Material style), Quick Shapes, Quick Dialogs | the window and its link to the daemon's socket, on Linux, macOS and Windows with one code (D55); `qt6-base` and `qt6-declarative` on Arch | Wails, Flutter, Compose Multiplatform, Fyne (D55) |
+| Qt 6: Core, Gui, Network, Qml, Quick, Quick Controls 2 (Material style), Quick Shapes, Quick Dialogs, Widgets and Print Support (the system's print dialog, D61) | the window and its link to the daemon's socket, on Linux, macOS and Windows with one code (D55); `qt6-base` and `qt6-declarative` on Arch | Wails, Flutter, Compose Multiplatform, Fyne (D55) |
 
 Qt is LGPL-3.0 and linked dynamically. On Linux it is the system's, and the package only depends
 on it. The macOS application carries it (D58): the Qt Project's own builds of qtbase,

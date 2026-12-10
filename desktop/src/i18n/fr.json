@@ -6,5 +6,16 @@
   "desktop.usePlaceholder": "Texte du code d'appairage",
   "desktop.useButton": "Rejoindre",
   "desktop.offlineHelpMac": "Le démarrer : launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/fr.rvier.%1.plist",
-  "desktop.badPair": "Ce texte n'est pas un code d'appairage (…://pair?…)."
+  "desktop.badPair": "Ce texte n'est pas un code d'appairage (…://pair?…).",
+  "sheet.title": "Fiche de secours",
+  "sheet.text": "Avec cette fiche et un nœud non fiable, un appareil neuf restaure les dossiers que ce nœud garde, même si tous les autres appareils sont perdus.",
+  "sheet.warning": "Elle se garde comme une clé : qui la lit peut lire ces dossiers. Imprimez-la et rangez-la hors ligne ; si vous passez par un fichier PDF, effacez-le ensuite.",
+  "sheet.create": "Créer la fiche",
+  "sheet.print": "Imprimer…",
+  "sheet.hide": "Masquer",
+  "sheet.printed": "Fiche envoyée à l'impression.",
+  "sheet.created": "Créée le %1",
+  "sheet.folders": "Dossiers : %1",
+  "sheet.nodes": "Nœuds non fiables : %1",
+  "sheet.restore": "Avec elle et un de ces nœuds, un nouvel appareil restaure ces dossiers : %1 restore FICHIER DOSSIER. Elle ne couvre pas les clés renouvelées après sa création."
 }

@@ -23,6 +23,7 @@ var PATHS = {
   open: "M13 5 H19 V11 M19 5 L11 13 M17 14 V18 A1.5 1.5 0 0 1 15.5 19.5 H6 A1.5 1.5 0 0 1 4.5 18 V8.5 A1.5 1.5 0 0 1 6 7 H10",
   copy: "M9.5 8 H18 A1.5 1.5 0 0 1 19.5 9.5 V18 A1.5 1.5 0 0 1 18 19.5 H9.5 A1.5 1.5 0 0 1 8 18 V9.5 A1.5 1.5 0 0 1 9.5 8 Z M16 8 V6 A1.5 1.5 0 0 0 14.5 4.5 H6 A1.5 1.5 0 0 0 4.5 6 V14.5 A1.5 1.5 0 0 0 6 16 H8",
   file: "M7 3.5 H14 L18.5 8 V19 A1.5 1.5 0 0 1 17 20.5 H7 A1.5 1.5 0 0 1 5.5 19 V5 A1.5 1.5 0 0 1 7 3.5 Z M14 3.5 V8 H18.5",
+  print: "M7 9 V4.5 H17 V9 M7 17.5 H5 A1.5 1.5 0 0 1 3.5 16 V10.5 A1.5 1.5 0 0 1 5 9 H19 A1.5 1.5 0 0 1 20.5 10.5 V16 A1.5 1.5 0 0 1 19 17.5 H17 M7 14 H17 V20.5 H7 Z",
   qr: "M4.5 4.5 H10 V10 H4.5 Z M14 4.5 H19.5 V10 H14 Z M4.5 14 H10 V19.5 H4.5 Z M14 14 H16.5 V16.5 H14 Z M19.5 14 V14.1 M19.5 19.4 V19.5 M16.5 19.5 H14"
 }
 
@@ -34,7 +35,8 @@ var ACTIONS = {
   original: "file",
   conflict: "copy",
   both: "add",
-  dismiss: "close"
+  dismiss: "close",
+  sheet: "print"
 }
 
 // The icon and the tone of each state Model.barState gives.

@@ -1271,3 +1271,28 @@ Sessions (§3, §5):
   status read in between, or the report sent to the group every 10 seconds, still said stalled.
   Rejected: a longer `StallAfter`, which only moves the size of file that triggers it and hides
   a real stall for longer.
+
+## D61. The recovery sheet from its warning, in every interface (2026-12-10)
+
+The "no-recovery-sheet" warning carried the `recovery-sheet` action, but only the Android app
+acted on it. The terminal interface sent the person to the command line, the panel and the
+desktop application had no button.
+
+- The terminal interface: Enter on the warning asks, then creates the sheet and shows it on the
+  whole width, the text in groups as `hlekkrctl recovery-sheet` prints it (`vault.SheetLayout`, moved
+  from the command so both use it) and its QR code; Escape forgets it.
+- The desktop application: a view of its own, opened by the warning's button. It explains, creates
+  the sheet only on request, shows it, and prints it through the system's print dialog, which lists
+  the printers or offers a PDF file. That dialog is a widget: the application becomes a
+  `QApplication` with Qt Widgets and Qt Print Support, both part of `qt6-base` (and of the qtbase
+  the macOS disk image carries). The page is drawn by the application (`Printer::paintSheet`),
+  checked by a test on a picture.
+- The panel: the warning's button opens the desktop application on that view (`hlekkr --view
+  sheet`), only when it is installed; the panel can neither print nor show a sheet safely in a bar.
+  Running `hlekkrctl recovery-sheet` from the panel was rejected: it creates a sheet that nobody
+  sees, and the warning goes away.
+- Only the device's own warning offers it: one reported by another device is created there, with
+  that device's keys.
+- Rejected: copying the sheet to the clipboard, where clipboard managers keep it. Rejected: the
+  desktop portal's print dialog, which macOS does not have; and printing straight to `lp`, which
+  fails where no printer is set up.

@@ -1,6 +1,7 @@
 # Desktop application: a Qt Quick client of the daemon's local API
 # (docs/DECISIONS.md D55). Built by bin/build.
-QT += core gui network qml quick quickcontrols2
+# widgets and printsupport: the system's print dialog, for the recovery sheet.
+QT += core gui network qml quick quickcontrols2 widgets printsupport
 
 CONFIG += c++17 release
 TEMPLATE = app
@@ -11,12 +12,14 @@ TARGET = $$BRAND_NAME
 HEADERS += \
     src/daemon.h \
     src/catalog.h \
+    src/printer.h \
     src/theme.h
 
 SOURCES += \
     src/main.cpp \
     src/daemon.cpp \
     src/catalog.cpp \
+    src/printer.cpp \
     src/theme.cpp
 
 RESOURCES += src/resources.qrc

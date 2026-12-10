@@ -4,6 +4,9 @@
 
 // CLI is the only place the client's name appears in the plugin's code.
 var CLI = "hlekkrctl"
+// APP is the desktop application's (package hlekkr-desktop), opened for what
+// the panel cannot show: the recovery sheet.
+var APP = "hlekkr"
 
 var GLYPHS = {
   ok: "󰓦",
@@ -31,7 +34,8 @@ var GLYPHS = {
   cancel: "󰅖",
   manage: "󰒓",
   offered: "󰉍",
-  unshare: "󰍴"
+  unshare: "󰍴",
+  sheet: "󰐪"
 }
 
 function translator(tr) {
@@ -48,6 +52,13 @@ function cli(socket, args, json) {
   if (socket) cmd.push("--socket", String(socket))
   if (json) cmd.push("--json")
   return cmd.concat(args)
+}
+
+// app is the desktop application's command line for one of its views.
+function app(socket, view) {
+  var cmd = [APP]
+  if (socket) cmd.push("--socket", String(socket))
+  return cmd.concat(["--view", view])
 }
 
 function emptyOverview() {
@@ -136,7 +147,9 @@ function problemMeta(p, nowMs, tr, fmt) {
 
 // problemActions lists the commands that resolve a problem, each with the
 // hlekkrctl arguments, a glyph and a tooltip key. Another device's problem
-// offers dismiss only (the daemon keeps no other action for it).
+// offers dismiss only (the daemon keeps no other action for it). The
+// recovery sheet has no arguments: it is shown by a view (view), to be
+// printed, as running the command would create one nobody sees.
 function problemActions(p) {
   var out = []
   switch (p.action) {
@@ -154,6 +167,9 @@ function problemActions(p) {
     out.push({ id: "conflict", args: ["resolve", p.folder, p.name, "--keep", "conflict"], glyph: GLYPHS.keepConflict, tip: "action.keepConflict" })
     out.push({ id: "both", args: ["resolve", p.folder, p.name, "--keep", "both"], glyph: GLYPHS.keepBoth, tip: "action.keepBoth" })
     break
+  case "recovery-sheet":
+    if (!p.source) out.push({ id: "sheet", args: null, view: "sheet", glyph: GLYPHS.sheet, tip: "action.recoverySheet" })
+    break
   case "dismiss":
     var args = ["dismiss", p.kind]
     if (p.folder) args.push("--folder", p.folder)
@@ -165,6 +181,21 @@ function problemActions(p) {
   if (p.kind === "root-missing" && out.length === 0 && !p.source)
     out.push({ id: "rescan", args: ["rescan", p.folder], glyph: GLYPHS.rescan, tip: "action.rescan" })
   return out
+}
+
+// sheetLayout lays a recovery sheet's text out for printing and retyping,
+// as the command-line client does (core/vault.SheetLayout): groups of six
+// characters, eight groups per line, under the prefix.
+function sheetLayout(text) {
+  var s = String(text || "")
+  var i = s.indexOf(":")
+  if (i < 0) return s
+  var lines = [s.slice(0, i + 1)]
+  var body = s.slice(i + 1)
+  var groups = []
+  for (var j = 0; j < body.length; j += 6) groups.push(body.slice(j, j + 6))
+  for (var k = 0; k < groups.length; k += 8) lines.push(groups.slice(k, k + 8).join(" "))
+  return lines.join("\n")
 }
 
 function formatBytes(bytes, fmt, tr) {
@@ -383,8 +414,10 @@ function errorText(stderr, stdout) {
 if (typeof module !== "undefined") {
   module.exports = {
     CLI: CLI,
+    APP: APP,
     GLYPHS: GLYPHS,
     cli: cli,
+    app: app,
     parseOverview: parseOverview,
     barState: barState,
     barGlyph: barGlyph,
@@ -396,6 +429,7 @@ if (typeof module !== "undefined") {
     problemHeading: problemHeading,
     problemMeta: problemMeta,
     problemActions: problemActions,
+    sheetLayout: sheetLayout,
     formatBytes: formatBytes,
     folderGlyph: folderGlyph,
     folderTitle: folderTitle,

@@ -2,8 +2,8 @@
 // devices and its problems. It is a client of the daemon's local API, like
 // the command-line client; the daemon does the work, with or without it.
 
+#include <QApplication>
 #include <QCommandLineParser>
-#include <QGuiApplication>
 #include <QIcon>
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
@@ -13,7 +13,8 @@
 #include "app.h"
 
 int main(int argc, char *argv[]) {
-    QGuiApplication app(argc, argv);
+    // Not a QGuiApplication: the system's print dialog is a widget.
+    QApplication app(argc, argv);
     app.setApplicationName(BRAND_NAME);
     app.setApplicationDisplayName(BRAND_DISPLAY);
     app.setApplicationVersion(APP_VERSION);
@@ -31,7 +32,11 @@ int main(int argc, char *argv[]) {
     parser.addVersionOption();
     parser.addOption({"socket", "Socket de l'API locale du démon (par défaut : celui du démon).", "CHEMIN"});
     parser.addOption({"language", "Langue de l'interface, fr ou en (par défaut : celle du bureau).", "CODE"});
+    parser.addOption({"view", "Vue ouverte au démarrage : sheet (fiche de secours), pair ou new-folder.", "VUE"});
     parser.process(app);
+    const QString view = parser.value("view");
+    if (!view.isEmpty() && !QStringList{"sheet", "pair", "new-folder"}.contains(view))
+        parser.showMessageAndExit(QCommandLineParser::MessageType::Error, "Vue inconnue : " + view + "\n", 2);
 
     QQuickStyle::setStyle("Material");
 
@@ -50,7 +55,7 @@ int main(int argc, char *argv[]) {
 #endif
 
     QQmlApplicationEngine engine;
-    exposeToQml(engine, &daemon, &strings, &theme);
+    exposeToQml(engine, &daemon, &strings, &theme, view);
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return 1;

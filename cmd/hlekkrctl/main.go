@@ -24,6 +24,7 @@ import (
 	"hlekkr/core/identity"
 	"hlekkr/core/node"
 	"hlekkr/core/pairing"
+	"hlekkr/core/vault"
 	"hlekkr/internal/fr"
 	"hlekkr/internal/tui"
 )
@@ -813,27 +814,6 @@ func (c *cli) overview(ctx context.Context) error {
 	return c.print(o)
 }
 
-// sheetText lays the sheet out for printing and retyping: groups of six
-// characters, eight groups per line (spaces and case do not matter when
-// typed back).
-func sheetText(text string) string {
-	prefix, body, _ := strings.Cut(text, ":")
-	var b strings.Builder
-	b.WriteString(prefix + ":\n")
-	for i := 0; i < len(body); i += 6 {
-		b.WriteString(body[i:min(i+6, len(body))])
-		switch {
-		case i+6 >= len(body):
-			b.WriteString("\n")
-		case (i/6)%8 == 7:
-			b.WriteString("\n")
-		default:
-			b.WriteString(" ")
-		}
-	}
-	return b.String()
-}
-
 func (c *cli) recoverySheet(ctx context.Context) error {
 	var sh node.RecoverySheet
 	if err := c.c.Do(ctx, "POST", "/recovery-sheet", nil, &sh); err != nil {
@@ -849,7 +829,7 @@ func (c *cli) recoverySheet(ctx context.Context) error {
 	fmt.Fprintln(c.out, "appareil restaure ces dossiers : "+brand.CLIName+" restore FICHIER DOSSIER.")
 	fmt.Fprintln(c.out, "Qui la lit peut lire ces dossiers. Elle ne couvre pas les clés renouvelées après sa création.")
 	fmt.Fprintln(c.out)
-	fmt.Fprint(c.out, sheetText(sh.Text))
+	fmt.Fprint(c.out, vault.SheetLayout(sh.Text))
 	if sh.QR != nil {
 		fmt.Fprintln(c.out)
 		fmt.Fprint(c.out, sh.QR.Terminal())

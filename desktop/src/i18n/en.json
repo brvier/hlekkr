@@ -6,5 +6,16 @@
   "desktop.usePlaceholder": "Text of the pairing code",
   "desktop.useButton": "Join",
   "desktop.offlineHelpMac": "Start it with: launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/fr.rvier.%1.plist",
-  "desktop.badPair": "This text is not a pairing code (…://pair?…)."
+  "desktop.badPair": "This text is not a pairing code (…://pair?…).",
+  "sheet.title": "Recovery sheet",
+  "sheet.text": "With this sheet and an untrusted node, a new device restores the folders that node keeps, even if every other device is lost.",
+  "sheet.warning": "Keep it like a key: whoever reads it can read these folders. Print it and store it offline; if you go through a PDF file, delete it afterwards.",
+  "sheet.create": "Create the sheet",
+  "sheet.print": "Print…",
+  "sheet.hide": "Hide",
+  "sheet.printed": "Sheet sent to the printer.",
+  "sheet.created": "Created on %1",
+  "sheet.folders": "Folders: %1",
+  "sheet.nodes": "Untrusted nodes: %1",
+  "sheet.restore": "With it and one of these nodes, a new device restores these folders: %1 restore FILE FOLDER. It does not cover the keys renewed after it was made."
 }

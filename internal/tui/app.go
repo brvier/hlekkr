@@ -87,6 +87,12 @@ type pairView struct {
 	before map[string]bool
 }
 
+// sheetView shows a recovery sheet just created, to be printed or copied
+// out; nothing keeps it once it is closed.
+type sheetView struct {
+	sheet node.RecoverySheet
+}
+
 // App is the interface's state.
 type App struct {
 	api  API
@@ -285,6 +291,21 @@ func (a *App) Key(k Key) {
 		case k.Code == KeyEsc || (k.Code == KeyRune && k.Rune == 'q'):
 			a.modal, a.scroll = nil, 0
 			a.call("DELETE", "/pairing", nil, "Code annulé.")
+		case k.Code == KeyUp || (k.Code == KeyRune && k.Rune == 'k'):
+			a.scroll = max(0, a.scroll-1)
+		case k.Code == KeyDown || (k.Code == KeyRune && k.Rune == 'j'):
+			a.scroll++
+		case k.Code == KeyPgUp:
+			a.scroll = max(0, a.scroll-10)
+		case k.Code == KeyPgDn:
+			a.scroll += 10
+		}
+		return
+	case *sheetView:
+		switch {
+		case k.Code == KeyEsc || (k.Code == KeyRune && k.Rune == 'q'):
+			a.modal, a.scroll = nil, 0
+			a.msg, a.err = "Fiche masquée.", ""
 		case k.Code == KeyUp || (k.Code == KeyRune && k.Rune == 'k'):
 			a.scroll = max(0, a.scroll-1)
 		case k.Code == KeyDown || (k.Code == KeyRune && k.Rune == 'j'):
@@ -744,8 +765,23 @@ func (a *App) solve(p node.Problem) {
 		a.call("POST", "/problems/dismiss", api.DismissRequest{Kind: p.Kind, Folder: p.Folder, Device: p.Device, Source: p.Source},
 			"Avertissement effacé.")
 	case p.Action == "recovery-sheet":
-		a.msg, a.err = "Hors de cette interface : "+brand.CLIName+" recovery-sheet > fiche.txt, imprimez la fiche, puis effacez le fichier.", ""
+		a.confirm("Créer une fiche de secours ? Elle s'affiche ici pour être imprimée ou recopiée ; qui la lit peut lire les dossiers gardés par un nœud non fiable.",
+			"créer la fiche", a.showSheet)
 	}
+}
+
+// showSheet creates a recovery sheet and shows it, on the whole width.
+func (a *App) showSheet() {
+	ctx, cancel := a.ctx()
+	defer cancel()
+	var sheet node.RecoverySheet
+	if err := a.api.Do(ctx, "POST", "/recovery-sheet", nil, &sheet); err != nil {
+		a.err, a.msg = err.Error(), ""
+		return
+	}
+	a.modal, a.scroll = &sheetView{sheet: sheet}, 0
+	a.msg, a.err = "", ""
+	a.Refresh()
 }
 
 // problemAction says what Enter does on a problem, or "".
@@ -762,7 +798,7 @@ func problemAction(p node.Problem) string {
 	case p.Action == "dismiss":
 		return "effacer l'avertissement"
 	case p.Action == "recovery-sheet":
-		return "voir comment imprimer la fiche"
+		return "créer la fiche de secours"
 	}
 	return ""
 }

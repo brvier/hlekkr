@@ -40,6 +40,7 @@
   "action.confirmDeletions": "Confirmer les suppressions",
   "action.rescan": "Rescanner",
   "action.rotateKey": "Renouveler la clé du dossier",
+  "action.recoverySheet": "Créer la fiche de secours",
   "action.keepOriginal": "Garder l'original",
   "action.keepConflict": "Garder la copie en conflit",
   "action.keepBoth": "Garder les deux",

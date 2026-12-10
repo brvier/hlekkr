@@ -5,6 +5,7 @@
 #include <QJsonObject>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QPainter>
 #include <QQmlApplicationEngine>
 #include <QQmlError>
 #include <QQuickStyle>
@@ -267,6 +268,45 @@ private slots:
         QCOMPARE(Catalog("", ":/i18n", dir.filePath("language")).language(), QString("fr"));
     }
 
+    // The printed sheet: its text at the top, its QR code below, black on a
+    // white page, nothing past the page's edges.
+    void sheetPage() {
+        QFile file(":/fixtures/sheet.json");
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QJsonObject sheet = QJsonDocument::fromJson(file.readAll()).object();
+        QStringList rows;
+        for (const QJsonValue &row : sheet["qr"].toObject()["rows"].toArray())
+            rows << row.toString();
+        QVERIFY(rows.size() > 20);
+
+        QImage image(1240, 1754, QImage::Format_RGB32); // A4 at 150 dpi
+        image.setDotsPerMeterX(5906);
+        image.setDotsPerMeterY(5906);
+        image.fill(QColor(128, 128, 128));
+        const QRect page = image.rect().adjusted(118, 118, -118, -118);
+        QPainter painter(&image);
+        Printer::paintSheet(painter, page, "Fiche de secours", {"Créée le 10/12/2026", "Dossiers : Documents"},
+                            sheet["text"].toString(), rows);
+        painter.end();
+
+        const auto dark = [&](int top, int bottom) {
+            int n = 0;
+            for (int y = top; y < bottom; y++)
+                for (int x = page.left(); x <= page.right(); x++)
+                    n += qGray(image.pixel(x, y)) < 96;
+            return n;
+        };
+        QVERIFY(dark(page.top(), page.top() + page.height() / 3) > 1000);
+        QVERIFY(dark(page.top() + page.height() / 3, page.bottom()) > 20000);
+        QCOMPARE(image.pixel(page.left() + 1, page.bottom() - 1), qRgb(255, 255, 255));
+        QCOMPARE(image.pixel(10, 10), qRgb(128, 128, 128));
+        for (int y = 0; y < image.height(); y++)
+            QCOMPARE(image.pixel(page.right() + 4, y), qRgb(128, 128, 128));
+        const QString grabs = qEnvironmentVariable("GRAB_DIR");
+        if (!grabs.isEmpty() && QDir().mkpath(grabs))
+            QVERIFY(image.save(grabs + "/sheet-page.png"));
+    }
+
     // The application's own texts exist in both languages.
     void catalogsHaveTheSameKeys() {
         auto keys = [](const QString &path) {
@@ -387,6 +427,30 @@ private slots:
         // Leaving the view cancels the code.
         show("", "", "overview");
         QTRY_COMPARE(fake.count("DELETE /pairing"), 1);
+
+        // The recovery sheet: created only when asked, then shown to be
+        // printed; leaving the view forgets it.
+        QFile sheetFile(":/fixtures/sheet.json");
+        QVERIFY(sheetFile.open(QIODevice::ReadOnly));
+        const QByteArray sheetJson = sheetFile.readAll();
+        const QString body = QJsonDocument::fromJson(sheetJson).object()["text"].toString().section(':', 1);
+        fake.reply("POST /recovery-sheet", sheetJson);
+        show("sheet", "", "sheet");
+        QCOMPARE(fake.count("POST /recovery-sheet"), 0);
+        QObject *sheetView = window->findChild<QObject *>("sheetView");
+        QVERIFY(sheetView);
+        QVERIFY(QMetaObject::invokeMethod(sheetView, "create"));
+        QTRY_VERIFY(!sheetView->property("sheet").isNull());
+        QCOMPARE(fake.count("POST /recovery-sheet"), 1);
+        QObject *sheetText = window->findChild<QObject *>("sheetText");
+        QVERIFY(sheetText);
+        QVERIFY2(sheetText->property("text").toString().contains(body.left(6) + " " + body.mid(6, 6)),
+                 qPrintable(sheetText->property("text").toString()));
+        QTest::qWait(100);
+        if (!grabs.isEmpty())
+            QVERIFY(window->grabWindow().save(grabs + "/sheet-shown.png"));
+        show("", "", "overview");
+        QVERIFY(!window->findChild<QObject *>("sheetText"));
 
         // The same group with its troubles.
         world(fake);

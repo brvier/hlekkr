@@ -51,6 +51,27 @@ func EncodeSheet(s *pb.RecoverySheet) (string, error) {
 // ErrSheet reports an unreadable recovery sheet.
 var ErrSheet = errors.New("invalid recovery sheet")
 
+// SheetLayout lays a sheet's text out for printing and retyping: groups of
+// six characters, eight groups per line (spaces and case do not matter when
+// typed back). The command-line client and the terminal interface show it.
+func SheetLayout(text string) string {
+	prefix, body, _ := strings.Cut(text, ":")
+	var b strings.Builder
+	b.WriteString(prefix + ":\n")
+	for i := 0; i < len(body); i += 6 {
+		b.WriteString(body[i:min(i+6, len(body))])
+		switch {
+		case i+6 >= len(body):
+			b.WriteString("\n")
+		case (i/6)%8 == 7:
+			b.WriteString("\n")
+		default:
+			b.WriteString(" ")
+		}
+	}
+	return b.String()
+}
+
 // DecodeSheet reads a sheet's text. Case, spaces, line breaks and any text
 // before the prefix are ignored, so that a retyped sheet, or the whole
 // output of the command that printed it, still reads.

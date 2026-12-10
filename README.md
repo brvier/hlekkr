@@ -178,7 +178,9 @@ The `shell/` folder is a bar plugin (status icon, number of problems, panel with
 pairing by QR code). Its "Gérer les dossiers et les appareils" (Manage folders and devices) button
 opens a window that does the rest without a command line: share a folder with a device or remove it
 from that device, create a folder for chosen devices, accept or ignore an offered folder, remove a
-device from the group, adopt a headless device.
+device from the group, adopt a headless device. The "fiche de secours non imprimée" (Recovery sheet
+not printed) warning's button opens the desktop application on its recovery sheet, when it is
+installed: the panel cannot print.
 
 ```sh
 ln -s "$PWD/shell" ~/.config/omarchy/plugins/fr.rvier.hlekkr    # or /usr/share/hlekkr/shell
@@ -198,11 +200,16 @@ problems with their actions, the folders offered to this computer, its folders a
 the group; on the right, the one that is chosen and what can be done about it: create a folder,
 share it, suspend it, stop synchronizing it, accept an offered folder, pair a device with a QR
 code, adopt a headless device, join the group of a device that shows a code, remove a device from
-the group.
+the group, create the recovery sheet and print it.
 
 It talks to the daemon's local API on its socket and needs no other program; the daemon
 synchronizes with or without it. On Omarchy it follows the current theme. `--socket PATH` names
-another daemon's socket, `--language fr` or `en` another language than the desktop's.
+another daemon's socket, `--language fr` or `en` another language than the desktop's, `--view
+sheet` (or `pair`, `new-folder`) the view it opens on.
+
+The recovery sheet is created only on request, from the "fiche de secours non imprimée" warning,
+and **Imprimer…** (Print) goes through the system's print dialog: a printer, or a PDF file where
+none is set up, to delete once printed. Leaving the view forgets the sheet.
 
 <p>
   <img src="docs/img/bureau-appairage.png" alt="Desktop application: the QR code that pairs a new device" width="49%">
@@ -238,6 +245,7 @@ if it differs from that of `hlekkrctl` (package updated without restarting the d
 | s, u | folder: share it with devices, remove it from one; device: share folders with it, remove one from it |
 | p, r | pause or resume, rescan a folder |
 | c, d | resolve a conflict, apply the pending deletions |
+| Enter on "fiche de secours non imprimée" | create the recovery sheet, after confirmation, and show it full screen (text and QR code); Escape hides it |
 | x | stop a folder (its files stay), remove a device from the group, ignore an offered folder, after confirmation |
 | q | quit |
 

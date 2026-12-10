@@ -8,6 +8,7 @@ import (
 
 	"hlekkr/core/brand"
 	"hlekkr/core/node"
+	"hlekkr/core/vault"
 	"hlekkr/internal/fr"
 )
 
@@ -44,6 +45,8 @@ func (a *App) layout(w, h int) []row {
 	if pv, ok := a.modal.(*pairView); ok {
 		// The code needs the whole width.
 		rows = append(rows, fit(a.pairRows(pv, w), body, a.scroll)...)
+	} else if sv, ok := a.modal.(*sheetView); ok {
+		rows = append(rows, fit(sheetRows(sv, w), body, a.scroll)...)
 	} else {
 		lw := min(max(w/3, 24), 40)
 		left := a.listRows(body, lw)
@@ -161,6 +164,8 @@ func (a *App) hints() string {
 		return "o " + m.yes + " · Échap annuler"
 	case *pairView:
 		return "↑↓ faire défiler · Échap annuler le code"
+	case *sheetView:
+		return "↑↓ faire défiler · Échap masquer la fiche"
 	}
 	e, ok := a.current()
 	if !ok {
@@ -518,6 +523,25 @@ func (a *App) pairRows(pv *pairView, w int) []row {
 		rows = append(rows, row{}, line(fmt.Sprintf(" Valable encore %d:%02d, usage unique.", int(left.Minutes()), int(left.Seconds())%60), dim))
 	} else {
 		rows = append(rows, row{}, line(" Expiré : Échap, puis créez un nouveau code.", red))
+	}
+	return rows
+}
+
+func sheetRows(sv *sheetView, w int) []row {
+	s := sv.sheet
+	rows := []row{line(" Fiche de secours, créée le "+s.Created.Local().Format("2006-01-02 15:04"), bold)}
+	rows = append(rows, line(" Dossiers : "+strings.Join(s.Folders, ", "), 0), line(" Nœuds non fiables : "+strings.Join(s.Nodes, ", "), 0), row{})
+	rows = para(rows, "Imprimez-la, ou recopiez-la, et rangez-la hors ligne. Avec elle et un de ces nœuds, un nouvel appareil restaure ces dossiers : "+
+		brand.CLIName+" restore FICHIER DOSSIER. Qui la lit peut lire ces dossiers. Elle ne couvre pas les clés renouvelées après sa création.", dim, w-1)
+	rows = append(rows, row{})
+	for _, l := range strings.Split(strings.TrimRight(vault.SheetLayout(s.Text), "\n"), "\n") {
+		rows = append(rows, line(" "+l, 0))
+	}
+	if s.QR != nil {
+		rows = append(rows, row{}, line(" Le même texte en QR code (coupé ? agrandissez la fenêtre ou réduisez la police) :", dim), row{})
+		for _, l := range strings.Split(strings.TrimRight(s.QR.Terminal(), "\n"), "\n") {
+			rows = append(rows, line(" "+l, 0))
+		}
 	}
 	return rows
 }

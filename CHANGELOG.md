@@ -4,6 +4,25 @@ All notable changes to this project are documented in this file. The format foll
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.13.0] - 2026-12-10
+
+### Added
+- The product website, one static page per language built from the repository (site)
+- Build the daemon and the CLI for macOS in the CI, with file change notification through
+  FSEvents and a launchd agent (macos)
+- Build the desktop application for macOS in the CI, as a disk image that carries Qt (macos)
+- Prepare the publication on F-Droid, with the app's page, the unsigned release build and a
+  draft of the recipe (android)
+
+### Changed
+- Publish the website on GitHub Pages after each release and on demand, with a page for missing
+  addresses (ci)
+- Record that the APK published by F-Droid carries F-Droid's signature (android)
+
+### Fixed
+- Count a block received as progress and start the stall delay when something appears: a large
+  file is no longer reported stalled while it arrives (core)
+
 ## [0.12.0] - 2026-12-08
 
 ### Added

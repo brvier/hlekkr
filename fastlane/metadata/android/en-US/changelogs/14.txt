@@ -1,0 +1,1 @@
+A large file is no longer reported as a stalled synchronization while it arrives.

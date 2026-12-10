@@ -20,8 +20,8 @@ android {
         applicationId = "fr.rvier.hlekkr"
         minSdk = 30
         targetSdk = 36
-        versionCode = 13
-        versionName = "0.12.0"
+        versionCode = 14
+        versionName = "0.13.0"
         manifestPlaceholders["urlScheme"] = brandConst("Name")
         resValue("string", "app_name", brandConst("DisplayName"))
     }

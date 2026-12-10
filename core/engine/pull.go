@@ -108,9 +108,7 @@ func (f *Folder) Pull(ctx context.Context, src BlockSource) (PullStats, error) {
 		switch {
 		case err == nil:
 			stats.Applied++
-			f.stMu.Lock()
-			f.lastApplied = f.now()
-			f.stMu.Unlock()
+			f.progressed()
 		case errors.Is(err, ErrHeld):
 			stats.Held++
 		case errors.Is(err, errDeferred), errors.Is(err, ErrNoSource), errors.Is(err, context.Canceled):
@@ -728,8 +726,15 @@ func (p *puller) download(name string, fi *pb.FileInfo, devices []identity.Devic
 		if err != nil {
 			return err
 		}
-		_, err = fh.WriteAt(data, j.off)
-		return err
+		if _, err = fh.WriteAt(data, j.off); err != nil {
+			return err
+		}
+		// A file of many gigabytes takes longer than any stall delay: each
+		// block it gains counts, not only the file once applied. Blocks
+		// found in a partial download are not gained again: a download that
+		// fails over and over at the same block does stall.
+		p.f.progressed()
+		return nil
 	}
 	par := p.f.cfg.MaxBlockParallelism
 	if par <= 1 || len(jobs) <= 1 {

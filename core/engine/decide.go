@@ -217,6 +217,17 @@ func (f *Folder) refreshNeedsLocked() error {
 		if err != nil || len(names) == 0 {
 			return err
 		}
+		// Nothing was needed until now: what these names bring has waited
+		// since now, however long ago the last pull was (LastProgress).
+		// Noted before the needs are written, so that no reader sees them
+		// with the older time.
+		has, err := f.db.HasNeeds()
+		if err != nil {
+			return err
+		}
+		if !has {
+			f.progressed()
+		}
 		err = f.db.Update(func(tx *index.Tx) error {
 			for _, name := range names {
 				local, err := tx.Local(name)

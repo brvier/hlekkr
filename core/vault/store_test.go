@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -267,61 +268,112 @@ func FuzzDecodeSheet(f *testing.F) {
 	})
 }
 
-// gated serves its first block at once and the others once released.
-type gated struct {
+// stepped serves one block per step: before each block it says that it
+// waits, and goes on once told to. Between the two, the pull is at rest: the
+// test may read the folder and move the clock.
+type stepped struct {
 	src
-	served  int
-	release chan struct{}
+	waiting chan struct{}
+	step    chan struct{}
 }
 
-func (g *gated) FetchSealed(devs []identity.DeviceID, folder string, id []byte, size uint32) ([]byte, error) {
-	if g.served > 0 {
-		<-g.release
-	}
-	g.served++
+func (g *stepped) FetchSealed(devs []identity.DeviceID, folder string, id []byte, size uint32) ([]byte, error) {
+	g.waiting <- struct{}{}
+	<-g.step
 	return g.src.FetchSealed(devs, folder, id, size)
 }
 
-// TestPullProgressWhileRunning: an entry adopted counts as progress before
-// the pull ends, so that a long first synchronization is not reported
-// stalled.
+// TestPullProgressWhileRunning: an entry adopted and a block received count
+// as progress before the pull ends, so that neither a long first
+// synchronization nor an entry of many gigabytes is reported stalled while
+// it arrives.
 func TestPullProgressWhileRunning(t *testing.T) {
 	st := newStore(t)
-	now := func() time.Time { return time.Unix(1800000000, 0) }
-	f := NewFolder(st.Store, now, nil)
+	clock := time.Unix(1800000000, 0)
+	f := NewFolder(st.Store, func() time.Time { return clock }, nil)
 	k := testKey(t, "f", 1, 1)
 	dev := identity.ComputeID([]byte("a"), nil)
-	_, a := sealedFile(t, k, "a", []byte("first"), 1)
-	_, b := sealedFile(t, k, "b", []byte("second"), 1)
+	large := slices.Concat(bytes.Repeat([]byte("1"), index.BlockSize), bytes.Repeat([]byte("2"), index.BlockSize), bytes.Repeat([]byte("3"), index.BlockSize))
+	_, a := sealedFile(t, k, "a", nil, 1) // adopted without a block
+	_, b := sealedFile(t, k, "b", large, 1)
 	a.Sequence, b.Sequence = 1, 2
 	if err := f.ApplyRemote(dev, []byte("A"), []*pb.SealedFile{a, b}); err != nil {
 		t.Fatal(err)
 	}
-	g := &gated{src: blocksOf(t, k, []byte("first")), release: make(chan struct{})}
-	maps.Copy(g.src, blocksOf(t, k, []byte("second")))
-	if !f.LastApplied().IsZero() {
-		t.Fatal("progress before any pull")
+	g := &stepped{src: blocksOf(t, k, large), waiting: make(chan struct{}), step: make(chan struct{})}
+	if len(g.src) != 3 {
+		t.Fatalf("%d encrypted blocks, want 3", len(g.src))
 	}
 	done := make(chan PullStats, 1)
+	clock = clock.Add(time.Minute)
 	go func() {
 		s, _ := f.Pull(context.Background(), g)
 		done <- s
 	}()
-	deadline := time.Now().Add(5 * time.Second)
-	for f.LastApplied().IsZero() {
-		if time.Now().After(deadline) {
-			close(g.release)
-			t.Fatal("no progress while the pull runs")
+	// The two entries come in the order of their file IDs: the one without
+	// a block is adopted before the first block or after the last.
+	for block := 1; block <= 3; block++ {
+		<-g.waiting
+		if block > 1 && !f.LastProgress().Equal(clock) {
+			t.Fatalf("waiting for block %d: last progress %v, want %v", block, f.LastProgress(), clock)
 		}
-		time.Sleep(5 * time.Millisecond)
+		if c, err := st.Counts(); err != nil || c.Needed == 0 || c.Blocks != block-1 {
+			t.Fatalf("waiting for block %d: %+v, %v", block, c, err)
+		}
+		clock = clock.Add(time.Minute)
+		g.step <- struct{}{}
 	}
-	select {
-	case s := <-done:
-		t.Fatalf("pull ended before the second block: %+v", s)
-	default:
+	if s := <-done; s.Applied != 2 || !f.LastProgress().Equal(clock) {
+		t.Fatalf("pull %+v, last progress %v, want %v", s, f.LastProgress(), clock)
 	}
-	close(g.release)
-	if s := <-done; s.Applied != 2 || !f.LastApplied().Equal(now()) {
-		t.Fatalf("pull %+v, last applied %v", s, f.LastApplied())
+}
+
+// TestProgressStartsWhenSomethingAppears: what is announced after a time
+// with nothing to receive has waited since its announcement, not since the
+// last pull; what is announced while something already waits does not hide
+// how long it has.
+func TestProgressStartsWhenSomethingAppears(t *testing.T) {
+	st := newStore(t)
+	clock := time.Unix(1800000000, 0)
+	f := NewFolder(st.Store, func() time.Time { return clock }, nil)
+	k := testKey(t, "f", 1, 1)
+	dev := identity.ComputeID([]byte("a"), nil)
+	announce := func(name string, seq uint64) {
+		t.Helper()
+		_, sf := sealedFile(t, k, name, []byte(name), 1)
+		sf.Sequence = seq
+		if err := f.ApplyRemote(dev, []byte("A"), []*pb.SealedFile{sf}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all := src{}
+	for _, name := range []string{"one", "two", "three"} {
+		maps.Copy(all, blocksOf(t, k, []byte(name)))
+	}
+
+	clock = clock.Add(time.Hour)
+	announce("one", 1)
+	appeared := clock
+	if !f.LastProgress().Equal(appeared) {
+		t.Fatalf("first announcement: last progress %v, want %v", f.LastProgress(), appeared)
+	}
+
+	// No device serves it: nothing moves, whatever else is announced.
+	clock = clock.Add(time.Hour)
+	if s, err := f.Pull(context.Background(), src{}); err != nil || s.Deferred != 1 {
+		t.Fatalf("pull without a source: %+v, %v", s, err)
+	}
+	announce("two", 2)
+	if !f.LastProgress().Equal(appeared) {
+		t.Fatalf("second announcement while the first waits: last progress %v, want %v", f.LastProgress(), appeared)
+	}
+
+	if s, err := f.Pull(context.Background(), all); err != nil || s.Applied != 2 {
+		t.Fatalf("pull: %+v, %v", s, err)
+	}
+	clock = clock.Add(time.Hour)
+	announce("three", 3)
+	if !f.LastProgress().Equal(clock) {
+		t.Fatalf("announcement after an hour with nothing to receive: last progress %v, want %v", f.LastProgress(), clock)
 	}
 }

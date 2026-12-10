@@ -314,17 +314,17 @@ func (r *runner) progress() (last, lastPull time.Time, st engine.PullStats) {
 	r.progMu.Lock()
 	last, lastPull, st = r.lastProgress, r.lastPull, r.lastStats
 	r.progMu.Unlock()
-	// A pull records its statistics at its end: a first synchronization of
-	// many gigabytes lasts longer than StallAfter while it progresses.
-	var applied time.Time
+	// A pull records its statistics at its end: the folder tells what moved
+	// meanwhile, and since when what the pull works on has been waiting.
+	var moved time.Time
 	switch {
 	case r.vf != nil:
-		applied = r.vf.LastApplied()
+		moved = r.vf.LastProgress()
 	case r.eng != nil:
-		applied = r.eng.LastApplied()
+		moved = r.eng.LastProgress()
 	}
-	if applied.After(last) {
-		last = applied
+	if moved.After(last) {
+		last = moved
 	}
 	return last, lastPull, st
 }

@@ -76,7 +76,7 @@ conflict or a recovery sheet.
 | `waiting-peer` | changes are waiting for a device absent for more than `waiting_peer_hours` | none |
 | `stale-device` | device not seen for more than `stale_device_days` | none |
 | `protocol-incompatible` | the device speaks an incompatible protocol version | none |
-| `stalled` | items to receive from a connected device have made no progress for 10 min | none |
+| `stalled` | items to receive from a connected device have made no progress for 10 min: no item applied, no block received | none |
 | `untrusted-statement` | an announcement or a revocation signed by an untrusted device was ignored | `dismiss` |
 | `key-rotation-needed` | a trusted device that knew the folder key was revoked | `rotate-key` |
 | `self-revoked` | a group member revoked this device | `dismiss` |

@@ -1245,3 +1245,29 @@ Sessions (§3, §5):
   reproducible build, which F-Droid checks against an APK the author signs and publishes, and
   which keeps one signature everywhere. It needs a release key and a build that gives the same
   bytes on two machines, which was not tried; changing to it later means uninstalling again.
+
+## D60. `stalled`: a block received is progress, and the delay starts when something appears (2026-12-10)
+
+- Seen on 2026-12-10: a 1.5 GiB file put into a folder on the x13; the xps, connected and
+  receiving it, reported "synchronisation bloquée" (sync stalled) to the whole group, phone
+  included, from the announcement to the end of the file, less than a minute later: "1 items to
+  receive, no progress since 05:30 (last pull: 0 applied, 0 deferred, 0 failed)". The untrusted
+  node reported one problem over the three minutes its copy took, presumably the same: its text
+  was not read.
+- Two causes. Progress was counted per item applied, and a file is applied once whole: one that
+  takes more than the 10 minutes of `StallAfter` was stalled by definition. And the delay ran
+  from the last progress, which for a folder with nothing to receive is its last pull: after 15
+  quiet minutes, whatever came was 15 minutes late at once.
+- Choice: `LastProgress` of a folder, and of a vault, is the latest of an item applied, a block
+  received and written (not one found again in a partial download: a download that fails over
+  and over at the same block does stall), and a change that came while nothing was to receive.
+  The last is noted by the engine before it writes what is needed, in the one place where needs
+  change (`refreshNeedsLocked`; `ApplyRemote` for a vault), so that no status read sees the new
+  need with the old time.
+- A change that comes while something already waits moves nothing: what waits for a connected
+  device that does not send it is still reported after 10 minutes.
+- Rejected: starting the delay when the runner is asked for a pull, or starts one. The need is
+  visible before the request (the hook follows the index write) and the runner may be scanning: a
+  status read in between, or the report sent to the group every 10 seconds, still said stalled.
+  Rejected: a longer `StallAfter`, which only moves the size of file that triggers it and hides
+  a real stall for longer.

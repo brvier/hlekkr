@@ -521,6 +521,13 @@ func (d *DB) NeedTotals() (files, deletions int, bytes int64, err error) {
 	return files, deletions, bytes, rows.Err()
 }
 
+// HasNeeds reports whether anything is needed.
+func (d *DB) HasNeeds() (bool, error) {
+	var has bool
+	err := d.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM need)`).Scan(&has)
+	return has, err
+}
+
 // DirtyNames returns names whose need status must be recomputed.
 func (d *DB) DirtyNames(limit int) ([]string, error) {
 	rows, err := d.db.Query(`SELECT name FROM dirty LIMIT ?`, limit)

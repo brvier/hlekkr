@@ -23,7 +23,8 @@ const (
 )
 
 // StallAfter is how long a folder may have items to receive from a
-// connected device without any progress before it is reported.
+// connected device without any progress (FolderStatus.LastProgress) before
+// it is reported.
 var StallAfter = 10 * time.Minute
 
 // Problem is one condition the user must know about, with the action that
@@ -91,8 +92,9 @@ type FolderStatus struct {
 	HeldFiles         int   `json:"heldFiles,omitempty"`
 	// KeyGeneration is the current folder key generation (0: none yet).
 	KeyGeneration uint32 `json:"keyGeneration"`
-	// LastProgress is the last time an item was applied, during a pull
-	// too, or a pull found nothing to do; LastPull* describe the latest
+	// LastProgress is the last time an item was applied or a block of one
+	// received, during a pull too, a pull found nothing to do, or a change
+	// came while nothing was to receive; LastPull* describe the latest
 	// finished pull.
 	LastProgress     time.Time `json:"lastProgress,omitzero"`
 	LastPull         time.Time `json:"lastPull,omitzero"`

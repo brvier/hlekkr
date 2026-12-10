@@ -62,6 +62,8 @@ type Options struct {
 	// the LAN, from the addresses the host reports (phones, see
 	// startDiscovery).
 	Announce bool
+	// Now replaces the clock (tests that let hours pass).
+	Now func() time.Time
 }
 
 // lanDiscovery is local discovery as the node drives it.
@@ -259,7 +261,12 @@ func New(opts Options) (*Node, error) {
 	return n, nil
 }
 
-func (n *Node) now() time.Time { return time.Now() }
+func (n *Node) now() time.Time {
+	if n.opts.Now != nil {
+		return n.opts.Now()
+	}
+	return time.Now()
+}
 
 func (n *Node) publish(e model.Event) {
 	if e.Time.IsZero() {

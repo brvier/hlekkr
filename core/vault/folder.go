@@ -40,11 +40,11 @@ type Folder struct {
 	now   func() time.Time
 	emit  func(Event)
 
-	pullMu  sync.Mutex
-	mu      sync.Mutex
-	last    PullStats
-	lastAt  time.Time
-	applied time.Time // last entry adopted, during a pull too
+	pullMu   sync.Mutex
+	mu       sync.Mutex
+	last     PullStats
+	lastAt   time.Time
+	progress time.Time // see LastProgress
 
 	sources atomic.Pointer[SourceFilter]
 }
@@ -86,6 +86,17 @@ func (f *Folder) Store() *Store { return f.store }
 
 // ApplyRemote stores entries announced by a trusted device.
 func (f *Folder) ApplyRemote(dev identity.DeviceID, indexID []byte, files []*pb.SealedFile) error {
+	// Nothing was needed until now: what these entries bring has waited
+	// since now, however long ago the last pull was (LastProgress). Noted
+	// before they are stored, so that no reader sees them with the older
+	// time.
+	has, err := f.store.HasNeeds()
+	if err != nil {
+		return err
+	}
+	if !has {
+		f.progressed()
+	}
 	rejected, err := f.store.PutRemote(dev, indexID, files)
 	if err != nil {
 		return err
@@ -176,9 +187,7 @@ func (f *Folder) pullOne(n Need, src Source, st *PullStats) {
 		if err == nil {
 			if _, err = f.store.Commit(c.File, c.Envelope, f.now()); err == nil {
 				st.Applied++
-				f.mu.Lock()
-				f.applied = f.now()
-				f.mu.Unlock()
+				f.progressed()
 				return
 			}
 		}
@@ -216,16 +225,28 @@ func (f *Folder) fetchBlocks(env *pb.Envelope, devices []identity.DeviceID, src 
 		if err := f.store.PutBlock(b.Id, data, f.now()); err != nil {
 			return err
 		}
+		// An entry of many gigabytes takes longer than any stall delay:
+		// each block it gains counts, not only the entry once adopted.
+		f.progressed()
 	}
 	return nil
 }
 
-// LastApplied is when an entry was last adopted: a long pull reports its
-// statistics at its end, but progresses before.
-func (f *Folder) LastApplied() time.Time {
+// LastProgress is when the vault last moved towards having everything: an
+// entry adopted or a block of one received, during a pull too (a long pull
+// reports its statistics at its end, a large entry is adopted at its end,
+// and both progress before), or nothing left to receive when entries came
+// (what they bring has waited since then, not since the last pull).
+func (f *Folder) LastProgress() time.Time {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.applied
+	return f.progress
+}
+
+func (f *Folder) progressed() {
+	f.mu.Lock()
+	f.progress = f.now()
+	f.mu.Unlock()
 }
 
 // Status describes a vault folder.

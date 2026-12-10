@@ -562,56 +562,99 @@ func TestRefusedNameFailsBeforeDownload(t *testing.T) {
 	}
 }
 
-// gatedSource serves its first block at once and the others once released.
-type gatedSource struct {
+// steppedSource serves one block per step: before each block it says that it
+// waits, and goes on once told to. Between the two, the pull is at rest: the
+// test may read the folder and move the clock.
+type steppedSource struct {
 	*source
-	served  int
-	release chan struct{}
+	waiting chan struct{}
+	step    chan struct{}
 }
 
-func (g *gatedSource) Fetch(devs []identity.DeviceID, folder, name string, off int64, size uint32, hash []byte) ([]byte, error) {
-	if g.served > 0 {
-		<-g.release
-	}
-	g.served++
+func (g *steppedSource) Fetch(devs []identity.DeviceID, folder, name string, off int64, size uint32, hash []byte) ([]byte, error) {
+	g.waiting <- struct{}{}
+	<-g.step
 	return g.source.Fetch(devs, folder, name, off, size, hash)
 }
 
-// TestPullProgressWhileRunning: a file applied counts as progress before
-// the pull ends, so that a long first synchronization is not reported
-// stalled.
+// TestPullProgressWhileRunning: an item applied and a block received count
+// as progress before the pull ends, so that neither a long first
+// synchronization nor a file of many gigabytes is reported stalled while it
+// arrives.
 func TestPullProgressWhileRunning(t *testing.T) {
 	clock := &testClock{t: time.Unix(1700000000, 0)}
 	a := newNode(t, "a", clock, Config{})
 	b := newNode(t, "b", clock, Config{})
-	a.write("one.txt", "first file")
-	a.write("two.txt", "second file")
+	large := strings.Repeat("1", index.BlockSize) + strings.Repeat("2", index.BlockSize) + strings.Repeat("3", index.BlockSize)
+	a.write("empty.txt", "") // applied without a block
+	a.write("large.bin", large)
 	a.scan()
 	send(t, a, b)
-	if !b.f.LastApplied().IsZero() {
-		t.Fatal("progress before any pull")
-	}
-	g := &gatedSource{source: newSource(a), release: make(chan struct{})}
+	g := &steppedSource{source: newSource(a), waiting: make(chan struct{}), step: make(chan struct{})}
 	done := make(chan PullStats, 1)
+	clock.t = clock.t.Add(time.Minute)
 	go func() {
 		st, _ := b.f.Pull(context.Background(), g)
 		done <- st
 	}()
-	deadline := time.Now().Add(5 * time.Second)
-	for b.f.LastApplied().IsZero() {
-		if time.Now().After(deadline) {
-			close(g.release)
-			t.Fatal("no progress while the pull runs")
+	for block := 1; block <= 3; block++ {
+		<-g.waiting
+		// Before the first block, the empty file was applied; before each of
+		// the others, the block before it was received.
+		if got := b.f.LastProgress(); !got.Equal(clock.now()) {
+			t.Fatalf("waiting for block %d: last progress %v, want %v", block, got, clock.now())
 		}
-		time.Sleep(5 * time.Millisecond)
+		if !b.exists("empty.txt") || b.exists("large.bin") {
+			t.Fatalf("waiting for block %d: empty file %v, large file %v", block, b.exists("empty.txt"), b.exists("large.bin"))
+		}
+		clock.t = clock.t.Add(time.Minute)
+		g.step <- struct{}{}
 	}
-	select {
-	case st := <-done:
-		t.Fatalf("pull ended before the second block: %+v", st)
-	default:
-	}
-	close(g.release)
-	if st := <-done; st.Applied != 2 {
+	if st := <-done; st.Applied != 2 || b.read("large.bin") != large {
 		t.Fatalf("pull %+v", st)
+	}
+	if got := b.f.LastProgress(); !got.Equal(clock.now()) {
+		t.Fatalf("after the pull: last progress %v, want %v", got, clock.now())
+	}
+}
+
+// TestProgressStartsWhenSomethingAppears: what is announced after a time
+// with nothing to receive has waited since its announcement, not since the
+// last pull; what is announced while something already waits does not hide
+// how long it has.
+func TestProgressStartsWhenSomethingAppears(t *testing.T) {
+	clock := &testClock{t: time.Unix(1700000000, 0)}
+	a := newNode(t, "a", clock, Config{})
+	b := newNode(t, "b", clock, Config{})
+	a.write("one.txt", "first file")
+	a.scan()
+	clock.t = clock.t.Add(time.Hour)
+	send(t, a, b)
+	appeared := clock.now()
+	if got := b.f.LastProgress(); !got.Equal(appeared) {
+		t.Fatalf("first announcement: last progress %v, want %v", got, appeared)
+	}
+
+	// No device serves it: nothing moves, whatever else is announced.
+	clock.t = clock.t.Add(time.Hour)
+	if st := b.pull(newSource()); st.Deferred != 1 {
+		t.Fatalf("pull without a source: %+v", st)
+	}
+	a.write("two.txt", "second file")
+	a.scan()
+	send(t, a, b)
+	if got := b.f.LastProgress(); !got.Equal(appeared) {
+		t.Fatalf("second announcement while the first waits: last progress %v, want %v", got, appeared)
+	}
+
+	if st := b.pull(newSource(a)); st.Applied != 2 {
+		t.Fatalf("pull: %+v", st)
+	}
+	clock.t = clock.t.Add(time.Hour)
+	a.write("three.txt", "third file")
+	a.scan()
+	send(t, a, b)
+	if got := b.f.LastProgress(); !got.Equal(clock.now()) {
+		t.Fatalf("announcement after an hour with nothing to receive: last progress %v, want %v", got, clock.now())
 	}
 }

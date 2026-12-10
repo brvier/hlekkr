@@ -821,6 +821,13 @@ type Counts struct {
 	Bytes, NeededBytes               int64
 }
 
+// HasNeeds reports whether an entry is needed.
+func (s *Store) HasNeeds() (bool, error) {
+	var has bool
+	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM need)`).Scan(&has)
+	return has, err
+}
+
 // Counts computes a summary.
 func (s *Store) Counts() (Counts, error) {
 	var c Counts

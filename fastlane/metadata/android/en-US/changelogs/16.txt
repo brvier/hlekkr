@@ -1,0 +1,1 @@
+A file changed on one device only, after it was copied elsewhere before being shared, no longer gives a conflict copy: the earlier version is replaced and goes to the trash.

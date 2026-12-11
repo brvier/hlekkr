@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file. The format foll
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.14.1] - 2026-12-11
+
+### Fixed
+- Replace a version by one made from its content, without a conflict copy (core)
+- Read again a file of unchanged size and date when its change time has moved (core)
+
 ## [0.14.0] - 2026-12-10
 
 ### Added

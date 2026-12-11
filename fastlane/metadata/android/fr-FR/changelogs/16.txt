@@ -1,0 +1,1 @@
+Un fichier modifié sur un seul appareil, alors qu'il avait été copié ailleurs avant d'être partagé, ne donne plus de copie de conflit : l'ancienne version est remplacée, et va à la corbeille.

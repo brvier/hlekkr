@@ -14,6 +14,7 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
+	"hlekkr/core/fsys"
 	"hlekkr/core/index"
 	"hlekkr/core/protocol/pb"
 )
@@ -44,21 +45,38 @@ func (f *Folder) Scan(ctx context.Context) (ScanStats, error) {
 	f.scanGen++
 
 	known := map[string]*pb.FileInfo{}
-	if err := f.db.LocalAll(func(fi *pb.FileInfo) error {
+	ctimes := map[string]int64{} // change time of each file when it was indexed
+	if err := f.db.LocalAllCtime(func(fi *pb.FileInfo, ctime int64) error {
 		known[fi.Name] = fi
+		if ctime != 0 {
+			ctimes[fi.Name] = ctime
+		}
 		return nil
 	}); err != nil {
 		return stats, err
 	}
 
-	var batch []*pb.FileInfo
+	// batch holds new entries, and entries whose file only has a change
+	// time to remember (fi nil).
+	type scanned struct {
+		fi    *pb.FileInfo
+		name  string
+		ctime int64
+	}
+	var batch []scanned
 	flush := func() error {
 		if len(batch) == 0 {
 			return nil
 		}
 		err := f.db.Update(func(tx *index.Tx) error {
-			for _, fi := range batch {
-				if err := tx.PutLocal(fi); err != nil {
+			for _, s := range batch {
+				var err error
+				if s.fi != nil {
+					err = tx.PutLocalCtime(s.fi, s.ctime)
+				} else {
+					err = tx.SetCtime(s.name, s.ctime)
+				}
+				if err != nil {
 					return err
 				}
 			}
@@ -107,7 +125,7 @@ func (f *Folder) Scan(ctx context.Context) (ScanStats, error) {
 			}
 			seen[name] = true
 			prev := known[name]
-			fi, err := f.scanEntry(ctx, name, e, prev)
+			fi, ctime, err := f.scanEntry(ctx, name, e, prev, ctimes[name])
 			switch {
 			case errors.Is(err, errBusy), errors.Is(err, fs.ErrNotExist):
 				// Being written, or removed or renamed since the directory
@@ -123,15 +141,18 @@ func (f *Folder) Scan(ctx context.Context) (ScanStats, error) {
 				unknown = append(unknown, name)
 			case fi != nil:
 				f.clearFileError(name)
-				batch = append(batch, fi)
+				batch = append(batch, scanned{fi: fi, ctime: ctime})
 				stats.Changed++
-				if len(batch) >= scanBatch {
-					if err := flush(); err != nil {
-						return err
-					}
-				}
 			default:
 				f.clearFileError(name)
+				if ctime != 0 {
+					batch = append(batch, scanned{name: name, ctime: ctime})
+				}
+			}
+			if len(batch) >= scanBatch {
+				if err := flush(); err != nil {
+					return err
+				}
 			}
 			if e.IsDir() && err == nil {
 				if err := walk(name); err != nil {
@@ -174,7 +195,7 @@ func (f *Folder) Scan(ctx context.Context) (ScanStats, error) {
 		}
 		f.stampVersion(prev, del)
 		f.clearFileError(name)
-		batch = append(batch, del)
+		batch = append(batch, scanned{fi: del})
 		stats.Deleted++
 		if len(batch) >= scanBatch {
 			if err := flush(); err != nil {
@@ -226,46 +247,66 @@ func (f *Folder) perm(mode fs.FileMode) uint32 {
 	return permOf(mode)
 }
 
-// scanEntry returns the new index entry for name, or nil if unchanged.
-func (f *Folder) scanEntry(ctx context.Context, name string, st fs.FileInfo, prev *pb.FileInfo) (*pb.FileInfo, error) {
+// scanEntry returns the new index entry for name, or nil if unchanged, and
+// the change time of its file to record with it: also alone, for an
+// unchanged entry (0: nothing to record). seen is the one recorded so far.
+//
+// A file of unchanged size and date is not read again, unless its change
+// time has moved: something happened to it, which its content tells
+// (another file of the same size and the same date put in its place, or
+// only its attributes). A content that differs while nothing happened to
+// the file is not looked for: it would be a disk that lost data, and a new
+// version of it would spread the loss.
+func (f *Folder) scanEntry(ctx context.Context, name string, st fs.FileInfo, prev *pb.FileInfo, seen int64) (*pb.FileInfo, int64, error) {
 	live := prev != nil && !prev.Deleted
 	permChanged := func() bool {
 		return f.cfg.SyncPermissions && prev.Permissions != 0 && prev.Permissions != permOf(st.Mode())
 	}
 	var fi *pb.FileInfo
+	var ctime int64
 	switch {
 	case st.IsDir():
 		if live && prev.Type == pb.FileType_DIRECTORY && !permChanged() {
-			return nil, nil
+			return nil, 0, nil
 		}
 		fi = &pb.FileInfo{Name: name, Type: pb.FileType_DIRECTORY, Permissions: f.perm(st.Mode()), ModifiedNs: st.ModTime().UnixNano()}
 	case st.Mode()&fs.ModeSymlink != 0:
 		target, err := f.fs.Readlink(name)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if live && prev.Type == pb.FileType_SYMLINK && prev.SymlinkTarget == target {
-			return nil, nil
+			return nil, 0, nil
 		}
 		fi = &pb.FileInfo{Name: name, Type: pb.FileType_SYMLINK, SymlinkTarget: target, ModifiedNs: st.ModTime().UnixNano()}
 	case st.Mode().IsRegular():
-		if live && prev.Type == pb.FileType_FILE && prev.Size == st.Size() &&
-			sameMtime(prev.ModifiedNs, st.ModTime().UnixNano(), f.cfg.ModTimeWindow) && !permChanged() {
-			return nil, nil
+		ctime = fsys.ChangeTime(st)
+		same := live && prev.Type == pb.FileType_FILE && prev.Size == st.Size() &&
+			sameMtime(prev.ModifiedNs, st.ModTime().UnixNano(), f.cfg.ModTimeWindow) && !permChanged()
+		switch {
+		case same && ctime == seen:
+			return nil, 0, nil
+		case same && (ctime == 0 || seen == 0):
+			// Not known on one side: nothing to compare, the first one
+			// seen is recorded.
+			return nil, ctime, nil
 		}
 		blocks, err := f.hashFile(ctx, name, st)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
+		}
+		if same && sameBlocks(blocks, prev.Blocks) {
+			return nil, ctime, nil
 		}
 		fi = &pb.FileInfo{
 			Name: name, Type: pb.FileType_FILE, Size: st.Size(),
 			ModifiedNs: st.ModTime().UnixNano(), Permissions: f.perm(st.Mode()), Blocks: blocks,
 		}
 	default:
-		return nil, fmt.Errorf("unsupported file type %v", st.Mode().Type())
+		return nil, 0, fmt.Errorf("unsupported file type %v", st.Mode().Type())
 	}
 	f.stampVersion(prev, fi)
-	return fi, nil
+	return fi, ctime, nil
 }
 
 // hashFile computes the block list of a regular file and checks that the
@@ -284,7 +325,8 @@ func (f *Folder) hashFile(ctx context.Context, name string, st fs.FileInfo) ([]*
 	if err != nil {
 		return nil, err
 	}
-	if size != st.Size() || after.Size() != st.Size() || !after.ModTime().Equal(st.ModTime()) {
+	if size != st.Size() || after.Size() != st.Size() || !after.ModTime().Equal(st.ModTime()) ||
+		fsys.ChangeTime(after) != fsys.ChangeTime(st) {
 		return nil, errBusy
 	}
 	return blocks, nil

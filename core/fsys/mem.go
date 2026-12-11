@@ -24,6 +24,7 @@ var CrashGarbage = []byte("\x00CRASH-LOST-UNSYNCED-DATA\x00")
 type memNode struct {
 	mode     fs.FileMode
 	mtime    time.Time
+	ctime    int64 // see MemFS.changed
 	data     []byte
 	synced   []byte
 	dirty    bool
@@ -42,15 +43,23 @@ type MemFS struct {
 	name       string
 	now        func() time.Time
 	faultAfter int // remaining mutating operations before a crash, 0 = never
+	changes    int64
+}
+
+// changed gives n a new change time, as a kernel does for an inode whose
+// content, name or attributes change: a count of changes, which no caller
+// can set (ChangeTime).
+func (m *MemFS) changed(n *memNode) *memNode {
+	m.changes++
+	n.ctime = m.changes
+	return n
 }
 
 // NewMemFS returns an empty filesystem. now supplies modification times.
 func NewMemFS(name string, now func() time.Time) *MemFS {
-	return &MemFS{
-		name: name,
-		now:  now,
-		root: &memNode{mode: fs.ModeDir | 0o755, mtime: now(), children: map[string]*memNode{}},
-	}
+	m := &MemFS{name: name, now: now}
+	m.root = m.changed(&memNode{mode: fs.ModeDir | 0o755, mtime: now(), children: map[string]*memNode{}})
+	return m
 }
 
 // Root returns the descriptive name.
@@ -96,6 +105,7 @@ func (m *MemFS) Crash() {
 				n.data = bytes.Clone(n.synced)
 			}
 			n.dirty = false
+			m.changed(n)
 		}
 	}
 	walk(m.root)
@@ -151,7 +161,11 @@ type memInfo struct {
 	size  int64
 	mode  fs.FileMode
 	mtime time.Time
+	ctime int64
 }
+
+// ChangeTime implements what fsys.ChangeTime reads.
+func (i memInfo) ChangeTime() int64 { return i.ctime }
 
 func (i memInfo) Name() string       { return i.name }
 func (i memInfo) Size() int64        { return i.size }
@@ -168,7 +182,7 @@ func info(name string, n *memNode) memInfo {
 	if n.isDir() {
 		size = 0
 	}
-	return memInfo{name: path.Base(name), size: size, mode: n.mode, mtime: n.mtime}
+	return memInfo{name: path.Base(name), size: size, mode: n.mode, mtime: n.mtime, ctime: n.ctime}
 }
 
 func (m *MemFS) Lstat(name string) (fs.FileInfo, error) {
@@ -222,6 +236,7 @@ func (m *MemFS) OpenFile(name string, flag int, perm fs.FileMode) (File, error) 
 			n.data = nil
 			n.dirty = true
 			n.mtime = m.now()
+			m.changed(n)
 		}
 	case IsNotExist(err) && flag&os.O_CREATE != 0:
 		p, base, perr := m.parent(name)
@@ -229,7 +244,7 @@ func (m *MemFS) OpenFile(name string, flag int, perm fs.FileMode) (File, error) 
 			return nil, perr
 		}
 		m.mutate()
-		n = &memNode{mode: perm & fs.ModePerm, mtime: m.now(), dirty: true}
+		n = m.changed(&memNode{mode: perm & fs.ModePerm, mtime: m.now(), dirty: true})
 		p.children[base] = n
 	default:
 		return nil, err
@@ -248,7 +263,7 @@ func (m *MemFS) Mkdir(name string, perm fs.FileMode) error {
 		return &fs.PathError{Op: "mkdir", Path: name, Err: fs.ErrExist}
 	}
 	m.mutate()
-	p.children[base] = &memNode{mode: fs.ModeDir | perm&fs.ModePerm, mtime: m.now(), children: map[string]*memNode{}}
+	p.children[base] = m.changed(&memNode{mode: fs.ModeDir | perm&fs.ModePerm, mtime: m.now(), children: map[string]*memNode{}})
 	return nil
 }
 
@@ -337,7 +352,7 @@ func (m *MemFS) Rename(oldname, newname string) error {
 	}
 	m.mutate()
 	delete(op.children, ob)
-	np.children[nb] = n
+	np.children[nb] = m.changed(n)
 	return nil
 }
 
@@ -352,7 +367,7 @@ func (m *MemFS) Symlink(target, name string) error {
 		return &fs.PathError{Op: "symlink", Path: name, Err: fs.ErrExist}
 	}
 	m.mutate()
-	p.children[base] = &memNode{mode: fs.ModeSymlink | 0o777, mtime: m.now(), target: target}
+	p.children[base] = m.changed(&memNode{mode: fs.ModeSymlink | 0o777, mtime: m.now(), target: target})
 	return nil
 }
 
@@ -378,6 +393,7 @@ func (m *MemFS) Chtimes(name string, mtime time.Time) error {
 	}
 	m.mutate()
 	n.mtime = mtime
+	m.changed(n)
 	return nil
 }
 
@@ -390,6 +406,7 @@ func (m *MemFS) Chmod(name string, mode fs.FileMode) error {
 	}
 	m.mutate()
 	n.mode = n.mode&^fs.ModePerm | mode&fs.ModePerm
+	m.changed(n)
 	return nil
 }
 
@@ -460,6 +477,7 @@ func (f *memFile) WriteAt(p []byte, off int64) (int, error) {
 	copy(f.n.data[off:], p)
 	f.n.dirty = true
 	f.n.mtime = f.m.now()
+	f.m.changed(f.n)
 	return len(p), nil
 }
 
@@ -489,6 +507,7 @@ func (f *memFile) Truncate(size int64) error {
 	}
 	f.n.dirty = true
 	f.n.mtime = f.m.now()
+	f.m.changed(f.n)
 	return nil
 }
 
@@ -545,7 +564,7 @@ func (m *MemFS) WriteFile(name string, data []byte, mtime time.Time) error {
 	if c, ok := p.children[base]; ok && (c.isDir() || c.mode&fs.ModeSymlink != 0) {
 		return &fs.PathError{Op: "writefile", Path: name, Err: fs.ErrExist}
 	}
-	p.children[base] = &memNode{mode: 0o644, mtime: mtime, data: bytes.Clone(data), synced: bytes.Clone(data)}
+	p.children[base] = m.changed(&memNode{mode: 0o644, mtime: mtime, data: bytes.Clone(data), synced: bytes.Clone(data)})
 	if p.children[base].synced == nil {
 		p.children[base].synced = []byte{}
 	}

@@ -28,7 +28,8 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS local (
 	name TEXT PRIMARY KEY,
 	sequence INTEGER NOT NULL UNIQUE,
-	fi BLOB NOT NULL
+	fi BLOB NOT NULL,
+	ctime INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS remote (
 	device BLOB NOT NULL,
@@ -117,11 +118,30 @@ func Open(path string, opts Options) (*DB, error) {
 		return nil, fmt.Errorf("index schema: %w", err)
 	}
 	d := &DB{db: sqldb}
+	if err := d.addColumns(); err != nil {
+		sqldb.Close()
+		return nil, fmt.Errorf("index schema: %w", err)
+	}
 	if err := d.loadMeta(); err != nil {
 		sqldb.Close()
 		return nil, err
 	}
 	return d, nil
+}
+
+// addColumns gives a database made by an earlier version the columns added
+// since. They are local and have a default: the schema version stays, and
+// an earlier version still opens the database.
+func (d *DB) addColumns() error {
+	var n int
+	if err := d.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('local') WHERE name='ctime'`).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	_, err := d.db.Exec(`ALTER TABLE local ADD COLUMN ctime INTEGER NOT NULL DEFAULT 0`)
+	return err
 }
 
 func (d *DB) loadMeta() error {
@@ -194,10 +214,63 @@ func (d *DB) Local(name string) (*pb.FileInfo, error) {
 	return unmarshal(b)
 }
 
+// LocalCtime returns the local entry for name, or nil, and the change time
+// its file had when it was indexed (PutLocalCtime; 0: not known).
+func (d *DB) LocalCtime(name string) (*pb.FileInfo, int64, error) {
+	var b []byte
+	var ctime int64
+	err := d.db.QueryRow(`SELECT fi, ctime FROM local WHERE name=?`, name).Scan(&b, &ctime)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, 0, nil
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	fi, err := unmarshal(b)
+	return fi, ctime, err
+}
+
 // LocalAll calls fn for every local entry, ordered by name. fn must not use
 // the DB.
 func (d *DB) LocalAll(fn func(*pb.FileInfo) error) error {
 	return d.iterate(`SELECT fi FROM local ORDER BY name`, nil, fn)
+}
+
+// LocalAllCtime is LocalAll with the change time of each entry's file.
+func (d *DB) LocalAllCtime(fn func(fi *pb.FileInfo, ctime int64) error) error {
+	rows, err := d.db.Query(`SELECT fi, ctime FROM local ORDER BY name`)
+	if err != nil {
+		return err
+	}
+	var all []*pb.FileInfo
+	var ctimes []int64
+	for rows.Next() {
+		var b []byte
+		var ctime int64
+		if err := rows.Scan(&b, &ctime); err != nil {
+			rows.Close()
+			return err
+		}
+		fi, err := unmarshal(b)
+		if err != nil {
+			rows.Close()
+			return err
+		}
+		all, ctimes = append(all, fi), append(ctimes, ctime)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	// As in iterate: callbacks run once the rows are closed.
+	for i, fi := range all {
+		if err := fn(fi, ctimes[i]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // LocalSince returns up to limit local entries with sequence > seq, in
@@ -626,12 +699,17 @@ func (t *Tx) Local(name string) (*pb.FileInfo, error) {
 
 // PutLocal stores a local entry, assigning it the next sequence number
 // (written into fi.Sequence).
-func (t *Tx) PutLocal(fi *pb.FileInfo) error {
+func (t *Tx) PutLocal(fi *pb.FileInfo) error { return t.PutLocalCtime(fi, 0) }
+
+// PutLocalCtime is PutLocal for an entry whose file was seen with this
+// change time (fsys.ChangeTime; 0: not known). It stays on this device: a
+// scan reads a file of unchanged size and date again when it has moved.
+func (t *Tx) PutLocalCtime(fi *pb.FileInfo, ctime int64) error {
 	t.seq++
 	fi.Sequence = t.seq
-	if _, err := t.tx.Exec(`INSERT INTO local(name, sequence, fi) VALUES (?,?,?)
-		ON CONFLICT(name) DO UPDATE SET sequence=excluded.sequence, fi=excluded.fi`,
-		fi.Name, int64(fi.Sequence), marshal(fi)); err != nil {
+	if _, err := t.tx.Exec(`INSERT INTO local(name, sequence, fi, ctime) VALUES (?,?,?,?)
+		ON CONFLICT(name) DO UPDATE SET sequence=excluded.sequence, fi=excluded.fi, ctime=excluded.ctime`,
+		fi.Name, int64(fi.Sequence), marshal(fi), ctime); err != nil {
 		return err
 	}
 	if _, err := t.tx.Exec(`DELETE FROM blockmap WHERE name=?`, fi.Name); err != nil {
@@ -646,6 +724,13 @@ func (t *Tx) PutLocal(fi *pb.FileInfo) error {
 		}
 	}
 	return t.markDirty(fi.Name)
+}
+
+// SetCtime records the change time of the file of an entry that is
+// otherwise unchanged: nothing is announced, no need is computed again.
+func (t *Tx) SetCtime(name string, ctime int64) error {
+	_, err := t.tx.Exec(`UPDATE local SET ctime=? WHERE name=?`, ctime, name)
+	return err
 }
 
 // RemoveLocalBlocks drops the block locations of a local file whose content

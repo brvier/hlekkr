@@ -237,6 +237,9 @@ from synchronization.
 
 - **Local detection**: inotify (Linux) or FSEvents (macOS) with event batching, plus a full
   periodic rescan (1 h by default) and at startup. On Android: rescan on trigger (section 10).
+- **Changed file**: a file is read again when its size, its date or its permissions have changed;
+  and, with both unchanged, when its change time (ctime) has moved, so that a file put in place of
+  another of the same size and the same date is seen (D63).
 - **File being written**: do not index a file whose size or mtime changed during hashing, or that
   disappeared between the listing and the reading (renamed, removed); retry later, with no error.
   Android's media store temporaries (`.pending-*`, `.trashed-*`) are never synchronized.

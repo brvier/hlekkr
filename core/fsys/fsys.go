@@ -53,6 +53,18 @@ type FS interface {
 	Root() string
 }
 
+// ChangeTime returns when the file that fi describes last changed in any
+// way, content, name or attributes (the change time of its inode), in
+// nanoseconds, or 0 when the filesystem does not tell. No program can set
+// it, unlike the modification time: a file put in place of another of the
+// same size and the same date still differs by it.
+func ChangeTime(fi fs.FileInfo) int64 {
+	if c, ok := fi.(interface{ ChangeTime() int64 }); ok {
+		return c.ChangeTime()
+	}
+	return sysChangeTime(fi.Sys())
+}
+
 // ErrInvalidName is returned for names that escape the root or are not
 // clean relative paths.
 var ErrInvalidName = errors.New("invalid file name")

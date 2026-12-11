@@ -188,15 +188,14 @@ func NewCluster(seed uint64, opts Options) (*Cluster, error) {
 	if opts.Twins > 0 {
 		c.twins, c.changed = map[string]bool{}, map[string]map[int]int{}
 	}
-	for i := range opts.Twins {
+	for range opts.Twins {
 		name := path.Join(c.pick(simDirs), c.pick(simFiles))
 		c.counter++
 		data := []byte(fmt.Sprintf("seed %d twin %d\n", seed, c.counter))
-		// Each its own date, the same on every device: a scan tells a
-		// file from another by its size and its date.
-		mtime := c.clock.Add(-time.Duration(opts.Twins-i) * time.Minute)
+		// All of the same date, and most of the same size: one renamed
+		// over another is told from it by its change time alone (D63).
 		for _, n := range c.trusted() {
-			if n.mfs.WriteFile(name, data, mtime) == nil {
+			if n.mfs.WriteFile(name, data, c.clock) == nil {
 				c.twins[name], c.contents[string(data)] = true, true
 			}
 		}

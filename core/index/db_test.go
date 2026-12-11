@@ -173,3 +173,72 @@ func TestNeededFrom(t *testing.T) {
 		t.Fatal("no device, entries returned")
 	}
 }
+
+// TestLocalCtime: the change time of an entry's file is kept beside it,
+// read with it, and set alone without a new sequence number.
+func TestLocalCtime(t *testing.T) {
+	d, _ := openTest(t)
+	put := func(name string, ctime int64) {
+		t.Helper()
+		err := d.Update(func(tx *Tx) error { return tx.PutLocalCtime(&pb.FileInfo{Name: name, Size: 1}, ctime) })
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("a", 42)
+	put("b", 0)
+	if fi, ctime, err := d.LocalCtime("a"); err != nil || fi == nil || fi.Sequence != 1 || ctime != 42 {
+		t.Fatalf("a: %v, %d, %v", fi, ctime, err)
+	}
+	if fi, ctime, err := d.LocalCtime("missing"); err != nil || fi != nil || ctime != 0 {
+		t.Fatalf("missing: %v, %d, %v", fi, ctime, err)
+	}
+	if err := d.Update(func(tx *Tx) error { return tx.SetCtime("b", 7) }); err != nil {
+		t.Fatal(err)
+	}
+	if d.Sequence() != 2 {
+		t.Fatalf("sequence %d after a change time alone, want 2", d.Sequence())
+	}
+	got := map[string]int64{}
+	if err := d.LocalAllCtime(func(fi *pb.FileInfo, ctime int64) error {
+		got[fi.Name] = ctime
+		return nil
+	}); err != nil || len(got) != 2 || got["a"] != 42 || got["b"] != 7 {
+		t.Fatalf("all: %v, %v", got, err)
+	}
+	// An entry written without one forgets the one it had.
+	if err := d.Update(func(tx *Tx) error { return tx.PutLocal(&pb.FileInfo{Name: "a", Size: 2}) }); err != nil {
+		t.Fatal(err)
+	}
+	if _, ctime, _ := d.LocalCtime("a"); ctime != 0 {
+		t.Fatalf("a after PutLocal: change time %d", ctime)
+	}
+}
+
+// TestOpenAddsColumns: a database made before the change time was kept
+// opens, keeps its entries and gains the column.
+func TestOpenAddsColumns(t *testing.T) {
+	d, p := openTest(t)
+	if err := d.Update(func(tx *Tx) error { return tx.PutLocal(&pb.FileInfo{Name: "a", Size: 1}) }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.db.Exec(`ALTER TABLE local DROP COLUMN ctime`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.LocalCtime("a"); err == nil {
+		t.Fatal("the column is still there")
+	}
+	d.Close()
+
+	d, err := Open(p, Options{Synchronous: "OFF"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if fi, ctime, err := d.LocalCtime("a"); err != nil || fi == nil || fi.Size != 1 || ctime != 0 {
+		t.Fatalf("a: %v, %d, %v", fi, ctime, err)
+	}
+	if d.Sequence() != 1 {
+		t.Fatalf("sequence %d, want 1", d.Sequence())
+	}
+}

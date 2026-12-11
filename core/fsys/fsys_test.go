@@ -153,3 +153,77 @@ func TestMemFSCrashPoint(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestChangeTime: a file written again with the same bytes and given its
+// date back, then another put in its place, have the size and the date of
+// the first; the change time tells them apart. On a filesystem that keeps
+// none, there is nothing to check.
+func TestChangeTime(t *testing.T) {
+	dir := t.TempDir()
+	b, err := NewBasicFS(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, content string, mtime time.Time) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.Chtimes(name, mtime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	date := time.Unix(1700000000, 0)
+	write("f", "AAAA", date)
+	first, err := b.Lstat("f")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ChangeTime(first) == 0 {
+		t.Skip("no change time on this filesystem")
+	}
+	listed, err := b.ReadDir(".")
+	if err != nil || len(listed) != 1 || ChangeTime(listed[0]) != ChangeTime(first) {
+		t.Fatalf("ReadDir: %v, %v", listed, err)
+	}
+	same := func(what string) {
+		t.Helper()
+		st, err := b.Lstat("f")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Size() != first.Size() || !st.ModTime().Equal(first.ModTime()) {
+			t.Fatalf("%s: size %d, date %v", what, st.Size(), st.ModTime())
+		}
+		if ChangeTime(st) == ChangeTime(first) {
+			t.Fatalf("%s: the change time did not move", what)
+		}
+		first = st
+	}
+	// Change times follow the kernel's clock, a few milliseconds coarse.
+	time.Sleep(30 * time.Millisecond)
+	write("f", "AAAA", date)
+	same("written again")
+	time.Sleep(30 * time.Millisecond)
+	write("g", "BBBB", date)
+	if err := b.Rename("g", "f"); err != nil {
+		t.Fatal(err)
+	}
+	same("another file in its place")
+
+	m := NewMemFS("m", time.Now)
+	if err := m.WriteFile("f", []byte("AAAA"), date); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.WriteFile("g", []byte("BBBB"), date); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := m.Lstat("f")
+	if err := m.Rename("g", "f"); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := m.Lstat("f")
+	if ChangeTime(before) == 0 || ChangeTime(after) == ChangeTime(before) || !after.ModTime().Equal(before.ModTime()) {
+		t.Fatalf("MemFS: change time %d then %d", ChangeTime(before), ChangeTime(after))
+	}
+}

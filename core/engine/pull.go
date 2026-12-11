@@ -67,7 +67,8 @@ func (f *Folder) Pull(ctx context.Context, src BlockSource) (PullStats, error) {
 	defer f.setState(StateIdle)
 
 	p := &puller{f: f, ctx: ctx, src: src, stamp: f.now().UTC().Format("20060102-150405"),
-		dirs: map[string]map[string]string{}, doneNames: map[string]bool{}, syncDirs: map[string]bool{}}
+		dirs: map[string]map[string]string{}, doneNames: map[string]bool{}, syncDirs: map[string]bool{},
+		ctimes: map[string]int64{}, doneCtimes: map[string]int64{}}
 	allowDeletes, err := f.deletionGuard(needs)
 	if err != nil {
 		return stats, err
@@ -186,6 +187,10 @@ type puller struct {
 	// transaction with its own fsync, which costs more than a small file.
 	done      []*pb.FileInfo
 	doneNames map[string]bool
+	// ctimes are the change times recorded with the local entries read by
+	// handle; doneCtimes those of the files of done, as they were left.
+	ctimes     map[string]int64
+	doneCtimes map[string]int64
 	// syncDirs are directories whose new entries must reach the disk before
 	// the batch is written to the database.
 	syncDirs map[string]bool
@@ -209,7 +214,7 @@ func (p *puller) flush() error {
 	clear(p.syncDirs)
 	err := p.f.db.Update(func(tx *index.Tx) error {
 		for _, fi := range p.done {
-			if err := tx.PutLocal(fi); err != nil {
+			if err := tx.PutLocalCtime(fi, p.doneCtimes[fi.Name]); err != nil {
 				return err
 			}
 		}
@@ -218,6 +223,7 @@ func (p *puller) flush() error {
 	n := len(p.done)
 	p.done = p.done[:0]
 	clear(p.doneNames)
+	clear(p.doneCtimes)
 	if err != nil {
 		return err
 	}
@@ -231,6 +237,14 @@ func (p *puller) flush() error {
 func (p *puller) commit(fi *pb.FileInfo) {
 	p.done = append(p.done, fi)
 	p.doneNames[fi.Name] = true
+	// The file as this pull leaves it is what the entry says: its change
+	// time is recorded with it, so that a scan does not read it again, and
+	// sees what would be put in its place.
+	if !fi.Deleted && fi.Type == pb.FileType_FILE {
+		if st, err := p.f.fs.Lstat(fi.Name); err == nil && st.Mode().IsRegular() {
+			p.doneCtimes[fi.Name] = fsys.ChangeTime(st)
+		}
+	}
 	p.f.clearFileError(fi.Name)
 	p.f.event(EventItemSynced, fi.Name, "", 0)
 }
@@ -245,10 +259,11 @@ func (p *puller) handle(name string) error {
 			return err
 		}
 	}
-	local, err := p.f.db.Local(name)
+	local, ctime, err := p.f.db.LocalCtime(name)
 	if err != nil {
 		return err
 	}
+	p.ctimes[name] = ctime
 	remotes, err := p.f.db.Remotes(name)
 	if err != nil {
 		return err
@@ -304,8 +319,12 @@ func (p *puller) matchesIndex(ds diskState, local *pb.FileInfo) bool {
 	case ds.st.Mode()&fs.ModeSymlink != 0:
 		return local.Type == pb.FileType_SYMLINK && local.SymlinkTarget == ds.target
 	case ds.st.Mode().IsRegular():
+		// A change time that moved: the file may be another one of the same
+		// size and the same date, which a scan has to read first.
+		seen, now := p.ctimes[local.Name], fsys.ChangeTime(ds.st)
 		return local.Type == pb.FileType_FILE && local.Size == ds.st.Size() &&
-			sameMtime(local.ModifiedNs, ds.st.ModTime().UnixNano(), p.f.cfg.ModTimeWindow)
+			sameMtime(local.ModifiedNs, ds.st.ModTime().UnixNano(), p.f.cfg.ModTimeWindow) &&
+			(seen == 0 || now == 0 || seen == now)
 	}
 	return false
 }

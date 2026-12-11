@@ -1339,10 +1339,43 @@ desktop application had no button.
   digest of the content; keyed, it needs the folder key before the first scan. Rejected: taking the
   later version of the same author as made from its earlier one: only true as long as no merge
   raises a counter above the state it carries.
-- Found by the simulation and left as it is: a scan compares size and date, and does not see a
-  file replaced by another of the same size and the same date.
+- Found by the simulation: a scan compares size and date, and does not see a file replaced by
+  another of the same size and the same date. Settled in D63.
 - Verification: `core/engine/ancestry_test.go`. `sim/` gains `Twins`: every device starts with the
   same files, indexed, nothing exchanged; a twin changed by one device must have no conflict copy.
   Without the rule, 495 of 1,000 such scenarios fail. With it, none of 1,000 standard and 2,000
   long ones (4 devices, 400 steps), and none of the scenarios without twins: 1,000 standard, 3,000
   long, 1,000 with an untrusted node.
+
+## D63. A file of unchanged size and date is read again when its change time has moved (2026-12-11)
+
+- Context: a scan tells a changed file by its size and its modification date. A file put in place
+  of another of the same size and the same date (a rename, a copy that keeps dates, a build that
+  sets a fixed date) was never read again: its entry described the other file for good, its
+  content reached no other device, and a version coming from elsewhere replaced it as if it had
+  not changed, to the trash and without a conflict. Found by the twin scenarios of D62 (seeds 658
+  and 574: twins of the same date, one renamed over another). Asked for: settle it by comparing
+  checksums.
+- Rejected: comparing the checksum of every file at every scan. `~/Projects` is 114 GiB, read in
+  full each time. And a content that differs while nothing was written is a disk that lost data:
+  recorded as a new version, the loss would replace the good copies of the other devices.
+- Choice: the index keeps beside each local entry, on this device only (column `ctime` of
+  `local`), the change time its file had when it was indexed: the time of the last change to its
+  content, its name or its attributes, which the kernel sets and no program can
+  (`fsys.ChangeTime`). When size and date are unchanged and the change time has moved, the scan
+  reads the file. Other content is a change like any other; the same content only records the new
+  change time. A pull records the change time of each file as it leaves it, and does not write
+  over a file whose change time has moved: the scan reads it first.
+- A change time unknown on either side (entry of an earlier version, filesystem without one) is
+  recorded as first seen and nothing is read: the first scan after an update writes one number
+  per file. The schema version stays at 1: the column has a default, and an earlier version still
+  opens the database.
+- A change of attributes alone (owner, extended attribute, a link added) costs one reading of that
+  file. A folder copied or restored elsewhere is read once in full.
+- Limits: change times are a few milliseconds coarse, and two changes within the same tick are
+  not told apart. Not on Android: the shared storage goes through FUSE, and what its change times
+  follow has not been measured on a phone, where one that moves on its own would cost a reading
+  of every photo. Left off there (`sysChangeTime` returns 0), to be measured.
+- Verification: `core/engine/replaced_test.go`, which fails with the change time ignored, on a
+  real filesystem too (`TestPulledFileChangeTimeOnDisk`, `fsys.TestChangeTime`). The twins of
+  `sim/` all have the same date again: seeds 658 and 574 pass, and 1,000 scenarios of each kind.

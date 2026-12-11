@@ -190,13 +190,21 @@ Entries are sent in increasing sequence order, in batches of at most 1,000 entri
 file entry costs about 40 bytes per MiB of data, which limits a single file to about 400 GiB in a
 16 MiB frame.
 
-A received entry is checked (`engine.ValidateRemote`): valid name outside the reserved directory,
-size consistent with the blocks, 32-byte hashes. An invalid entry is rejected with the
-`remote-entry-rejected` event; it does not interrupt the session. `invalid = true` marks a local
-modification of a receive-only folder: it is never applied by the others.
+An entry also lists what it was made from: `ancestors`, the digests of earlier contents of the
+file (`engine.ContentDigest`: SHA-256 over the type, the size and the block hashes, or the target
+of a link), the content the changes began with first, then the latest ones, 16 at most. A device
+that changes a file adds what the file held before; a device that applies an entry keeps its
+list. A device that does not know the field relays it unchanged.
 
-Decision and conflict rules: `SPEC.md` §8 and `docs/DECISIONS.md` D8 (equal versions, different
-contents).
+A received entry is checked (`engine.ValidateRemote`): valid name outside the reserved directory,
+size consistent with the blocks, 32-byte hashes, at most 64 ancestors of 32 bytes. An invalid
+entry is rejected with the `remote-entry-rejected` event; it does not interrupt the session.
+`invalid = true` marks a local modification of a receive-only folder: it is never applied by the
+others.
+
+Decision and conflict rules: `SPEC.md` §8, `docs/DECISIONS.md` D8 (equal versions, different
+contents) and D62 (a version made from the content of another replaces it without a conflict
+copy, whatever the vectors say).
 
 ## Blocks: `BlockRequest`, `BlockResponse`
 

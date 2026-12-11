@@ -38,6 +38,12 @@ func splitConflictName(name string) (original, plain string, err error) {
 	return original, plain, nil
 }
 
+// ConflictOrigin returns the name of the file a conflict copy is a copy of.
+func ConflictOrigin(name string) (string, bool) {
+	original, _, err := splitConflictName(name)
+	return original, err == nil
+}
+
 // ResolveConflict settles a conflict copy by the user's choice and returns
 // the name kept. Nothing is deleted: a replaced or discarded file goes to the
 // trash. The result is scanned and propagated like any local change.

@@ -222,7 +222,8 @@ folder key and its generation (section 14).
 
 Relative `path` (NFC-normalized, `/` separator), `type` (file, directory, symbolic link), `size`,
 `mtime`, `mode`, `deleted`, `version` (version vector per device), `blocks` (list of SHA-256 hashes
-of fixed-size 1 MiB blocks).
+of fixed-size 1 MiB blocks), `ancestors` (digests of the earlier contents this version was made
+from, D62).
 
 ### Storage
 
@@ -242,7 +243,9 @@ from synchronization.
 - **Index exchange**: on connection, send the entries modified since the last sequence number known
   to the peer; then, incremental updates.
 - **Decision** per file, by comparing version vectors: identical, remote newer (download), local
-  newer (do nothing), concurrent (conflict).
+  newer (do nothing), concurrent (conflict). A concurrent version made from the content of the
+  other replaces it, as a newer one would (D62): a folder that two devices already hold, copied by
+  another tool, gives no conflict for what one of them then changes or deletes.
 - **Download**: request the missing blocks, reuse the blocks already present locally, write into a
   temporary file under `.hlekkr/tmp/`, verify each block and the whole file, `fsync`, then atomic
   rename. Resume at block granularity after an interruption.

@@ -10,6 +10,7 @@ import (
 
 var (
 	seeds    = flag.Int("seeds", 60, "number of scenarios (make sim uses 1000)")
+	twinFlag = flag.Int("twins", 0, "with -seed: identical files every device starts with")
 	first    = flag.Int("first-seed", 1, "first seed")
 	oneSeed  = flag.Int("seed", 0, "run only this seed, with its full trace on failure")
 	steps    = flag.Int("steps", 120, "random steps per scenario")
@@ -20,7 +21,11 @@ var (
 // runSeed runs one scenario and returns the attacks injected and detected
 // (malicious node only).
 func runSeed(t *testing.T, seed uint64, verbose bool, mode VaultMode) (injected, detected int) {
-	c, err := NewCluster(seed, Options{Nodes: *nodeFlag, Steps: *steps, Dir: t.TempDir(), Vault: mode})
+	return runScenario(t, seed, verbose, mode, *twinFlag)
+}
+
+func runScenario(t *testing.T, seed uint64, verbose bool, mode VaultMode, twins int) (injected, detected int) {
+	c, err := NewCluster(seed, Options{Nodes: *nodeFlag, Steps: *steps, Dir: t.TempDir(), Vault: mode, Twins: twins})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,8 +43,8 @@ func runSeed(t *testing.T, seed uint64, verbose bool, mode VaultMode) (injected,
 		if !verbose && len(trace) > 60 {
 			trace = trace[len(trace)-60:]
 		}
-		t.Fatalf("seed %d failed (rerun: go test ./sim -run TestSimulation -args -seed=%d -vault=%s):\n%v\n--- trace ---\n%s",
-			seed, seed, mode, err, strings.Join(trace, "\n"))
+		t.Fatalf("seed %d failed (rerun: go test ./sim -run TestSimulation -args -seed=%d -vault=%s -twins=%d):\n%v\n--- trace ---\n%s",
+			seed, seed, mode, twins, err, strings.Join(trace, "\n"))
 	}
 	return injected, detected
 }
@@ -66,6 +71,35 @@ func TestSimulation(t *testing.T) {
 		t.Run(fmt.Sprint(s), func(t *testing.T) {
 			t.Parallel()
 			runSeed(t, uint64(s), false, NoVault)
+		})
+	}
+}
+
+// simTwins is how many identical files the devices of TestSimulationTwins
+// start with: most of the names the scenarios use.
+const simTwins = 12
+
+// TestSimulationTwins runs the same scenarios from a folder that every
+// device already holds, copied by another tool: what one device changes
+// before the others have heard of its copy must not come out as a conflict
+// (docs/DECISIONS.md D62). A third of the seeds have an untrusted node as
+// the only link between the devices.
+func TestSimulationTwins(t *testing.T) {
+	if *oneSeed != 0 {
+		t.Skip("use TestSimulation with -seed and -twins")
+	}
+	n := *seeds
+	if testing.Short() {
+		n = min(n, 10)
+	}
+	for s := *first; s < *first+n; s++ {
+		mode := NoVault
+		if s%3 == 0 {
+			mode = RelayVault
+		}
+		t.Run(fmt.Sprintf("%s/%d", mode, s), func(t *testing.T) {
+			t.Parallel()
+			runScenario(t, uint64(s), false, mode, simTwins)
 		})
 	}
 }

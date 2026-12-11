@@ -1296,3 +1296,53 @@ desktop application had no button.
 - Rejected: copying the sheet to the clipboard, where clipboard managers keep it. Rejected: the
   desktop portal's print dialog, which macOS does not have; and printing straight to `lp`, which
   fails where no printer is set up.
+
+## D62. A version made from the content of another replaces it without a conflict (2026-12-10)
+
+- Seen on 2026-12-10: `~/Projects` (586,000 files), until then copied between two laptops by
+  another tool, was added on both. Files were then changed on one laptop only. 210 conflict copies
+  came out. Every one that could be compared was an older state of the same file (40 sources,
+  against the history of their repository, and 11 of git's own files); 146 were build products. A
+  file deleted there came back, and the `.go` copies broke the build of this repository on both
+  laptops.
+- Cause: version vectors order two versions only between devices that have exchanged the file.
+  Each laptop gave its copy a version of its own. Until the two had merged them, file by file
+  (hours, for that many), a change on one was concurrent with the untouched copy of the other: the
+  most recent won, the other became a conflict copy, and a deletion lost against the untouched copy
+  (`SPEC.md` §8, the modification wins). The merge then made a second round: an earlier state,
+  merged on the other laptop, came back concurrent with what its author had written since.
+- Choice: an entry lists the digests of earlier contents it was made from (`FileInfo.ancestors`).
+  `engine.ContentDigest` is SHA-256 over the type, the size and the block hashes, or the target of a
+  link; a deleted entry has none. A change found by a scan adds what the file held before; a pull
+  copies the entry it applies, list included. Among concurrent versions, one whose content is in
+  the list of another, directly or through a third, is dropped: no conflict copy, no date compared,
+  and a deletion made from it applies. What it held goes to the trash, as for any replaced file.
+  The version recorded is still the merge of all of them, as for a conflict (D8). Two versions each
+  made from the other (a change undone on one side, redone on the other) are both kept.
+- The list is bounded to 16: the first, which is the content the changes began with and what a
+  copy made by another tool holds, then the latest 15. Past that, an earlier state that comes back
+  is a conflict again.
+- What does not change: two copies that already differ when the folder is shared, and a file
+  changed on both sides, are conflicts. A file changed before its device has indexed it once is
+  not known in its earlier state: it conflicts with the copy of the other device.
+- What changes beyond such folders: a deletion made after an edit beats that edit when it comes
+  back under a merged version. The file stays deleted; before, it came back.
+  `TestEqualVersionsDifferentContentConverge` needs 16 more changes to reach the state of D8.
+- The digests are computed on the plaintext: they are sealed with the entry and never put in the
+  envelope (`docs/CRYPTO.md` §6.4). An untrusted node learns nothing new and decides as before, on
+  vectors alone. If it presents an old sealed entry again, that entry wins only over a content it
+  really was made from.
+- The protocol only gains a field: an older version ignores it, relays it with the entry, and
+  decides as before.
+- Rejected: a version derived from the content when a file is first indexed, which two devices
+  would give alike with nothing to merge. The vector is in the envelope: the node would learn a
+  digest of the content; keyed, it needs the folder key before the first scan. Rejected: taking the
+  later version of the same author as made from its earlier one: only true as long as no merge
+  raises a counter above the state it carries.
+- Found by the simulation and left as it is: a scan compares size and date, and does not see a
+  file replaced by another of the same size and the same date.
+- Verification: `core/engine/ancestry_test.go`. `sim/` gains `Twins`: every device starts with the
+  same files, indexed, nothing exchanged; a twin changed by one device must have no conflict copy.
+  Without the rule, 495 of 1,000 such scenarios fail. With it, none of 1,000 standard and 2,000
+  long ones (4 devices, 400 steps), and none of the scenarios without twins: 1,000 standard, 3,000
+  long, 1,000 with an untrusted node.

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"hlekkr/core/engine"
 	"hlekkr/core/identity"
 )
 
@@ -54,7 +55,7 @@ func TestDebugSeed(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	c, err := NewCluster(uint64(*oneSeed), Options{Nodes: *nodeFlag, Dir: t.TempDir(), Vault: mode})
+	c, err := NewCluster(uint64(*oneSeed), Options{Nodes: *nodeFlag, Dir: t.TempDir(), Vault: mode, Twins: *twinFlag})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,13 +80,15 @@ func TestDebugSeed(t *testing.T) {
 		}
 		t.Logf("%s (%s) disk: %s", n.name, n.id.Short(), disk)
 		if fi, _ := n.db.Local(name); fi != nil {
-			t.Logf("   local: del=%v size=%d mtime=%d by=%s ver=%v seq=%d invalid=%v",
-				fi.Deleted, fi.Size, fi.ModifiedNs, identity.ShortString(fi.ModifiedBy), fi.Version, fi.Sequence, fi.Invalid)
+			t.Logf("   local: del=%v size=%d mtime=%d by=%s ver=%v seq=%d invalid=%v content=%.4x from=%.4x",
+				fi.Deleted, fi.Size, fi.ModifiedNs, identity.ShortString(fi.ModifiedBy), fi.Version, fi.Sequence, fi.Invalid,
+				engine.ContentDigest(fi), fi.Ancestors)
 		}
 		rs, _ := n.db.Remotes(name)
 		for _, r := range rs {
-			t.Logf("   remote %s: del=%v size=%d mtime=%d by=%s ver=%v seq=%d",
-				r.Device.Short(), r.File.Deleted, r.File.Size, r.File.ModifiedNs, identity.ShortString(r.File.ModifiedBy), r.File.Version, r.File.Sequence)
+			t.Logf("   remote %s: del=%v size=%d mtime=%d by=%s ver=%v seq=%d content=%.4x from=%.4x",
+				r.Device.Short(), r.File.Deleted, r.File.Size, r.File.ModifiedNs, identity.ShortString(r.File.ModifiedBy), r.File.Version, r.File.Sequence,
+				engine.ContentDigest(r.File), r.File.Ancestors)
 		}
 	}
 	t.Logf("run error: %v; check: %v", runErr, c.Check())

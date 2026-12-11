@@ -170,6 +170,15 @@ func (f *Folder) decide(name string, local *pb.FileInfo, remotes []index.RemoteE
 		d.winner = g
 		return d
 	}
+	// The version is merged from every concurrent one, as for a conflict;
+	// but a version another one was made from loses without a conflict
+	// copy, whatever its date: nothing it holds is missing from the other
+	// (ancestry.go). When a single one is left, nothing else changes.
+	vs := []*pb.Vector{}
+	for _, c := range maximal {
+		vs = append(vs, c.fi.Version)
+	}
+	maximal = notSuperseded(maximal)
 	slices.SortFunc(maximal, func(a, b candidate) int {
 		switch {
 		case wins(a.fi, b.fi):
@@ -182,10 +191,6 @@ func (f *Folder) decide(name string, local *pb.FileInfo, remotes []index.RemoteE
 	d.kind = decideConflict
 	d.winner = maximal[0]
 	d.losers = maximal[1:]
-	vs := []*pb.Vector{}
-	for _, c := range maximal {
-		vs = append(vs, c.fi.Version)
-	}
 	if local != nil {
 		vs = append(vs, local.Version)
 	}

@@ -1670,7 +1670,13 @@ type FileInfo struct {
 	SymlinkTarget string                 `protobuf:"bytes,10,opt,name=symlink_target,json=symlinkTarget,proto3" json:"symlink_target,omitempty"`
 	ModifiedBy    uint64                 `protobuf:"varint,11,opt,name=modified_by,json=modifiedBy,proto3" json:"modified_by,omitempty"` // short device ID of the version's author
 	// Local change that must not be pulled by others (receive-only folders).
-	Invalid       bool `protobuf:"varint,12,opt,name=invalid,proto3" json:"invalid,omitempty"`
+	Invalid bool `protobuf:"varint,12,opt,name=invalid,proto3" json:"invalid,omitempty"`
+	// Digests of earlier contents of this file that this version derives
+	// from, oldest first (engine.ContentDigest, docs/DECISIONS.md D62): the
+	// content it had when the chain of changes began, then the latest ones.
+	// A version whose content is listed here is replaced by this one without
+	// a conflict copy, whatever the version vectors say.
+	Ancestors     [][]byte `protobuf:"bytes,13,rep,name=ancestors,proto3" json:"ancestors,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1787,6 +1793,13 @@ func (x *FileInfo) GetInvalid() bool {
 		return x.Invalid
 	}
 	return false
+}
+
+func (x *FileInfo) GetAncestors() [][]byte {
+	if x != nil {
+		return x.Ancestors
+	}
+	return nil
 }
 
 type IndexUpdate struct {
@@ -3058,7 +3071,7 @@ const file_core_protocol_pb_hlekkr_proto_rawDesc = "" +
 	"\tBlockInfo\x12\x12\n" +
 	"\x04hash\x18\x01 \x01(\fR\x04hash\x12\x12\n" +
 	"\x04size\x18\x02 \x01(\rR\x04size\x12%\n" +
-	"\x0eencrypted_hash\x18\x03 \x01(\fR\rencryptedHash\"\x91\x03\n" +
+	"\x0eencrypted_hash\x18\x03 \x01(\fR\rencryptedHash\"\xaf\x03\n" +
 	"\bFileInfo\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12'\n" +
 	"\x04type\x18\x02 \x01(\x0e2\x13.hlekkr.v1.FileTypeR\x04type\x12\x12\n" +
@@ -3074,7 +3087,8 @@ const file_core_protocol_pb_hlekkr_proto_rawDesc = "" +
 	" \x01(\tR\rsymlinkTarget\x12\x1f\n" +
 	"\vmodified_by\x18\v \x01(\x04R\n" +
 	"modifiedBy\x12\x18\n" +
-	"\ainvalid\x18\f \x01(\bR\ainvalid\"k\n" +
+	"\ainvalid\x18\f \x01(\bR\ainvalid\x12\x1c\n" +
+	"\tancestors\x18\r \x03(\fR\tancestors\"k\n" +
 	"\vIndexUpdate\x12\x16\n" +
 	"\x06folder\x18\x01 \x01(\tR\x06folder\x12\x19\n" +
 	"\bindex_id\x18\x02 \x01(\fR\aindexId\x12)\n" +

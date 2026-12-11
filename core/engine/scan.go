@@ -199,14 +199,16 @@ func (f *Folder) Scan(ctx context.Context) (ScanStats, error) {
 }
 
 // stampVersion gives fi the next version after prev, authored by this
-// device. In a receive-only folder a local change keeps the previous version
-// and is flagged invalid: it is never pulled by others.
+// device, and says what it was made from (ancestry.go). In a receive-only
+// folder a local change keeps the previous version and is flagged invalid:
+// it is never pulled by others.
 func (f *Folder) stampVersion(prev, fi *pb.FileInfo) {
 	var v *pb.Vector
 	var by uint64
 	if prev != nil {
 		v, by = prev.Version, prev.ModifiedBy
 	}
+	fi.Ancestors = ancestorsAfter(prev, fi)
 	if f.cfg.Type == ReceiveOnly {
 		fi.Version = index.Clone(v)
 		fi.ModifiedBy = by

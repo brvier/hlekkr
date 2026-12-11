@@ -61,6 +61,13 @@ func ValidateRemote(fi *pb.FileInfo) error {
 		return fmt.Errorf("unknown type %d", fi.Type)
 	case len(fi.GetVersion().GetCounters()) == 0 && !fi.Invalid:
 		return errors.New("empty version")
+	case len(fi.Ancestors) > maxAncestorsAccepted:
+		return fmt.Errorf("%d ancestors", len(fi.Ancestors))
+	}
+	for _, a := range fi.Ancestors {
+		if len(a) != sha256.Size {
+			return errors.New("invalid ancestor digest")
+		}
 	}
 	if fi.Deleted || fi.Type != pb.FileType_FILE {
 		if len(fi.Blocks) != 0 {

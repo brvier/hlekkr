@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"path"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -123,6 +124,11 @@ type Cluster struct {
 	Watch     string
 	watchLast map[int]string
 
+	// twins are the files every trusted device started with (Options.Twins);
+	// changed counts, per twin and per device, the user's changes to it.
+	twins   map[string]bool
+	changed map[string]map[int]int
+
 	mode VaultMode
 	key  *vault.Key
 	malice
@@ -135,6 +141,11 @@ type Options struct {
 	Dir   string // temporary directory for databases
 	// Vault adds an untrusted node (SPEC.md §14).
 	Vault VaultMode
+	// Twins starts every trusted device with that many identical files,
+	// already indexed: a folder another tool had copied before it was
+	// shared, where no device knows that the others hold the same
+	// (docs/DECISIONS.md D62).
+	Twins int
 }
 
 func (c *Cluster) now() time.Time { return c.clock }
@@ -174,9 +185,31 @@ func NewCluster(seed uint64, opts Options) (*Cluster, error) {
 		n.dbPath = filepath.Join(opts.Dir, n.name+".db")
 		c.nodes = append(c.nodes, n)
 	}
+	if opts.Twins > 0 {
+		c.twins, c.changed = map[string]bool{}, map[string]map[int]int{}
+	}
+	for i := range opts.Twins {
+		name := path.Join(c.pick(simDirs), c.pick(simFiles))
+		c.counter++
+		data := []byte(fmt.Sprintf("seed %d twin %d\n", seed, c.counter))
+		// Each its own date, the same on every device: a scan tells a
+		// file from another by its size and its date.
+		mtime := c.clock.Add(-time.Duration(opts.Twins-i) * time.Minute)
+		for _, n := range c.trusted() {
+			if n.mfs.WriteFile(name, data, mtime) == nil {
+				c.twins[name], c.contents[string(data)] = true, true
+			}
+		}
+	}
 	for _, n := range c.nodes {
 		if err := n.start(); err != nil {
 			return nil, err
+		}
+		// As a daemon does when a folder is added: before any exchange.
+		if c.twins != nil && !n.untrusted {
+			if _, err := n.scan(); err != nil {
+				return nil, err
+			}
 		}
 	}
 	for i := range c.nodes {
@@ -439,6 +472,20 @@ func (n *Node) userEntries() (files, dirs, links []string) {
 }
 
 func (c *Cluster) userOp(n *Node) {
+	if c.twins != nil {
+		before := n.mfs.Snapshot(brand.ReservedDir)
+		defer func() {
+			after := n.mfs.Snapshot(brand.ReservedDir)
+			for name := range c.twins {
+				if !reflect.DeepEqual(before[name], after[name]) {
+					if c.changed[name] == nil {
+						c.changed[name] = map[int]int{}
+					}
+					c.changed[name][n.idx]++
+				}
+			}
+		}()
+	}
 	files, dirs, links := n.userEntries()
 	m := n.mfs
 	switch r := c.rng.IntN(100); {
@@ -737,6 +784,22 @@ func (c *Cluster) Check() error {
 			for name := range tree {
 				if _, ok := ref[name]; !ok {
 					add("%s has extra %s", n.name, name)
+				}
+			}
+		}
+		// A twin that one device alone changed has no conflict copy: every
+		// other version of it is what these changes were made from. Past
+		// the number of states an entry lists, an earlier one may come
+		// back as a conflict.
+		for name := range tree {
+			origin, isCopy := engine.ConflictOrigin(name)
+			if by := c.changed[origin]; isCopy && c.twins[origin] && len(by) <= 1 {
+				few := true
+				for _, k := range by {
+					few = k < engine.MaxAncestors
+				}
+				if few {
+					add("%s: conflict copy %s of a twin changed by %d device", n.name, name, len(by))
 				}
 			}
 		}

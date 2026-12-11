@@ -505,7 +505,13 @@ func TestEqualVersionsDifferentContentConverge(t *testing.T) {
 		t.Fatal("a: the edit must win over its deletion")
 	}
 
-	// b deletes x again before hearing from a; c merges the two deletions.
+	// b changes x more often than an entry lists what it was made from
+	// (D62), then deletes it, before hearing from a: its deletion no longer
+	// says that it comes after "edited". c merges the two deletions.
+	for i := range MaxAncestors {
+		b.write("x", fmt.Sprintf("edited again %d", i))
+		b.scan()
+	}
 	clock.tick()
 	clock.tick()
 	b.fs.UserDo(func() error { return b.fs.Remove("x") })

@@ -216,6 +216,12 @@ message FileInfo {
   uint64 modified_by = 11; // short device ID of the version's author
   // Local change that must not be pulled by others (receive-only folders).
   bool invalid = 12;
+  // Digests of earlier contents of this file that this version derives
+  // from, oldest first (engine.ContentDigest, docs/DECISIONS.md D62): the
+  // content it had when the chain of changes began, then the latest ones.
+  // A version whose content is listed here is replaced by this one without
+  // a conflict copy, whatever the version vectors say.
+  repeated bytes ancestors = 13;
 }
 
 message IndexUpdate {

@@ -463,7 +463,11 @@ sealed  = AES-256-GCM(K_meta, random 12-byte nonce,
   compare versions and know which blocks to keep) but not modify it.
 - The plaintext `FileInfo` contains: path, type, size, modification time, permissions, deleted,
   version vector, device that authored the version, symbolic link target, list of blocks
-  `(h, size, block_id)`.
+  `(h, size, block_id)`, and the digests of the earlier contents this version derives from
+  (`docs/DECISIONS.md` D62). These digests are SHA-256 over the type, the size and the block
+  hashes of an earlier state of the file: like the block hashes they are computed on the
+  plaintext, so they stay in the sealed part and never appear in the envelope. They decide
+  whether a version replaces another without a conflict copy; they protect nothing.
 - Random nonce (`cipher.NewGCMWithRandomNonce`): the bound of 2³² encryptions per key is far
   beyond personal use; the key changes with each generation.
 - Entries marked invalid (local modification of a receive-only folder) are not sealed: they are

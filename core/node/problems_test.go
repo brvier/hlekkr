@@ -75,9 +75,11 @@ func TestProblemsShared(t *testing.T) {
 	if st := laptop.Status(); st.State != StateError {
 		t.Fatalf("laptop state %s: its own error first", st.State)
 	}
-	if st := hub.Status(); st.State != StateError {
-		t.Fatalf("hub state %s: the laptop's error counts", st.State)
-	}
+	// The laptop's report travels on its own, and may reach the hub after the
+	// hub's reached the laptop.
+	waitFor(t, "the laptop's error counting on the hub", 10*time.Second, func() bool {
+		return hub.Status().State == StateError
+	})
 	waitFor(t, "the laptop's error on the phone, through the hub", 10*time.Second, func() bool {
 		return remoteProblem(phone, laptop, "self-revoked") != nil
 	})

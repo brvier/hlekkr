@@ -306,6 +306,7 @@
     <string name="connected_now">Connecté</string>
     <string name="last_seen">Vu %1$s</string>
     <string name="never_seen">Jamais vu</string>
+    <string name="seen_via">Vu via %1$s %2$s</string>
 
     <string name="add_device">Ajouter un appareil</string>
     <string name="add_intro">Les appareils d\'un groupe se font confiance et partagent des dossiers. Comment voulez-vous ajouter le nouveau ?</string>

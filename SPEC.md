@@ -347,7 +347,7 @@ Each condition produces an event, a `warning` or `error` state, and a desktop no
 
 - file in error (permission, invalid name, disk space);
 - conflict created;
-- device not seen for N days (7 by default);
+- device not seen for N days (7 by default), by this device or by any trusted device (D64);
 - folder with files waiting for a peer absent for more than N hours;
 - hub unreachable from outside (periodic self-test if possible);
 - mass deletion awaiting confirmation;

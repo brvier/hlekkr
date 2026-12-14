@@ -58,6 +58,7 @@
   "folder.files": "%1 fichiers",
   "device.connected": "connecté",
   "device.lastSeen": "vu %1",
+  "device.seenVia": "vu via %1 %2",
   "device.trusted": "de confiance",
   "device.untrusted": "non fiable",
   "device.hub": "pivot",

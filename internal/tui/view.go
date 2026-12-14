@@ -576,9 +576,13 @@ func (a *App) folderState(f node.FolderStatus) string {
 
 func (a *App) deviceMeta(d node.DeviceStatus) string {
 	parts := []string{}
-	if d.Connected {
+	switch {
+	case d.Connected:
 		parts = append(parts, "connecté")
-	} else {
+	case d.SeenVia != nil && d.SeenVia.Name != "":
+		// Seen through another device of the group (D64).
+		parts = append(parts, "vu via "+d.SeenVia.Name+" "+a.ago(d.SeenVia.At))
+	default:
 		parts = append(parts, "vu "+a.ago(d.LastSeen))
 	}
 	if d.Trust == "untrusted" {

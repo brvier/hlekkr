@@ -451,3 +451,18 @@ func TestHeaderShowsVersion(t *testing.T) {
 		t.Fatalf("other version: %q", strings.SplitN(h, "\n", 2)[0])
 	}
 }
+
+// TestDeviceSeenVia: a device never seen here but seen through another one
+// says through which, and when (D64).
+func TestDeviceSeenVia(t *testing.T) {
+	a := newApp(fixture())
+	d := node.DeviceStatus{Name: "coffre", Trust: "untrusted",
+		SeenVia: &node.Sighting{At: t0.Add(-10 * time.Minute), Device: "XPS", Name: "xps"}}
+	if got := a.deviceMeta(d); got != "vu via xps il y a 10 min · non fiable" {
+		t.Fatalf("meta %q", got)
+	}
+	d.SeenVia = nil
+	if got := a.deviceMeta(d); got != "vu jamais · non fiable" {
+		t.Fatalf("meta %q", got)
+	}
+}

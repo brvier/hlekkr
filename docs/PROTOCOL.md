@@ -232,10 +232,15 @@ they are received.
 Version 2. Each device makes the list of its problems known, so that a device without a screen
 can be monitored from the others (`DECISIONS.md` D38).
 
-- `ProblemReport{device, generated, problems}`: the list of the problems of `device`, dated by
-  its clock (Unix nanoseconds). Sent only to connected trusted devices: when the session opens
-  (its own list, then those it keeps of the others, except the recipient's), then at each
-  change.
+- `ProblemReport{device, generated, problems, contacts}`: the list of the problems of `device`,
+  dated by its clock (Unix nanoseconds). Sent only to connected trusted devices: when the session
+  opens (its own list, then those it keeps of the others, except the recipient's), then at each
+  change, and again when the last one is an hour old (its date says the device was there).
+- `Contact{device, last}` (D64): when `device` of the report last was in contact with `device` of
+  the contact, in Unix nanoseconds of its clock; `last = 0` if connected when the list was made.
+  At most 256. Kept only from a trusted `device`, about a device known to the recipient other than
+  itself, with `last` brought back to `generated`, then to the recipient's time, when later. A
+  relayed list carries the contacts kept, with their dates. An older version ignores the field.
 - Reception: ignored if `device` is the recipient or a device unknown to it, if the sender is
   untrusted and `device` is not the sender itself, or if it is not more recent than the last one
   kept for `device`. Otherwise it replaces the previous one and is relayed to the connected

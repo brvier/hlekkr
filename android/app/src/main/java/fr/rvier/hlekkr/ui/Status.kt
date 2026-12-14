@@ -413,8 +413,7 @@ private fun DeviceCards(devices: List<JSONObject>, nav: Nav) {
 @Composable
 private fun DeviceCard(d: JSONObject, modifier: Modifier, onClick: () -> Unit) {
     val connected = d.optBoolean("connected")
-    val seen = if (connected) stringResource(R.string.connected_now)
-    else ago(d.optString("lastSeen"))?.let { stringResource(R.string.last_seen, it) } ?: stringResource(R.string.never_seen)
+    val seen = seenText(d)
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(12.dp),

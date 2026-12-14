@@ -1379,3 +1379,37 @@ desktop application had no button.
 - Verification: `core/engine/replaced_test.go`, which fails with the change time ignored, on a
   real filesystem too (`TestPulledFileChangeTimeOnDisk`, `fsys.TestChangeTime`). The twins of
   `sim/` all have the same date again: seeds 658 and 574 pass, and 1,000 scenarios of each kind.
+
+## D64. A device is absent when no trusted device has seen it (2026-12-14)
+
+- Seen on 2026-12-14: the Pixel showed "yacastvm not seen since never", and yacastvm "Pixel 8
+  not seen since never". They never reach each other: yacastvm is only reachable through a VPN
+  the phone does not have, and nobody can call a phone. Yet the photos went from one to the other
+  every day, through the xps, which keeps the folder and sees both. A device was only present for
+  another one if a session between the two had opened within `stale_device_days`.
+- A hub would not change it: it keeps and passes on data, it does not join connections (no relay,
+  `SPEC.md` §2), and a node behind a VPN cannot be one for the phone.
+- Choice: the list of problems a device sends (D38) also says when it was last in contact with
+  each other device (`Contact`, `docs/PROTOCOL.md`): no date for a device connected when the list
+  was made, so that the list only changes when a session opens or closes. It is made again when an
+  hour old although unchanged: its date is the sign that its device was there, and connected to
+  those it lists as connected. A device is then present when connected here, seen here, or seen
+  by a trusted device within the delay, or when a list of its own reached here within it. The
+  absence warning gives the latest of these dates and the device it came through.
+- Contacts are kept from a trusted device only: an untrusted node could make a device look
+  present for good. Its own list still shows it was there. A contact is never later than its list
+  nor than the time it arrives: a clock ahead does not make a device present for longer. Clocks
+  that differ by minutes do not matter against a delay counted in days.
+- Nothing goes to an untrusted node, as for the problems: when the phone syncs, and with whom,
+  is not its business. It therefore still finds the phone absent, and says so to the others; a
+  device that knows the phone present does not show that warning. On the node itself
+  (`hlekkrctl status` over ssh), it stays.
+- What the interfaces show: a device never seen here, or seen here longer ago, is "vu via xps il
+  y a 5 min" (`seenVia` in `GET /devices`) instead of "jamais vu".
+- What it costs: one list per device and per hour while nothing changes, relayed to the trusted
+  devices, a few hundred bytes each.
+- What does not change: files waiting for an absent device (`waiting-peer`) still count the
+  sessions of this device only.
+- Verification: `TestPresenceThroughAnotherDevice` (a laptop and a phone that never meet, a hub
+  between them; then the phone gone for good, absent through the hub), `TestReportContacts`
+  (bounds of contacts, an untrusted node's left out, its warning not shown).

@@ -292,6 +292,12 @@ func TestProblemStates(t *testing.T) {
 					m[a.id] = ago
 				}
 			}
+			// Alpha's last list of problems also says it was there (D64).
+			if m, ok := st["remote"].(map[string]any); ok {
+				if r, ok := m[a.id].(map[string]any); ok {
+					r["generated"], r["received"] = ago, ago
+				}
+			}
 		})
 		b.start()
 		b.mustCtl("folder", "resume", "f")

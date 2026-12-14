@@ -28,7 +28,7 @@ On failure, the response has a 4xx or 5xx code and the body `{"error": "…"}`:
 | `GET /status` | overall state: `state` (`ok`, `syncing`, `warning`, `error`), `deviceId`, `name`, `version`, number of folders and devices, `problems`, `offered` (folders offered by a peer and absent here), `ignored` (offered folders set aside: `id`, `label`, `device`; D45), `listen`, `refusedConnections` (connections closed before the handshake by the per-address limit), `network` on a phone (last reported network: `unmetered`, `metered` or `none`) with `mobileData` (mobile data for the month: `month`, `used` in bytes, `cap`, `capReached`), and `hub` for a hub or if `ddns_command` is configured (see below) |
 | `GET /folders` | list of folders (see below) |
 | `GET /folders/{id}` | one folder |
-| `GET /devices` | list of devices: `id`, `name`, `trust`, `hub`, `addresses`, `connected`, `address`, `lastSeen`, `problem`, `introducedBy` |
+| `GET /devices` | list of devices: `id`, `name`, `trust`, `hub`, `addresses`, `connected`, `address`, `lastSeen`, `seenVia` (`at`, `device`, `name`: the latest sign through another device, when not connected and more recent than `lastSeen`, D64), `problem`, `introducedBy` |
 | `GET /events?since=N&follow=1` | events, one JSON line per event (`application/x-ndjson`); with `follow`, the connection stays open and an empty line is sent every 30 s |
 
 `hub`: `hub`, `publicAddress`, `selfTest` and `selfTestOk` (last self-test, last successful one),
@@ -74,7 +74,7 @@ conflict or a recovery sheet.
 | `file-error` | a file can be neither read nor written | none |
 | `conflict` | conflict copy present | `resolve-conflict` |
 | `waiting-peer` | changes are waiting for a device absent for more than `waiting_peer_hours` | none |
-| `stale-device` | device not seen for more than `stale_device_days` | none |
+| `stale-device` | device not seen for more than `stale_device_days`, here or by a trusted device (D64) | none |
 | `protocol-incompatible` | the device speaks an incompatible protocol version | none |
 | `stalled` | items to receive from a connected device have made no progress for 10 min: no item applied, no block received | none |
 | `untrusted-statement` | an announcement or a revocation signed by an untrusted device was ignored | `dismiss` |

@@ -281,6 +281,18 @@ message ProblemReport {
   // When it listed them, in Unix nanoseconds of its clock.
   int64 generated = 2;
   repeated Problem problems = 3;
+  // The last contact of device with each other device it knows (D64).
+  repeated Contact contacts = 4;
+}
+
+// Contact says when the device of a ProblemReport last was in contact with
+// another one.
+message Contact {
+  // The other device (32 bytes).
+  bytes device = 1;
+  // Unix nanoseconds of the reporting device's clock; 0 if connected when
+  // the list was made.
+  int64 last = 2;
 }
 
 message Problem {

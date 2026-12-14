@@ -263,6 +263,10 @@ function deviceMeta(d, nowMs, tr, fmt) {
   var t = translator(tr)
   var parts = []
   if (d.connected) parts.push(t("device.connected", "connected"))
+  // Seen through another device of the group (D64).
+  else if (d.seenVia && d.seenVia.name)
+    parts.push(t("device.seenVia", "seen via %1 %2").replace("%1", d.seenVia.name)
+      .replace("%2", relativeTime(d.seenVia.at, nowMs, tr, fmt)))
   else parts.push(t("device.lastSeen", "seen %1").replace("%1", relativeTime(d.lastSeen, nowMs, tr, fmt)))
   parts.push(d.trust === "untrusted" ? t("device.untrusted", "untrusted") : t("device.trusted", "trusted"))
   if (d.hub) parts.push(t("device.hub", "hub"))

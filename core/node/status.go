@@ -1,6 +1,7 @@
 package node
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -132,7 +133,10 @@ type DeviceStatus struct {
 	Address   string    `json:"address,omitempty"`
 	Since     time.Time `json:"since,omitzero"`
 	LastSeen  time.Time `json:"lastSeen,omitzero"`
-	Problem   string    `json:"problem,omitempty"`
+	// SeenVia is the latest sign of the device through another one, when
+	// it is not connected and that sign is more recent than LastSeen (D64).
+	SeenVia *Sighting `json:"seenVia,omitempty"`
+	Problem string    `json:"problem,omitempty"`
 	// IntroducedBy is the device that announced this one, if any.
 	IntroducedBy string `json:"introducedBy,omitempty"`
 }
@@ -150,13 +154,40 @@ func (n *Node) Devices() []DeviceStatus {
 	for _, p := range n.Config().Peers {
 		introduced[p.ID] = p.IntroducedBy
 	}
+	sightings := n.sightings()
 	for _, ps := range n.model.PeerStatuses() {
-		out = append(out, DeviceStatus{
+		d := DeviceStatus{
 			IntroducedBy: introduced[ps.Device.ID.String()],
 			ID:           ps.Device.ID.String(), Name: ps.Device.Name, Trust: ps.Device.Trust.String(), Hub: ps.Device.Hub,
 			Addresses: ps.Device.Addresses, Connected: ps.Connected, Address: ps.Address,
 			Since: ps.Since, LastSeen: ps.LastSeen, Problem: incompat[ps.Device.ID],
-		})
+		}
+		if s, ok := sightings[d.ID]; ok && !d.Connected && s.At.After(d.LastSeen) {
+			d.SeenVia = &s
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
+// lastSign is the latest time d was seen, here or through another device.
+func (d DeviceStatus) lastSign() time.Time {
+	if d.SeenVia != nil && d.SeenVia.At.After(d.LastSeen) {
+		return d.SeenVia.At
+	}
+	return d.LastSeen
+}
+
+// presentDevices lists the devices connected here or seen, here or through
+// another one, within the stale-device delay: another device's report of
+// their absence is out of date.
+func (n *Node) presentDevices(cfg *config.Config, now time.Time) map[string]bool {
+	stale := time.Duration(cfg.Options.StaleDeviceDays) * 24 * time.Hour
+	out := map[string]bool{}
+	for _, d := range n.Devices() {
+		if t := d.lastSign(); d.Connected || (!t.IsZero() && now.Sub(t) <= stale) {
+			out[d.ID] = true
+		}
 	}
 	return out
 }
@@ -245,7 +276,7 @@ func (n *Node) Folders() []FolderStatus {
 // device's, then those other devices reported.
 func (n *Node) Status() Status {
 	st, syncing := n.localStatus()
-	st.Problems = append(st.Problems, n.remoteProblems(st.Problems)...)
+	st.Problems = append(st.Problems, n.remoteProblems(st.Problems, n.presentDevices(n.Config(), n.now()))...)
 	st.State = StateOK
 	if syncing {
 		st.State = StateSyncing
@@ -372,13 +403,18 @@ func (n *Node) localStatus() (Status, bool) {
 		if d.Connected {
 			continue
 		}
-		ref := d.LastSeen
+		// Absent when no device saw it either (D64).
+		last := d.lastSign()
+		ref := last
 		if ref.IsZero() {
 			ref = first[d.ID]
 		}
 		if !ref.IsZero() && now.Sub(ref) > stale {
-			add(Problem{Level: StateWarning, Kind: "stale-device", Device: d.ID,
-				Message: fmt.Sprintf("%s not seen since %s", d.Name, formatSince(d.LastSeen)), Since: d.LastSeen})
+			msg := fmt.Sprintf("%s not seen since %s", d.Name, formatSince(last))
+			if last != d.LastSeen {
+				msg += ", through " + cmp.Or(d.SeenVia.Name, "another device")
+			}
+			add(Problem{Level: StateWarning, Kind: "stale-device", Device: d.ID, Message: msg, Since: last})
 		}
 	}
 

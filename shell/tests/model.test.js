@@ -128,6 +128,9 @@ test("folder and device lines", () => {
   const now = Date.parse("2026-12-01T13:00:00Z")
   assert.equal(Model.deviceMeta(overview.devices[0], now, t), "vu il y a 3 h · de confiance · pivot")
   assert.equal(Model.deviceMeta({ connected: true, trust: "untrusted" }, now, t), "connecté · non fiable")
+  // Never seen here, seen through the hub ten minutes ago.
+  const via = { trust: "untrusted", seenVia: { at: "2026-12-01T12:50:00Z", device: "X", name: "xps" } }
+  assert.equal(Model.deviceMeta(via, now, t), "vu via xps il y a 10 min · non fiable")
   assert.equal(Model.relativeTime("", now, t), "jamais")
   assert.equal(Model.relativeTime("2026-12-01T12:59:30Z", now, t), "à l'instant")
   assert.equal(Model.relativeTime("2026-11-28T13:00:00Z", now, t), "il y a 3 j")

@@ -61,6 +61,21 @@ fun DevicesScreen(core: Core, nav: Nav) {
     }
 }
 
+/**
+ * When a device was last seen: connected now, seen by this phone, or seen
+ * through another device of the group when that is more recent (D64): a
+ * node only reachable through a VPN is never seen here, yet it is there.
+ */
+@Composable
+fun seenText(d: JSONObject): String {
+    if (d.optBoolean("connected")) return stringResource(R.string.connected_now)
+    val via = d.optJSONObject("seenVia")
+    val viaAgo = ago(via?.optString("at"))
+    val viaName = via?.optString("name").orEmpty()
+    if (viaAgo != null && viaName.isNotEmpty()) return stringResource(R.string.seen_via, viaName, viaAgo)
+    return ago(d.optString("lastSeen"))?.let { stringResource(R.string.last_seen, it) } ?: stringResource(R.string.never_seen)
+}
+
 /** A device of the group: its name, trust, and when it was last connected. */
 @Composable
 fun DeviceItem(d: JSONObject, onClick: (() -> Unit)? = null, trailing: (@Composable () -> Unit)? = null) {
@@ -70,8 +85,7 @@ fun DeviceItem(d: JSONObject, onClick: (() -> Unit)? = null, trailing: (@Composa
         stringResource(if (untrusted) R.string.trust_untrusted_short else R.string.trust_trusted_short),
         if (d.optBoolean("hub")) stringResource(R.string.hub) else null,
     ).joinToString(" · ")
-    val seen = if (connected) stringResource(R.string.connected_now)
-    else ago(d.optString("lastSeen"))?.let { stringResource(R.string.last_seen, it) } ?: stringResource(R.string.never_seen)
+    val seen = seenText(d)
     val problem = d.optString("problem")
     Item(
         deviceName(d),

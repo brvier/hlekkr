@@ -529,6 +529,10 @@ func (c *cli) devices(ctx context.Context) error {
 		if !d.LastSeen.IsZero() {
 			seen = d.LastSeen.Local().Format(time.DateTime)
 		}
+		if v := d.SeenVia; v != nil && v.Name != "" {
+			// Seen through another device of the group (D64).
+			seen = v.At.Local().Format(time.DateTime) + " via " + v.Name
+		}
 		by := "-"
 		if d.IntroducedBy != "" {
 			by = shortID(d.IntroducedBy)

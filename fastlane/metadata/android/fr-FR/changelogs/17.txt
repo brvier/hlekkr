@@ -1,0 +1,1 @@
+Un appareil que le téléphone ne joint jamais directement, mais qu'un autre appareil du groupe voit, n'est plus signalé absent. La liste des appareils indique par lequel il a été vu, et quand.

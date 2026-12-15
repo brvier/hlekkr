@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file. The format foll
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.14.2] - 2026-12-15
+
+### Fixed
+- A device is absent only when no trusted device has seen it, so that two devices linked by a
+  third are not absent to each other (core)
+
 ## [0.14.1] - 2026-12-11
 
 ### Fixed

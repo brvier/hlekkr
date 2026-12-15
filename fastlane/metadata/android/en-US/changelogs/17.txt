@@ -1,0 +1,1 @@
+A device the phone never reaches directly, but that another device of the group sees, is no longer reported absent. The device list says through which one it was seen, and when.

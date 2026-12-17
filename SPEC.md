@@ -237,6 +237,8 @@ from synchronization.
 
 - **Local detection**: inotify (Linux) or FSEvents (macOS) with event batching, plus a full
   periodic rescan (1 h by default) and at startup. On Android: rescan on trigger (section 10).
+- **Memory**: a scan does not hold the index. It walks the folder in the order of the index's
+  names and reads the index a page at a time, comparing the two as they go (D65).
 - **Changed file**: a file is read again when its size, its date or its permissions have changed;
   and, with both unchanged, when its change time (ctime) has moved, so that a file put in place of
   another of the same size and the same date is seen (D63).

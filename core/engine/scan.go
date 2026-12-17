@@ -26,10 +26,77 @@ type ScanStats struct {
 	Busy    int // files skipped because they changed while being hashed
 }
 
-const scanBatch = 500
+const (
+	scanBatch = 500
+	// scanPage is how many entries of the index a scan reads at once.
+	scanPage = 1000
+)
 
 // errBusy means the file changed while it was being hashed.
 var errBusy = errors.New("file is being written")
+
+// indexCursor reads the local index in the order of its names, a page at a
+// time, as a scan walks the folder in that same order.
+type indexCursor struct {
+	db      *index.DB
+	missing func(*pb.FileInfo) // an entry the walk went past
+	page    []index.LocalEntry
+	i       int
+	after   string
+	done    bool
+}
+
+// peek returns the next entry, nil at the end of the index. The end is
+// final: what the scan itself writes after it is not read.
+func (c *indexCursor) peek() (*index.LocalEntry, error) {
+	if c.i == len(c.page) && !c.done {
+		page, err := c.db.LocalAfter(c.after, scanPage)
+		if err != nil {
+			return nil, err
+		}
+		c.page, c.i, c.done = page, 0, len(page) < scanPage
+		if len(page) > 0 {
+			c.after = page[len(page)-1].Info.Name
+		}
+	}
+	if c.i == len(c.page) {
+		return nil, nil
+	}
+	return &c.page[c.i], nil
+}
+
+// take moves to name: the entries before it are reported missing, and its
+// own, if there is one, is returned with the change time recorded.
+func (c *indexCursor) take(name string) (*pb.FileInfo, int64, error) {
+	for {
+		e, err := c.peek()
+		if err != nil || e == nil {
+			return nil, 0, err
+		}
+		switch d := strings.Compare(e.Info.Name, name); {
+		case d < 0:
+			c.missing(e.Info)
+			c.i++
+		case d == 0:
+			c.i++
+			return e.Info, e.Ctime, nil
+		default:
+			return nil, 0, nil
+		}
+	}
+}
+
+// rest reports what is left of the index as missing.
+func (c *indexCursor) rest() error {
+	for {
+		e, err := c.peek()
+		if err != nil || e == nil {
+			return err
+		}
+		c.missing(e.Info)
+		c.i++
+	}
+}
 
 // Scan walks the folder and records local changes in the index, each with a
 // new version. It never modifies the filesystem.
@@ -44,17 +111,33 @@ func (f *Folder) Scan(ctx context.Context) (ScanStats, error) {
 	defer f.setState(StateIdle)
 	f.scanGen++
 
-	known := map[string]*pb.FileInfo{}
-	ctimes := map[string]int64{} // change time of each file when it was indexed
-	if err := f.db.LocalAllCtime(func(fi *pb.FileInfo, ctime int64) error {
-		known[fi.Name] = fi
-		if ctime != 0 {
-			ctimes[fi.Name] = ctime
+	// The index is not loaded: it is read a page at a time in the order of
+	// its names, and the folder is walked in that same order, so that the
+	// two are compared as they go (docs/DECISIONS.md D65). An entry of the
+	// index the walk goes past without meeting it has no file any more.
+	// Held in memory: a page, the directories being walked, and the names
+	// of the files that are gone.
+	var unknown []string // subtrees that could not be read: never infer deletions there
+	underUnknown := func(name string) bool {
+		for _, u := range unknown {
+			if name == u || strings.HasPrefix(name, u+"/") {
+				return true
+			}
 		}
-		return nil
-	}); err != nil {
-		return stats, err
+		return false
 	}
+	var gone []string
+	cur := &indexCursor{db: f.db, missing: func(prev *pb.FileInfo) {
+		// Judged as the walk passes: what makes a subtree unknown is found
+		// before the walk reaches the names under it.
+		if prev.Deleted || f.ignored(prev.Name) || underUnknown(prev.Name) {
+			return
+		}
+		if prev.Invalid && f.cfg.Type != ReceiveOnly {
+			return
+		}
+		gone = append(gone, prev.Name)
+	}}
 
 	// batch holds new entries, and entries whose file only has a change
 	// time to remember (fi nil).
@@ -86,9 +169,14 @@ func (f *Folder) Scan(ctx context.Context) (ScanStats, error) {
 		return err
 	}
 
-	seen := map[string]bool{}
-	var unknown []string // subtrees that could not be read: never infer deletions there
-
+	// step is an entry of a directory to look at, or a subdirectory to go
+	// into: its content sorts after the entries whose name comes before its
+	// own followed by "/" ("a.txt" is before "a/b").
+	type step struct {
+		key  string
+		e    fs.FileInfo
+		into bool
+	}
 	var walk func(dir string) error
 	walk = func(dir string) error {
 		if err := ctx.Err(); err != nil {
@@ -110,10 +198,28 @@ func (f *Folder) Scan(ctx context.Context) (ScanStats, error) {
 			unknown = append(unknown, dir)
 			return nil
 		}
+		steps := make([]step, 0, len(entries))
 		for _, e := range entries {
+			steps = append(steps, step{key: e.Name(), e: e})
+			if e.IsDir() {
+				steps = append(steps, step{key: e.Name() + "/", e: e, into: true})
+			}
+		}
+		slices.SortFunc(steps, func(a, b step) int { return strings.Compare(a.key, b.key) })
+		enter := map[string]bool{} // subdirectories whose own entry was read
+		for _, s := range steps {
+			e := s.e
 			name := e.Name()
 			if dir != "." {
 				name = dir + "/" + name
+			}
+			if s.into {
+				if enter[e.Name()] {
+					if err := walk(name); err != nil {
+						return err
+					}
+				}
+				continue
 			}
 			if f.ignored(name) {
 				continue
@@ -123,9 +229,11 @@ func (f *Folder) Scan(ctx context.Context) (ScanStats, error) {
 				unknown = append(unknown, name)
 				continue
 			}
-			seen[name] = true
-			prev := known[name]
-			fi, ctime, err := f.scanEntry(ctx, name, e, prev, ctimes[name])
+			prev, seenCtime, err := cur.take(name)
+			if err != nil {
+				return err
+			}
+			fi, ctime, err := f.scanEntry(ctx, name, e, prev, seenCtime)
 			switch {
 			case errors.Is(err, errBusy), errors.Is(err, fs.ErrNotExist):
 				// Being written, or removed or renamed since the directory
@@ -154,37 +262,25 @@ func (f *Folder) Scan(ctx context.Context) (ScanStats, error) {
 					return err
 				}
 			}
-			if e.IsDir() && err == nil {
-				if err := walk(name); err != nil {
-					return err
-				}
-			}
+			enter[e.Name()] = e.IsDir() && err == nil
 		}
 		return nil
 	}
 	if err := walk("."); err != nil {
 		return stats, err
 	}
+	if err := cur.rest(); err != nil {
+		return stats, err
+	}
 
-	underUnknown := func(name string) bool {
-		for _, u := range unknown {
-			if name == u || strings.HasPrefix(name, u+"/") {
-				return true
-			}
+	// The deletions come after the changes, in the order of the names: a
+	// file that moved is known at its new place before it leaves the old.
+	for _, name := range gone {
+		prev, err := f.db.Local(name)
+		if err != nil {
+			return stats, err
 		}
-		return false
-	}
-	names := make([]string, 0, len(known))
-	for name := range known {
-		names = append(names, name)
-	}
-	slices.Sort(names) // deterministic sequence numbers
-	for _, name := range names {
-		prev := known[name]
-		if prev.Deleted || seen[name] || f.ignored(name) || underUnknown(name) {
-			continue
-		}
-		if prev.Invalid && f.cfg.Type != ReceiveOnly {
+		if prev == nil || prev.Deleted {
 			continue
 		}
 		del := &pb.FileInfo{

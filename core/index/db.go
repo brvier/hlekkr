@@ -230,47 +230,65 @@ func (d *DB) LocalCtime(name string) (*pb.FileInfo, int64, error) {
 	return fi, ctime, err
 }
 
-// LocalAll calls fn for every local entry, ordered by name. fn must not use
-// the DB.
+// localPage is how many local entries an iteration reads at once: what it
+// holds in memory, whatever the size of the index (docs/DECISIONS.md D65).
+const localPage = 1000
+
+// LocalEntry is a local entry and the change time its file had when it was
+// indexed (0: not known).
+type LocalEntry struct {
+	Info  *pb.FileInfo
+	Ctime int64
+}
+
+// LocalAfter returns up to limit local entries whose name is after the given
+// one, in the order of the names (as bytes, the order of Go strings).
+func (d *DB) LocalAfter(after string, limit int) ([]LocalEntry, error) {
+	rows, err := d.db.Query(`SELECT fi, ctime FROM local WHERE name > ? ORDER BY name LIMIT ?`, after, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []LocalEntry
+	for rows.Next() {
+		var b []byte
+		var e LocalEntry
+		if err := rows.Scan(&b, &e.Ctime); err != nil {
+			return nil, err
+		}
+		if e.Info, err = unmarshal(b); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// LocalAll calls fn for every local entry, ordered by name. The index is
+// read a page at a time: an entry written meanwhile is met if its name comes
+// after the page being read.
 func (d *DB) LocalAll(fn func(*pb.FileInfo) error) error {
-	return d.iterate(`SELECT fi FROM local ORDER BY name`, nil, fn)
+	return d.LocalAllCtime(func(fi *pb.FileInfo, _ int64) error { return fn(fi) })
 }
 
 // LocalAllCtime is LocalAll with the change time of each entry's file.
 func (d *DB) LocalAllCtime(fn func(fi *pb.FileInfo, ctime int64) error) error {
-	rows, err := d.db.Query(`SELECT fi, ctime FROM local ORDER BY name`)
-	if err != nil {
-		return err
-	}
-	var all []*pb.FileInfo
-	var ctimes []int64
-	for rows.Next() {
-		var b []byte
-		var ctime int64
-		if err := rows.Scan(&b, &ctime); err != nil {
-			rows.Close()
-			return err
-		}
-		fi, err := unmarshal(b)
+	after := ""
+	for {
+		page, err := d.LocalAfter(after, localPage)
 		if err != nil {
-			rows.Close()
 			return err
 		}
-		all, ctimes = append(all, fi), append(ctimes, ctime)
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	// As in iterate: callbacks run once the rows are closed.
-	for i, fi := range all {
-		if err := fn(fi, ctimes[i]); err != nil {
-			return err
+		for _, e := range page {
+			if err := fn(e.Info, e.Ctime); err != nil {
+				return err
+			}
 		}
+		if len(page) < localPage {
+			return nil
+		}
+		after = page[len(page)-1].Info.Name
 	}
-	return nil
 }
 
 // LocalSince returns up to limit local entries with sequence > seq, in

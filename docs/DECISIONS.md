@@ -1413,3 +1413,42 @@ desktop application had no button.
 - Verification: `TestPresenceThroughAnotherDevice` (a laptop and a phone that never meet, a hub
   between them; then the phone gone for good, absent through the hub), `TestReportContacts`
   (bounds of contacts, an untrusted node's left out, its warning not shown).
+
+## D65. A scan reads the index a page at a time (2026-12-17)
+
+- Seen on 2026-12-17: `hlekkrd` held 1.2 GB on both laptops, after peaks of 2.9 GB and 3.8 GB.
+  All of it in the Go heap (`/proc/PID/smaps`); the memory of SQLite, which is apart, held 9 MB.
+- Not a leak. `~/Projects` has 725,518 entries. A scan loaded them all in a map for its duration:
+  458 MB kept, 660 bytes an entry, 605 MB at the highest (measured on a copy of that index).
+  Reading the index was itself done in one piece, before the first entry was used: the summary of
+  a folder for the interfaces (487 MB each time the index had changed) and the deletion guard of
+  every pull did the same. A second folder is larger still, a change of a file starts a scan of
+  its folder, builds write in `~/Projects` all day, and the collector lets the heap double.
+- Choice: the index is read by pages of 1,000 entries in the order of its names
+  (`index.LocalAfter`), and the scan walks the folder in that same order: the order of the bytes
+  of the whole path, where the content of a directory comes after the names that sort before its
+  own followed by `/` (`a.txt` is before `a/b`). The two are compared as they go. An entry of the
+  index the walk goes past without meeting it has no file any more. A scan holds a page, the
+  directories being walked, and the names of the files that are gone.
+- What makes a subtree unknown (a directory that cannot be read, an invalid name) is found before
+  the walk reaches the names under it: nothing is taken for deleted there, as before. What the
+  scan writes never lands beyond what it has read of the index, and the end of the index is
+  final.
+- The deletions are still recorded after the changes: a file that moved is known at its new
+  place before it leaves the old one. Among the changes, the sequence now follows the names
+  instead of the order the directories were listed in; it stays the same from one run to another.
+- `LocalAll` reads by pages too: an entry written meanwhile is met if its name comes after the
+  page being read. Its users only count, with the folder's lock or a tolerance for a count a few
+  entries off. The deletion guard counts the folder's files only when there are enough deletions
+  for their share to matter.
+- Measured, the same scan of the real folder against a copy of its index: 1,085 MB resident at
+  the highest before, 29 MB after, 6.5 s both, the same 21 changes recorded. The summary: 487 MB
+  before, 3 MB after.
+- What does not change: the format of the index, the protocol, what a scan records.
+- Left as it is: a scan still walks the whole folder at each change (6.5 s here); scanning only
+  the directories that changed is another piece of work. A pull still lists all it needs at once
+  (an entry a file to receive), and the check before an old key is forgotten still reads the
+  whole index (after a key renewal only).
+- Verification: `TestScanFollowsIndexOrder` (names around `/`), `TestScanRandomTrees` (random
+  names, several pages, files and subtrees removed), `TestScanMemoryDoesNotFollowTheIndex` (4 MB
+  at most for 40,000 entries; 24 MB with the index loaded). The simulation: 1,000 scenarios.

@@ -150,13 +150,16 @@ func (f *Folder) deletionGuard(needs []index.Need) (bool, error) {
 			dels++
 		}
 	}
-	counts, err := f.db.LocalCounts()
-	if err != nil {
-		return false, err
+	massive := dels > f.cfg.MassDeleteMax
+	if !massive && dels >= f.cfg.MassDeleteRatioMin {
+		// The share of the folder they are: counted only when it matters,
+		// the whole index is read for it.
+		counts, err := f.db.LocalCounts()
+		if err != nil {
+			return false, err
+		}
+		massive = float64(dels) > f.cfg.MassDeleteRatio*float64(counts.Files+counts.Symlinks)
 	}
-	live := counts.Files + counts.Symlinks
-	massive := dels > f.cfg.MassDeleteMax ||
-		(dels >= f.cfg.MassDeleteRatioMin && float64(dels) > f.cfg.MassDeleteRatio*float64(live))
 	f.stMu.Lock()
 	defer f.stMu.Unlock()
 	if !massive {

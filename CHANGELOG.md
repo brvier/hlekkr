@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file. The format foll
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.14.3] - 2026-12-17
+
+### Changed
+- Read the index a page at a time during a scan and for the folder summaries, instead of loading
+  it whole: a folder of 725,000 files took 1 GB of memory, now 30 MB (core)
+
 ## [0.14.2] - 2026-12-15
 
 ### Fixed

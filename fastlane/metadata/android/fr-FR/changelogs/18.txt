@@ -1,0 +1,1 @@
+Le scan d'un dossier ne charge plus tout son index en mémoire : l'application consomme beaucoup moins de mémoire sur les dossiers qui contiennent beaucoup de fichiers.

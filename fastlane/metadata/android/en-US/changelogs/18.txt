@@ -1,0 +1,1 @@
+Scanning a folder no longer loads its whole index in memory: the app uses much less memory on folders with many files.

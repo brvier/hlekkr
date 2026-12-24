@@ -79,6 +79,10 @@ func generate() ([]byte, error) {
 		return nil, err
 	}
 	std, err := os.ReadFile(filepath.Join(strings.TrimSpace(goroot), "LICENSE"))
+	if errors.Is(err, os.ErrNotExist) {
+		// Homebrew keeps it beside GOROOT (libexec), not in it.
+		std, err = os.ReadFile(filepath.Join(filepath.Dir(strings.TrimSpace(goroot)), "LICENSE"))
+	}
 	if err != nil {
 		return nil, fmt.Errorf("license of the Go standard library: %w", err)
 	}

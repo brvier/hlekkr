@@ -2,6 +2,7 @@ package engine
 
 import (
 	"io/fs"
+	"slices"
 	"testing"
 	"time"
 
@@ -129,5 +130,74 @@ func TestScanIgnoresMediaStoreTemporaries(t *testing.T) {
 		if (fi != nil) != want {
 			t.Errorf("%s indexed = %v, want %v", name, fi != nil, want)
 		}
+	}
+}
+
+// What macOS leaves in folders is not synchronized, with what is under it;
+// names that only look like it are.
+func TestMacMetadata(t *testing.T) {
+	clock := &testClock{t: time.Unix(1700000000, 0)}
+	a := newNode(t, "a", clock, Config{})
+	b := newNode(t, "b", clock, Config{})
+	for _, dir := range []string{"docs", ".Trashes/501"} {
+		if err := a.fs.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	names := map[string]bool{
+		".DS_Store": false, "docs/.DS_Store": false, "docs/._notes.txt": false,
+		"docs/Icon\r": false, ".Trashes/501/old.txt": false,
+		"docs/notes.txt": true, "docs/Icon": true, "docs/._": true, "docs/DS_Store": true,
+	}
+	for name := range names {
+		a.write(name, "content")
+	}
+	syncAll(t, a, b)
+	for name, want := range names {
+		if b.exists(name) != want {
+			t.Errorf("%q on b = %v, want %v", name, !want, want)
+		}
+		if !a.exists(name) {
+			t.Errorf("%q is gone from a", name)
+		}
+	}
+}
+
+// A directory deleted elsewhere goes from the Mac too, though the Finder
+// left a file in it: that file is in the trash. A file of the person keeps
+// the directory, and everything in it.
+func TestMacMetadataDoesNotKeepADirectory(t *testing.T) {
+	clock := &testClock{t: time.Unix(1700000000, 0)}
+	cfg := Config{Ignores: []string{"*.local"}}
+	mac := newNode(t, "mac", clock, cfg)
+	other := newNode(t, "other", clock, cfg)
+	for _, dir := range []string{"viewed", "used"} {
+		if err := mac.fs.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		mac.write(dir+"/a.txt", "a")
+		mac.write(dir+"/.DS_Store", "view of "+dir)
+	}
+	mac.write("used/mine.local", "mine")
+	mac.write("kept.txt", "kept")
+	syncAll(t, mac, other)
+
+	for _, name := range []string{"viewed/a.txt", "viewed", "used/a.txt", "used"} {
+		if err := other.fs.Remove(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other.scan()
+	send(t, other, mac)
+	mac.f.ConfirmDeletions()
+	mac.pull(newSource(other))
+	if mac.exists("viewed") {
+		t.Error("the directory is still there")
+	}
+	if trash := trashContents(mac); !slices.Contains(trash, "view of viewed") {
+		t.Errorf("trash: %q", trash)
+	}
+	if !mac.exists("used/mine.local") || !mac.exists("used/.DS_Store") {
+		t.Error("the directory that held a file of the person was touched")
 	}
 }

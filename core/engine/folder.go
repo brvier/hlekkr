@@ -581,9 +581,32 @@ func isMediaStoreTemp(base string) bool {
 	return ok && digits != "" && strings.Trim(digits, "0123456789") == ""
 }
 
+// macNames are the files and directories macOS leaves in the folders it shows
+// and at the root of the disks it mounts: the view of a folder in the Finder,
+// its translated name and its icon, the search index, the trash, the journal
+// of changes, the versions of documents.
+var macNames = map[string]bool{
+	".DS_Store": true, ".localized": true, "Icon\r": true,
+	".Spotlight-V100": true, ".Trashes": true, ".fseventsd": true,
+	".TemporaryItems": true, ".DocumentRevisions-V100": true,
+}
+
+// isMacMetadata reports whether base is one of them, or the companion file
+// ("._<name>") where macOS keeps a file's attributes on a disk that has no
+// place for them.
+func isMacMetadata(base string) bool {
+	return macNames[base] || strings.HasPrefix(base, "._") && len(base) > 2
+}
+
 func (f *Folder) ignored(name string) bool {
 	if isReserved(name) {
 		return true
+	}
+	// Whole subtrees: what is in the trash of a disk is ignored with it.
+	for part := range strings.SplitSeq(name, "/") {
+		if isMacMetadata(part) {
+			return true
+		}
 	}
 	base := path.Base(name)
 	if isMediaStoreTemp(base) {

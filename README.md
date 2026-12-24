@@ -122,8 +122,9 @@ and `~/.local/state/hlekkr`. What differs:
 - The local API's socket is `~/.local/state/hlekkr/hlekkr.sock`: macOS has no runtime directory and
   clears its temporary ones.
 - File changes come from FSEvents, one watch for a whole folder whatever its size.
-- A file name that is not in the composed form of Unicode (NFC) is reported and not synchronized, as
-  everywhere; applications on a Mac often write accented names in the other form.
+- Applications on a Mac often write accented names in the decomposed form of Unicode: they are
+  synchronized under the composed form, and keep on the disk the name they have. Elsewhere such a
+  name is reported and not synchronized.
 - The daemon dials from any port, not from its listening one: a device behind a firewall has to be
   the one that calls the Mac, or has to let it in.
 - No desktop notification (the daemon sends them through `notify-send`), and no panel.

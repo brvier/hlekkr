@@ -31,7 +31,8 @@ type File interface {
 type FS interface {
 	Lstat(name string) (fs.FileInfo, error)
 	// ReadDir returns the entries of a directory sorted by name, as Lstat
-	// would describe them.
+	// would describe them. On a Mac, whose disks take the two Unicode forms
+	// of an accented name for the same one, names are given composed (NFC).
 	ReadDir(name string) ([]fs.FileInfo, error)
 	Open(name string) (File, error)
 	OpenFile(name string, flag int, perm fs.FileMode) (File, error)

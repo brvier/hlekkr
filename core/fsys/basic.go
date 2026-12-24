@@ -94,7 +94,7 @@ func (b *BasicFS) ReadDir(name string) ([]fs.FileInfo, error) {
 			}
 			return nil, err
 		}
-		out = append(out, info)
+		out = append(out, composed(p, info))
 	}
 	slices.SortFunc(out, func(a, b fs.FileInfo) int { return strings.Compare(a.Name(), b.Name()) })
 	return out, nil

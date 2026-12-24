@@ -61,7 +61,7 @@ icon:
 # Panel model, the desktop application's requests and the website (node's
 # built-in test runner).
 shell-test:
-	@if command -v node >/dev/null; then node --test shell/tests/ desktop/tests/requests.test.js site/tests/; else echo "node absent: panel tests skipped"; fi
+	@if command -v node >/dev/null; then node --test shell/tests/*.test.js desktop/tests/*.test.js site/tests/*.test.js; else echo "node absent: panel tests skipped"; fi
 
 # Source archive for packaging/arch/PKGBUILD: the tracked and new files of
 # the working tree (not ignored ones).

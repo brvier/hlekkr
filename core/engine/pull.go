@@ -671,10 +671,15 @@ func (p *puller) diskName(dir, base string) (string, error) {
 }
 
 // remove takes the current disk entry out of the way: files and symlinks go
-// to the trash, directories are removed only when empty.
+// to the trash, directories are removed only when empty, or when macOS alone
+// left something in them.
 func (p *puller) remove(name string, ds diskState) error {
 	if ds.st.IsDir() {
-		if err := p.f.fs.Remove(name); err != nil {
+		err := p.f.fs.Remove(name)
+		if err != nil && p.trashMacMetadata(name) {
+			err = p.f.fs.Remove(name)
+		}
+		if err != nil {
 			entries, lerr := p.f.fs.ReadDir(name)
 			if lerr == nil && len(entries) > 0 {
 				return fmt.Errorf("directory not empty, kept: contains %s", entries[0].Name())
@@ -684,6 +689,27 @@ func (p *puller) remove(name string, ds diskState) error {
 		return p.syncDir(parentOf(name), false)
 	}
 	return p.trash(name)
+}
+
+// trashMacMetadata moves to the trash what macOS left in dir, when there is
+// nothing else in it, and reports whether it did: these files are not
+// synchronized, and would keep on this device a directory deleted elsewhere.
+func (p *puller) trashMacMetadata(dir string) bool {
+	entries, err := p.f.fs.ReadDir(dir)
+	if err != nil || len(entries) == 0 {
+		return false
+	}
+	for _, e := range entries {
+		if e.IsDir() || !isMacMetadata(e.Name()) {
+			return false
+		}
+	}
+	for _, e := range entries {
+		if err := p.trash(path.Join(dir, e.Name())); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 // syncDir makes the entries of a directory durable: at once when an entry

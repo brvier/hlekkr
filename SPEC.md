@@ -244,7 +244,8 @@ from synchronization.
   another of the same size and the same date is seen (D63).
 - **File being written**: do not index a file whose size or mtime changed during hashing, or that
   disappeared between the listing and the reading (renamed, removed); retry later, with no error.
-  Android's media store temporaries (`.pending-*`, `.trashed-*`) are never synchronized.
+  Android's media store temporaries (`.pending-*`, `.trashed-*`) are never synchronized, nor is
+  what macOS leaves in folders (`.DS_Store`, `._*` and the like, D68).
 - **Index exchange**: on connection, send the entries modified since the last sequence number known
   to the peer; then, incremental updates.
 - **Decision** per file, by comparing version vectors: identical, remote newer (download), local

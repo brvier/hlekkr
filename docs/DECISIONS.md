@@ -1496,3 +1496,21 @@ desktop application had no button.
   under the application that wrote them; normalizing on Linux too, where the two forms are two
   files.
 - Verification: `TestDecomposedNames`, on the real disk of a Mac: sent, changed elsewhere, deleted.
+
+## D68. What macOS leaves in folders is not synchronized (2026-12-24)
+
+- Requested. The Finder writes a `.DS_Store` in each folder it shows, and changes it for a window
+  moved: D57 left them synchronized like any other file. They mean nothing elsewhere, and two Macs
+  would make conflicts of them.
+- Ignored in every folder and on every system, as Android's media store temporaries (D49), so that
+  the devices agree on what the folder holds: `.DS_Store`, `.localized`, the `Icon` file of a
+  folder (its name ends with a carriage return), `._<name>` companion files, and what is at the
+  root of a disk (`.Spotlight-V100`, `.Trashes`, `.fseventsd`, `.TemporaryItems`,
+  `.DocumentRevisions-V100`), with all that is under them.
+- Nothing is deleted: those already synchronized stay where they are, on each device.
+- One exception, to the trash as always: a directory deleted elsewhere in which only such files are
+  left. Ignored, they would keep it on the Mac, in error ("directory not empty").
+- The price: a file a person would name `._something` is not synchronized, and nothing says so.
+- Rejected: an exclusion pattern added to new folders, which each device would have to have, and
+  which a person can remove without knowing what it was for.
+- Verification: `TestMacMetadata`, `TestMacMetadataDoesNotKeepADirectory`.

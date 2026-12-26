@@ -319,7 +319,8 @@ on the interface side.
 
 - `hlekkrd` as a systemd user service; TOML configuration in `$XDG_CONFIG_HOME/hlekkr/`.
 - Structured logging to journald.
-- On macOS: a launchd user agent, the same paths, the log in `~/Library/Logs/hlekkrd.log`.
+- On macOS: a launchd user agent, the same paths, the log in `~/Library/Logs/hlekkrd.log`. The
+  desktop application carries the daemon and its agent (D69).
 
 ### Local API
 

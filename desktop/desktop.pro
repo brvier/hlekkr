@@ -35,4 +35,15 @@ macos {
     !contains(VERSION, "[0-9]+\\.[0-9]+\\.[0-9]+"): VERSION = 0.0.0
     QMAKE_INFO_PLIST = $$PWD/../packaging/macos/Info.plist
     ICON = $$PWD/../packaging/macos/app.icns
+
+    # The daemon's agent, the menu bar, the notifications (D69).
+    HEADERS += src/mac.h
+    OBJECTIVE_SOURCES += src/mac.mm
+    QMAKE_OBJECTIVE_CFLAGS += -fobjc-arc
+    LIBS += -framework AppKit -framework ServiceManagement -framework UserNotifications
+    AGENT.files = $$PWD/../packaging/macos/fr.rvier.hlekkr.daemon.plist
+    AGENT.path = Contents/Library/LaunchAgents
+    FRENCH.files = $$PWD/../packaging/macos/fr.lproj/InfoPlist.strings
+    FRENCH.path = Contents/Resources/fr.lproj
+    QMAKE_BUNDLE_DATA += AGENT FRENCH
 }

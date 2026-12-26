@@ -93,8 +93,22 @@ The macOS build is compiled, tested and installed under launchd by the CI, on Gi
 author has no Mac, so nobody has used it for real yet. What a person at the screen would see
 (permission requests, warnings about an unidentified developer) is not known.
 
-The release's `hlekkr-X.Y.Z-macos.tar.gz` holds the daemon and `hlekkrctl` for both processors
-(macOS 13 or later) and the launchd agent that starts the daemon with the session:
+The release's `hlekkr-X.Y.Z-macos.dmg` holds the desktop application, for both processors (macOS
+14.4 or later, the oldest that the Qt inside it runs on), with the daemon in it. Open the image,
+drag Hlekkr to Applications, open it from there and choose **Activer la synchronisation** (Turn on
+synchronization): macOS then starts the daemon with each session, the window closed or not. The
+application stays in the menu bar, from where it tells the problems; its menu turns the
+synchronization off, and opens the application with the session. `hlekkrctl` is in
+`/Applications/Hlekkr.app/Contents/MacOS`.
+
+The release's application is signed by nobody: macOS refuses to open a copy that a browser
+downloaded until it is allowed in System Settings (Privacy & Security), or until its mark is removed
+with `xattr -dr com.apple.quarantine /Applications/Hlekkr.app`. Built with a Developer ID (`SIGN`
+and `NOTARY`, `.github/macos-app.sh`), it opens like any other.
+
+Without the window, or on macOS 13, the release's `hlekkr-X.Y.Z-macos.tar.gz` holds the daemon and
+`hlekkrctl` alone, and the launchd agent to install. One or the other: where this agent is
+installed, the application uses its daemon and does not start its own.
 
 ```sh
 curl -LO https://github.com/brvier/hlekkr/releases/download/vX.Y.Z/hlekkr-X.Y.Z-macos.tar.gz
@@ -127,15 +141,8 @@ and `~/.local/state/hlekkr`. What differs:
   name is reported and not synchronized.
 - The daemon dials from any port, not from its listening one: a device behind a firewall has to be
   the one that calls the Mac, or has to let it in.
-- No desktop notification (the daemon sends them through `notify-send`), and no panel.
-
-The release's `hlekkr-X.Y.Z-macos.dmg` holds the desktop application, for both processors (macOS
-14.4 or later, the oldest that the Qt inside it runs on): open the image and drag Hlekkr to
-Applications. It is a window on the daemon installed above, and does not install it. Like the
-daemon it is signed by nobody: macOS refuses to open a copy that a browser downloaded until it is
-allowed in System Settings (Privacy & Security), or until its mark is removed with `xattr -dr
-com.apple.quarantine /Applications/Hlekkr.app`. The CI's Mac builds it, runs its tests and opens
-it next to a daemon; nobody has clicked in it.
+- The daemon alone sends no desktop notification (it does through `notify-send`): the application
+  does. No panel.
 
 ## Pairing two devices
 

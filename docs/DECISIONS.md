@@ -1514,3 +1514,41 @@ desktop application had no button.
 - Rejected: an exclusion pattern added to new folders, which each device would have to have, and
   which a person can remove without knowing what it was for.
 - Verification: `TestMacMetadata`, `TestMacMetadataDoesNotKeepADirectory`.
+
+## D69. macOS: the application carries the daemon, and lives in the menu bar (2026-12-24)
+
+- Requested, by someone who has a Mac, the first one this runs on. D58 left the daemon to install
+  by hand, in a terminal, before the window had anything to show.
+- `hlekkrd` and `hlekkrctl` (`make build-macos`) are in `Contents/MacOS`, and a launchd agent in
+  `Contents/Library/LaunchAgents`, which the application registers with the system
+  (`SMAppService`, macOS 13): nothing is copied anywhere, the system's settings show it under the
+  application's name, and it goes with the application. Only when the person asks: a button of the
+  window, where it said that the daemon does not answer. Once on, it runs with the window closed
+  and the application quit.
+- Its name, `fr.rvier.hlekkr.daemon`, is not that of the agent installed by hand (D57). Where that
+  one is there, the application leaves it alone and registers nothing: two daemons cannot share a
+  state directory (D37).
+- Not from the disk image, nor from the place macOS runs a download from: the system would remember
+  a path that disappears. The window asks to drag the application to Applications first.
+- After an update, the daemon of the version before is still running: the application sees it in
+  `GET /status`, and has launchd start it again, once.
+- launchd expands no `~` in the agent's files, and nothing is there to write the home directory in:
+  `hlekkrd -log-file` opens the log itself, `~/Library/Logs/hlekkrd.log` as before, with the
+  crashes of the program; over 10 MB, it is set aside as `.old` when the daemon starts.
+- The menu bar shows the state (a chain, a dot for a problem, paler when the daemon does not
+  answer). Closing the window leaves the application there and takes it out of the Dock. It can be
+  opened with the session, without its window. On macOS alone: a tray is still to come for the
+  others (D55).
+- The notifications are the application's, for the daemon has no `notify-send` there: the same
+  problems and the same rule, once each when they have lasted (`Notices.js`), in the window's
+  language, one for all when there are more than three, none while the window is looked at. They
+  need the application to be open, in the menu bar at least. Pairings and revocations are not told.
+- `.github/macos-app.sh` signs with the Developer ID that `SIGN` names, and has Apple notarize with
+  the keychain profile that `NOTARY` names; without them, signed by nobody as before (D58), which
+  is what the CI does. The hardened runtime that notarization asks for has one exception, for the
+  window: Qt compiles its QML (`packaging/macos/entitlements.plist`).
+- Rejected: the daemon as a child of the application, which would stop with it; copying the agent
+  to `~/Library/LaunchAgents`, to clean up by hand once the application is in the trash; a second
+  application in SwiftUI, a second interface to maintain for what one already does.
+- Verification: `windowOnAMac` (the window, against a made-up Mac), `notices.test.js`,
+  `TestOpenLog`; `.github/macos-app.sh` runs the daemon and the window from the disk image.

@@ -1,8 +1,13 @@
 #!/bin/sh
 # macos-app.sh VERSION DIR PICTURES: on a Mac, builds the desktop application
-# with the Qt that QT names (qt-macos.sh), puts Qt and the licenses inside
-# it, signs it as nobody and writes DIR/hlekkr-VERSION-macos.dmg (D58). Then
-# checks on that disk image what only a Mac shows:
+# with the Qt that QT names (qt-macos.sh), puts the daemon and hlekkrctl
+# (make build-macos), Qt and the licenses inside it, signs it and writes
+# DIR/hlekkr-VERSION-macos.dmg (D58, D69).
+#   SIGN    the "Developer ID Application" identity of the keychain to sign
+#           with; without it, signed by nobody;
+#   NOTARY  the notarytool profile of the keychain with which to have Apple
+#           notarize what SIGN signed: this sends the application to Apple.
+# Then checks on that disk image what only a Mac shows:
 #   - every program in it is for both kinds of Mac, and needs nothing but
 #     the application and the system: Qt's own directory is moved away;
 #   - the system accepts its signature and reads its properties;
@@ -19,6 +24,8 @@ out="$2"
 pictures="$3"
 : "${QT:?the directory of the Qt to build with (qt-macos.sh)}"
 root="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+identity="${SIGN:--}"
+notary="${NOTARY:-}"
 name=Hlekkr
 identifier=fr.rvier.hlekkr
 app="$root/desktop/build/$name.app"
@@ -88,8 +95,47 @@ mkdir "$licenses/sbom"
 cp "$QT/sbom/"*-"$qtversion.spdx" "$licenses/sbom/"
 ls -lR "$licenses"
 
+echo "--- the daemon inside"
+for program in hlekkrd hlekkrctl; do
+	[ -x "$root/bin/macos/$program" ] || fail "no $program in bin/macos (make build-macos)"
+	cp "$root/bin/macos/$program" "$app/Contents/MacOS/$program"
+done
+agent="$app/Contents/Library/LaunchAgents/fr.rvier.hlekkr.daemon.plist"
+plutil -lint "$agent" "$app/Contents/Resources/fr.lproj/InfoPlist.strings"
+[ -x "$app/$(/usr/libexec/PlistBuddy -c 'Print :BundleProgram' "$agent")" ] || fail "the agent names no program"
+
 echo "--- signature"
-codesign --force --deep --sign - "$app"
+# What Apple asks of a program it notarizes: the hardened runtime and a date
+# it vouches for. Signed by nobody, a program under that runtime could not
+# load its own Qt.
+sign() {
+	if [ "$identity" = - ]; then
+		codesign --force --sign - "$@"
+	else
+		codesign --force --options runtime --timestamp --sign "$identity" "$@"
+	fi
+}
+# notarize FILE: waits for Apple's answer, and shows its reasons.
+notarize() {
+	xcrun notarytool submit "$1" --keychain-profile "$notary" --wait | tee "$work/notary.log"
+	grep -q 'status: Accepted' "$work/notary.log" && return
+	id="$(awk '$1 == "id:" { print $2; exit }' "$work/notary.log")"
+	xcrun notarytool log "$id" --keychain-profile "$notary" || true
+	fail "Apple did not notarize $1"
+}
+# From the inside out: a signature covers those of what it holds.
+find "$app/Contents" -type f -name '*.dylib' > "$work/libraries"
+while read -r file; do sign "$file"; done < "$work/libraries"
+for framework in "$app/Contents/Frameworks/"*.framework; do sign "$framework"; done
+for program in hlekkrd hlekkrctl; do
+	sign --identifier "fr.rvier.$program" "$app/Contents/MacOS/$program"
+done
+sign --entitlements "$root/packaging/macos/entitlements.plist" "$app"
+if [ -n "$notary" ]; then
+	ditto -c -k --keepParent "$app" "$work/app.zip"
+	notarize "$work/app.zip"
+	xcrun stapler staple "$app"
+fi
 
 echo "--- disk image"
 stage="$work/stage"
@@ -106,6 +152,11 @@ until hdiutil create -volname "$name" -srcfolder "$stage" -format UDZO -ov "$dmg
 	sleep 2
 done
 hdiutil verify "$dmg"
+[ "$identity" = - ] || codesign --force --timestamp --sign "$identity" "$dmg"
+if [ -n "$notary" ]; then
+	notarize "$dmg"
+	xcrun stapler staple "$dmg"
+fi
 ls -l "$dmg"
 mkdir "$mount"
 hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg"
@@ -145,8 +196,10 @@ du -sh "$app"
 
 echo "--- signature and properties"
 codesign --verify --deep --strict --verbose=2 "$app"
-# Said for the record: the system trusts no application signed by nobody.
-spctl --assess --type execute --verbose=2 "$app" || true
+# Said for the record when it is not notarized: the system does not trust it.
+if ! spctl --assess --type execute --verbose=2 "$app"; then
+	[ -z "$notary" ] || fail "the system refuses the notarized application"
+fi
 plist="$app/Contents/Info.plist"
 plutil -lint "$plist"
 plutil -p "$plist"
@@ -180,9 +233,15 @@ echo "--- a daemon of its own"
 # directory of a person.
 export XDG_STATE_HOME="$work/state" XDG_CONFIG_HOME="$work/config"
 unset XDG_RUNTIME_DIR
-"$root/bin/macos/hlekkrd" > "$work/daemon.log" 2>&1 &
+# On the Mac of a person, one may already run, on the usual port, and the
+# network is theirs.
+if [ -z "${CI:-}" ]; then
+	mkdir -p "$work/config/hlekkr"
+	printf '[device]\nlisten = ["127.0.0.1:0"]\nlocal_discovery = false\n' > "$work/config/hlekkr/config.toml"
+fi
+"$app/Contents/MacOS/hlekkrd" > "$work/daemon.log" 2>&1 &
 daemon=$!
-ctl="$root/bin/macos/hlekkrctl"
+ctl="$app/Contents/MacOS/hlekkrctl"
 within 30 "$ctl" status || fail "the daemon does not answer"
 mkdir "$work/Documents"
 echo "notes" > "$work/Documents/notes.txt"
@@ -194,9 +253,15 @@ within 30 scanned || fail "the daemon did not scan the folder"
 echo "--- opened as the Finder opens it, in French"
 # The language is the one the system gives the application: French for a
 # person who asked for it, here through the application's own preferences.
-defaults write "$identifier" AppleLanguages -array fr
+# Not on the Mac of a person, whose preferences are theirs.
+if [ -n "${CI:-}" ]; then
+	defaults write "$identifier" AppleLanguages -array fr
+	set --
+else
+	set -- --args --language fr
+fi
 open -n --env "XDG_STATE_HOME=$XDG_STATE_HOME" --env QT_FORCE_STDERR_LOGGING=1 \
-	--stdout "$work/app.log" --stderr "$work/app.log" "$app"
+	--stdout "$work/app.log" --stderr "$work/app.log" "$app" "$@"
 running() { pgrep -x "$name"; }
 within 30 running || fail "the application did not start"
 opened="$(running | head -1)"
@@ -229,7 +294,8 @@ sleep 6
 kill -0 "$opened" 2> /dev/null || fail "the application did not stay open"
 number="$("$work/windows" "$opened" | head -1 | cut -d ' ' -f 1)"
 screencapture -x -o -l"$number" "$pictures/macos-window.png" || echo "no picture of the window"
-screencapture -x "$pictures/macos-screen.png" || echo "no picture of the screen"
+# The screen of a person is not to be kept.
+[ -z "${CI:-}" ] || screencapture -x "$pictures/macos-screen.png" || echo "no picture of the screen"
 kill "$opened"
 gone() { ! kill -0 "$opened" 2> /dev/null; }
 within 15 gone || fail "the application did not close"

@@ -17,5 +17,15 @@
   "sheet.created": "Créée le %1",
   "sheet.folders": "Dossiers : %1",
   "sheet.nodes": "Nœuds non fiables : %1",
-  "sheet.restore": "Avec elle et un de ces nœuds, un nouvel appareil restaure ces dossiers : %1 restore FICHIER DOSSIER. Elle ne couvre pas les clés renouvelées après sa création."
+  "sheet.restore": "Avec elle et un de ces nœuds, un nouvel appareil restaure ces dossiers : %1 restore FICHIER DOSSIER. Elle ne couvre pas les clés renouvelées après sa création.",
+  "mac.off": "%1 synchronise vos dossiers en arrière-plan, fenêtre fermée comprise. macOS le lancera à chaque ouverture de session.",
+  "mac.approval": "macOS attend votre accord : dans Réglages Système › Général › Ouverture et extensions, autorisez %1 à s'exécuter en arrière-plan.",
+  "mac.on": "La synchronisation démarre… Si rien ne vient, le journal en dit plus : ~/Library/Logs/%1.log",
+  "mac.misplaced": "Glissez d'abord %1 dans le dossier Applications, puis ouvrez-le de là.",
+  "mac.enable": "Activer la synchronisation",
+  "mac.settings": "Ouvrir les Réglages",
+  "mac.open": "Ouvrir %1",
+  "mac.sync": "Synchroniser en arrière-plan",
+  "mac.login": "Afficher dans la barre des menus à l'ouverture de session",
+  "mac.quit": "Quitter %1"
 }

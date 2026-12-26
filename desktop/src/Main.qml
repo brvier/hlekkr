@@ -6,6 +6,7 @@ import QtQuick.Layouts
 import "Model.js" as Model
 import "Requests.js" as Requests
 import "Icons.js" as Icons
+import "Notices.js" as Notices
 
 // The window: on the left what the daemon knows (its problems, the folders
 // offered to this computer, its folders, the devices of the group), on the
@@ -19,7 +20,8 @@ ApplicationWindow {
     height: 700
     minimumWidth: 720
     minimumHeight: 480
-    visible: true
+    // On a Mac, "mac" says when: not when the session starts the application.
+    visible: !mac
     title: brand.displayName
     color: theme.background
 
@@ -109,6 +111,48 @@ ApplicationWindow {
         say(tr("pair.copied"))
     }
 
+    // What the menu bar of a Mac shows, and the notifications: there the
+    // daemon has no way of its own to send them.
+    property var told: ({})
+
+    function notifyProblems() {
+        if (!mac || !daemon.online) return
+        var checked = Notices.check(told, info.problems, Date.now())
+        told = checked.memory
+        if (checked.waiting) noticeTimer.restart()
+        // Someone looking at the window sees them there.
+        if (win.visible && win.active) return
+        if (checked.fresh.length > 3) {
+            mac.notify(brand.displayName, strings.n("state.problem", checked.fresh.length))
+            return
+        }
+        checked.fresh.forEach(function (p) {
+            mac.notify(Model.problemHeading(p, win.deviceList, win.tr), Model.problemMeta(p, Date.now(), win.tr, win.fmt))
+        })
+    }
+
+    onVisibleChanged: if (mac) mac.windowShown(visible)
+    Timer { id: noticeTimer; interval: Notices.LASTS; onTriggered: win.notifyProblems() }
+    Connections {
+        target: mac
+        function onOpenRequested() {
+            win.show()
+            win.raise()
+            win.requestActivate()
+        }
+        function onFailed(error) { daemon.report(error) }
+        // The system has just started the daemon.
+        function onBackgroundChanged() { daemon.refresh() }
+    }
+    Connections {
+        target: mac ? daemon : null
+        function onChanged() {
+            mac.showState(win.syncState, win.stateText)
+            if (daemon.online) mac.updated(win.info.version || "")
+            win.notifyProblems()
+        }
+    }
+
     Timer { interval: 30000; repeat: true; running: true; onTriggered: win.now = Date.now() }
     Timer { id: flashTimer; interval: 2500; onTriggered: win.flash = "" }
     Binding { target: daemon; property: "watching"; value: win.visible }
@@ -180,6 +224,7 @@ ApplicationWindow {
                 width: Math.min(parent.width - 80, 520)
                 visible: daemon.loaded && !daemon.online
                 spacing: 10
+                readonly property bool ours: !!mac && mac.background !== "none" && mac.background !== "manual"
 
                 Glyph { Layout.alignment: Qt.AlignHCenter; name: "offline"; color: theme.faint; size: 48 }
                 Label {
@@ -188,14 +233,23 @@ ApplicationWindow {
                     text: win.tr("state.offline")
                     font.pixelSize: 18
                 }
-                // systemd starts it on Linux, launchd on a Mac.
+                // systemd starts it on Linux. On a Mac the application does,
+                // unless the person installed the launchd agent.
                 Label {
                     objectName: "offlineHelp"
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
-                    text: win.tr(Qt.platform.os === "osx" ? "desktop.offlineHelpMac" : "state.offlineHelp").arg(brand.daemon)
+                    text: parent.ours ? win.tr("mac." + mac.background).arg(mac.background === "on" ? brand.daemon : brand.displayName)
+                        : win.tr(Qt.platform.os === "osx" ? "desktop.offlineHelpMac" : "state.offlineHelp").arg(brand.daemon)
                     color: theme.dim
+                }
+                Primary {
+                    objectName: "startDaemon"
+                    Layout.alignment: Qt.AlignHCenter
+                    visible: parent.ours && (mac.background === "off" || mac.background === "approval")
+                    text: win.tr(parent.ours && mac.background === "approval" ? "mac.settings" : "mac.enable")
+                    onClicked: mac.background === "approval" ? mac.openSettings() : mac.enable()
                 }
             }
 

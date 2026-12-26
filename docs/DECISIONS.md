@@ -1452,3 +1452,31 @@ desktop application had no button.
 - Verification: `TestScanFollowsIndexOrder` (names around `/`), `TestScanRandomTrees` (random
   names, several pages, files and subtrees removed), `TestScanMemoryDoesNotFollowTheIndex` (4 MB
   at most for 40,000 entries; 24 MB with the index loaded). The simulation: 1,000 scenarios.
+
+## D66. Names that differ only by case collide only where the filesystem folds case (2026-12-26)
+
+- Seen on 2026-12-26: the Ubuntu VM `benoit-dev2` (ext4) refused 7 files of a folder that x13
+  (ext4 too) holds without trouble, `name collides with "…/Python" on a case-insensitive
+  filesystem` for `…/python`, and the folder was reported stalled. The pull compared every new
+  name with the listing of its directory in lowercase, whatever the filesystem: a name that
+  differed from a neighbour only by case was refused on Linux as well.
+- And where the filesystem does fold case (APFS, Android's shared storage), the check was never
+  reached: it ran only for a name absent from the disk, and there `lstat` finds the neighbour.
+  The entry then took the neighbour for itself: a pull deferred without end when the contents
+  differed, an index entry with no file of its own when they were the same (which the next scan
+  sends as a deletion), the neighbour put in the trash when one was a directory and the other not.
+- Choice: each pull asks the filesystem whether it folds case, by looking the mount marker up in
+  capitals. Where it does not, nothing is checked. Where it does, each element of the name is
+  looked up in the listing of its directory, before anything is done: one that is on disk in
+  another case is a visible error on the file (SPEC.md §8), and nothing is created, overwritten,
+  written into or removed there. The listings are cached for the pull and read again when they
+  do not hold the name as is.
+- Rejected: an option in the folder's configuration (one more thing to get wrong, for a property
+  the disk can answer); renaming the file that arrives (SPEC.md §8 forbids it).
+- Left as it is: ext4 directories with case folding enabled one by one (`chattr +F`) are seen as
+  case-sensitive, like the rest of their filesystem. Unicode normalization (APFS also treats `é`
+  composed and decomposed as one name) is another question.
+- Verification: `TestCaseVariantsOnCaseSensitiveFS` (both names arrive), and
+  `TestCaseCollisionOnCaseInsensitiveFS` on a `MemFS` that folds case (`FoldCase`): a file, a
+  directory and a name pair received together go into an error, the entries already there keep
+  their content, nothing goes to the trash.

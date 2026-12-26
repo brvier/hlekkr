@@ -44,6 +44,7 @@ type MemFS struct {
 	now        func() time.Time
 	faultAfter int // remaining mutating operations before a crash, 0 = never
 	changes    int64
+	fold       bool // names that differ only by case are the same entry
 }
 
 // changed gives n a new change time, as a kernel does for an inode whose
@@ -60,6 +61,31 @@ func NewMemFS(name string, now func() time.Time) *MemFS {
 	m := &MemFS{name: name, now: now}
 	m.root = m.changed(&memNode{mode: fs.ModeDir | 0o755, mtime: now(), children: map[string]*memNode{}})
 	return m
+}
+
+// FoldCase makes the filesystem case-insensitive and case-preserving, like
+// APFS or Android's shared storage: a name finds an entry that differs from
+// it only by case, and an entry keeps the case it was created with.
+func (m *MemFS) FoldCase() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.fold = true
+}
+
+// key returns the name under which dir holds base: base itself or, on a
+// case-insensitive filesystem, an entry that differs from it only by case.
+func (m *MemFS) key(dir *memNode, base string) (string, bool) {
+	if _, ok := dir.children[base]; ok {
+		return base, true
+	}
+	if m.fold {
+		for k := range dir.children {
+			if strings.EqualFold(k, base) {
+				return k, true
+			}
+		}
+	}
+	return base, false
 }
 
 // Root returns the descriptive name.
@@ -124,10 +150,11 @@ func (m *MemFS) lookup(name string, followLast bool) (*memNode, error) {
 		if !n.isDir() {
 			return nil, &fs.PathError{Op: "lookup", Path: name, Err: fs.ErrNotExist}
 		}
-		c, ok := n.children[p]
+		k, ok := m.key(n, p)
 		if !ok {
 			return nil, &fs.PathError{Op: "lookup", Path: name, Err: fs.ErrNotExist}
 		}
+		c := n.children[k]
 		if c.mode&fs.ModeSymlink != 0 && (i < len(parts)-1 || followLast) {
 			// Symlinks are never followed: the engine must not either.
 			return nil, &fs.PathError{Op: "lookup", Path: name, Err: ErrInvalidName}
@@ -259,7 +286,7 @@ func (m *MemFS) Mkdir(name string, perm fs.FileMode) error {
 	if err != nil {
 		return err
 	}
-	if _, ok := p.children[base]; ok {
+	if _, ok := m.key(p, base); ok {
 		return &fs.PathError{Op: "mkdir", Path: name, Err: fs.ErrExist}
 	}
 	m.mutate()
@@ -292,7 +319,8 @@ func (m *MemFS) Remove(name string) error {
 	if err != nil {
 		return err
 	}
-	n, ok := p.children[base]
+	k, ok := m.key(p, base)
+	n := p.children[k]
 	if !ok {
 		return &fs.PathError{Op: "remove", Path: name, Err: fs.ErrNotExist}
 	}
@@ -300,7 +328,7 @@ func (m *MemFS) Remove(name string) error {
 		return &fs.PathError{Op: "remove", Path: name, Err: errors.New("directory not empty")}
 	}
 	m.mutate()
-	delete(p.children, base)
+	delete(p.children, k)
 	return nil
 }
 
@@ -317,9 +345,9 @@ func (m *MemFS) RemoveAll(name string) error {
 		}
 		return err
 	}
-	if _, ok := p.children[base]; ok {
+	if k, ok := m.key(p, base); ok {
 		m.mutate()
-		delete(p.children, base)
+		delete(p.children, k)
 	}
 	return nil
 }
@@ -331,8 +359,9 @@ func (m *MemFS) Rename(oldname, newname string) error {
 	if err != nil {
 		return err
 	}
-	n, ok := op.children[ob]
-	if !ok {
+	okey, found := m.key(op, ob)
+	n := op.children[okey]
+	if !found {
 		return &fs.PathError{Op: "rename", Path: oldname, Err: fs.ErrNotExist}
 	}
 	np, nb, err := m.parent(newname)
@@ -342,7 +371,10 @@ func (m *MemFS) Rename(oldname, newname string) error {
 	if n.isDir() && (newname == oldname || strings.HasPrefix(newname, oldname+"/")) {
 		return &fs.PathError{Op: "rename", Path: newname, Err: ErrInvalidName}
 	}
-	if existing, ok := np.children[nb]; ok {
+	// On a case-insensitive filesystem the new name may be the old one in
+	// another case: the entry is then only renamed.
+	ek, exists := m.key(np, nb)
+	if existing := np.children[ek]; exists && existing != n {
 		if existing.isDir() != n.isDir() {
 			return &fs.PathError{Op: "rename", Path: newname, Err: fs.ErrExist}
 		}
@@ -351,7 +383,10 @@ func (m *MemFS) Rename(oldname, newname string) error {
 		}
 	}
 	m.mutate()
-	delete(op.children, ob)
+	delete(op.children, okey)
+	if exists {
+		delete(np.children, ek)
+	}
 	np.children[nb] = m.changed(n)
 	return nil
 }
@@ -363,7 +398,7 @@ func (m *MemFS) Symlink(target, name string) error {
 	if err != nil {
 		return err
 	}
-	if _, ok := p.children[base]; ok {
+	if _, ok := m.key(p, base); ok {
 		return &fs.PathError{Op: "symlink", Path: name, Err: fs.ErrExist}
 	}
 	m.mutate()
@@ -561,9 +596,12 @@ func (m *MemFS) WriteFile(name string, data []byte, mtime time.Time) error {
 	if err != nil {
 		return err
 	}
-	if c, ok := p.children[base]; ok && (c.isDir() || c.mode&fs.ModeSymlink != 0) {
+	k, ok := m.key(p, base)
+	if c := p.children[k]; ok && (c.isDir() || c.mode&fs.ModeSymlink != 0) {
 		return &fs.PathError{Op: "writefile", Path: name, Err: fs.ErrExist}
 	}
+	// An existing entry keeps its case, as on a real filesystem.
+	base = k
 	p.children[base] = m.changed(&memNode{mode: 0o644, mtime: mtime, data: bytes.Clone(data), synced: bytes.Clone(data)})
 	if p.children[base].synced == nil {
 		p.children[base].synced = []byte{}

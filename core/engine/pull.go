@@ -69,6 +69,7 @@ func (f *Folder) Pull(ctx context.Context, src BlockSource) (PullStats, error) {
 	p := &puller{f: f, ctx: ctx, src: src, stamp: f.now().UTC().Format("20060102-150405"),
 		dirs: map[string]map[string]string{}, doneNames: map[string]bool{}, syncDirs: map[string]bool{},
 		ctimes: map[string]int64{}, doneCtimes: map[string]int64{}}
+	p.foldCase = foldsCase(f.fs)
 	allowDeletes, err := f.deletionGuard(needs)
 	if err != nil {
 		return stats, err
@@ -197,9 +198,11 @@ type puller struct {
 	// syncDirs are directories whose new entries must reach the disk before
 	// the batch is written to the database.
 	syncDirs map[string]bool
-	// dirs caches directory listings, lowercased name -> exact name, to
-	// detect names that collide on case-insensitive filesystems.
-	dirs map[string]map[string]string
+	// foldCase is set when the folder's filesystem is case-insensitive;
+	// dirs then caches directory listings, lowercased name -> name on disk,
+	// to detect names that collide there.
+	foldCase bool
+	dirs     map[string]map[string]string
 }
 
 func (p *puller) flush() error {
@@ -359,6 +362,9 @@ func (p *puller) applyGlobal(name string, local *pb.FileInfo, g candidate, versi
 	if err != nil {
 		return err
 	}
+	if err := p.checkCase(name, ds.exists); err != nil {
+		return err
+	}
 	record := func() {
 		rec := proto.Clone(fi).(*pb.FileInfo)
 		rec.Version = index.Clone(version)
@@ -413,9 +419,6 @@ func (p *puller) applyGlobal(name string, local *pb.FileInfo, g candidate, versi
 			ds.exists = false
 		}
 		if !ds.exists {
-			if err := p.checkCase(name); err != nil {
-				return err
-			}
 			if err := p.f.fs.MkdirAll(name, 0o755); err != nil {
 				return err
 			}
@@ -428,8 +431,6 @@ func (p *puller) applyGlobal(name string, local *pb.FileInfo, g candidate, versi
 			if err := p.remove(name, ds); err != nil {
 				return err
 			}
-		} else if err := p.checkCase(name); err != nil {
-			return err
 		}
 		if err := p.ensureParent(name); err != nil {
 			return err
@@ -441,11 +442,6 @@ func (p *puller) applyGlobal(name string, local *pb.FileInfo, g candidate, versi
 			return err
 		}
 	default:
-		if !ds.exists {
-			if err := p.checkCase(name); err != nil {
-				return err
-			}
-		}
 		tmp, err := p.download(name, fi, g.devices)
 		if err != nil {
 			return err
@@ -608,29 +604,70 @@ func (p *puller) ensureParent(name string) error {
 	return p.f.fs.MkdirAll(dir, 0o755)
 }
 
-// checkCase refuses to create name if the directory already holds an entry
-// that differs only by case: on a case-insensitive filesystem the two would
-// be the same file (SPEC.md §8).
-func (p *puller) checkCase(name string) error {
-	dir, base := parentOf(name), path.Base(name)
-	m, ok := p.dirs[dir]
-	if !ok {
-		m = map[string]string{}
-		entries, err := p.f.fs.ReadDir(dir)
-		if err != nil && !fsys.IsNotExist(err) {
+// foldsCase reports whether fsys finds an entry under a name that differs
+// from its own only by case: the mount marker, which every folder holds, is
+// looked up in capitals.
+func foldsCase(root fsys.FS) bool {
+	upper := strings.ToUpper(brand.MountMarker)
+	if upper == brand.MountMarker {
+		return false
+	}
+	_, err := root.Lstat(upper)
+	return err == nil
+}
+
+// checkCase refuses name when, on a case-insensitive filesystem, one of its
+// elements would land on an entry that differs from it only by case: the two
+// are distinct files elsewhere and the same one here (SPEC.md §8). exists
+// says whether name itself is on disk; when it is not, its last element has
+// nothing to collide with. A case-sensitive filesystem holds both names, and
+// nothing is checked there.
+func (p *puller) checkCase(name string, exists bool) error {
+	if !p.foldCase {
+		return nil
+	}
+	parts := strings.Split(name, "/")
+	if !exists {
+		parts = parts[:len(parts)-1]
+	}
+	dir := "."
+	for _, part := range parts {
+		onDisk, err := p.diskName(dir, part)
+		if err != nil {
 			return err
 		}
-		for _, e := range entries {
-			m[strings.ToLower(e.Name())] = e.Name()
+		if onDisk != part {
+			return fmt.Errorf("name collides with %q on a case-insensitive filesystem", path.Join(dir, onDisk))
 		}
-		p.dirs[dir] = m
+		dir = path.Join(dir, part)
 	}
+	return nil
+}
+
+// diskName returns the name under which dir holds base, base itself when
+// dir holds it in no case. The listing is cached for the pull and read again
+// when it does not hold base as is: it may predate an entry made or renamed
+// since. A name it does not hold is about to be made: it goes in the cache,
+// so that the next entries of a new directory do not read its parent again.
+func (p *puller) diskName(dir, base string) (string, error) {
 	low := strings.ToLower(base)
-	if existing, ok := m[low]; ok && existing != base {
-		return fmt.Errorf("name collides with %q on a case-insensitive filesystem", path.Join(dir, existing))
+	if m, ok := p.dirs[dir]; ok && m[low] == base {
+		return base, nil
+	}
+	entries, err := p.f.fs.ReadDir(dir)
+	if err != nil && !fsys.IsNotExist(err) {
+		return "", err
+	}
+	m := make(map[string]string, len(entries))
+	for _, e := range entries {
+		m[strings.ToLower(e.Name())] = e.Name()
+	}
+	p.dirs[dir] = m
+	if onDisk, ok := m[low]; ok {
+		return onDisk, nil
 	}
 	m[low] = base
-	return nil
+	return base, nil
 }
 
 // remove takes the current disk entry out of the way: files and symlinks go

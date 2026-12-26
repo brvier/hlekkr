@@ -563,10 +563,8 @@ ApplicationWindow {
                 }
             }
 
-            Button {
+            Destructive {
                 visible: !!fv.found
-                flat: true
-                Material.foreground: theme.red
                 text: win.tr("manager.stop")
                 onClicked: {
                     var id = fv.f.id
@@ -685,10 +683,8 @@ ApplicationWindow {
             }
 
             Hint { visible: !!dv.found; text: win.tr("manager.revokeHelp"); leftPadding: 0 }
-            Button {
+            Destructive {
                 visible: !!dv.found
-                flat: true
-                Material.foreground: theme.red
                 text: win.tr("manager.revoke")
                 onClicked: {
                     var id = dv.d.id
@@ -1303,6 +1299,35 @@ ApplicationWindow {
             verticalAlignment: Text.AlignVCenter
             color: primary.enabled ? theme.accentForeground : theme.faint
             font.weight: Font.DemiBold
+        }
+    }
+
+    // Destructive: the button of what stops or removes something, drawn as
+    // macOS draws its own: a compact raised plate, its label in red.
+    component Destructive: Button {
+        id: destructive
+        flat: true
+        topInset: 0
+        bottomInset: 0
+        leftPadding: 14
+        rightPadding: 14
+        topPadding: 5
+        bottomPadding: 5
+        implicitHeight: 30
+        background: Rectangle {
+            radius: 6
+            color: destructive.down ? Qt.tint(theme.rule, Qt.alpha(theme.foreground, 0.18))
+                : destructive.hovered ? Qt.tint(theme.rule, Qt.alpha(theme.foreground, 0.08)) : theme.rule
+            border.width: destructive.visualFocus ? 2 : 1
+            border.color: destructive.visualFocus ? theme.accent : Qt.alpha(theme.foreground, 0.16)
+        }
+        contentItem: Label {
+            text: destructive.text
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            color: theme.red
+            font.pixelSize: 13
+            font.weight: Font.Medium
         }
     }
 

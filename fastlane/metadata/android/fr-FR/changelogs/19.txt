@@ -1,0 +1,1 @@
+Un fichier dont le nom ne diffère d'un autre que par les majuscules ne reste plus en attente sans fin quand le stockage du téléphone ne distingue pas la casse : il est signalé par une erreur claire, et rien de ce qui est déjà sur le téléphone n'est écrasé.

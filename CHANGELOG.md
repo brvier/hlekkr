@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file. The format foll
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.14.4] - 2026-12-26
+
+### Fixed
+- Refuse a name that differs from a neighbour only by case only where the filesystem folds case,
+  and check it there before anything is done: Linux devices receive both names (core)
+
 ## [0.14.3] - 2026-12-17
 
 ### Changed

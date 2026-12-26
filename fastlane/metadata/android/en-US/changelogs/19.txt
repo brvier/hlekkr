@@ -1,0 +1,1 @@
+A file whose name differs from another only by upper and lower case no longer waits without end when the phone's storage does not tell case apart: it gets a clear error, and nothing already on the phone is overwritten.

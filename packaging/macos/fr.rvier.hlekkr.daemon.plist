@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  launchd user agent of the daemon that the application carries (D69). It
+  stays inside the application, which registers it with the system: nothing
+  to install, and it goes with the application. launchd expands neither "~"
+  nor variables: the daemon opens its log itself.
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>fr.rvier.hlekkr.daemon</string>
+	<key>BundleProgram</key>
+	<string>Contents/MacOS/hlekkrd</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>hlekkrd</string>
+		<string>-log-file</string>
+		<string>~/Library/Logs/hlekkrd.log</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<!-- 0077, in decimal: property lists have no octal. -->
+	<key>Umask</key>
+	<integer>63</integer>
+</dict>
+</plist>

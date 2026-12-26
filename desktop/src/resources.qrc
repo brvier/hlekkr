@@ -5,6 +5,7 @@
         <file>QrCode.qml</file>
         <file>Icons.js</file>
         <file>Requests.js</file>
+        <file>Notices.js</file>
         <!-- Shared with the Omarchy panel: one model, one set of texts. -->
         <file alias="Model.js">../../shell/Model.js</file>
         <file alias="i18n/panel/fr.json">../../shell/i18n/fr.json</file>

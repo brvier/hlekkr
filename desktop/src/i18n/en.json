@@ -17,5 +17,15 @@
   "sheet.created": "Created on %1",
   "sheet.folders": "Folders: %1",
   "sheet.nodes": "Untrusted nodes: %1",
-  "sheet.restore": "With it and one of these nodes, a new device restores these folders: %1 restore FILE FOLDER. It does not cover the keys renewed after it was made."
+  "sheet.restore": "With it and one of these nodes, a new device restores these folders: %1 restore FILE FOLDER. It does not cover the keys renewed after it was made.",
+  "mac.off": "%1 synchronizes your folders in the background, even with this window closed. macOS will start it with each session.",
+  "mac.approval": "macOS is waiting for you: in System Settings › General › Login Items & Extensions, allow %1 to run in the background.",
+  "mac.on": "Synchronization is starting… If nothing comes, the log says more: ~/Library/Logs/%1.log",
+  "mac.misplaced": "First drag %1 to the Applications folder, then open it from there.",
+  "mac.enable": "Turn on synchronization",
+  "mac.settings": "Open Settings",
+  "mac.open": "Open %1",
+  "mac.sync": "Synchronize in the background",
+  "mac.login": "Show in the menu bar when the session starts",
+  "mac.quit": "Quit %1"
 }

@@ -11,6 +11,9 @@
 #include <QUrl>
 
 #include "app.h"
+#if defined(Q_OS_MACOS)
+#include "mac.h"
+#endif
 
 int main(int argc, char *argv[]) {
     // Not a QGuiApplication: the system's print dialog is a widget.
@@ -43,6 +46,7 @@ int main(int argc, char *argv[]) {
     Catalog strings(parser.value("language"));
     Theme theme;
     Daemon daemon(parser.value("socket"));
+    QObject *system = nullptr;
 
 #if defined(Q_OS_MACOS)
     // The frame of the window is the system's: it takes the palette's side,
@@ -52,10 +56,14 @@ int main(int argc, char *argv[]) {
     };
     QObject::connect(&theme, &Theme::changed, &app, frame);
     frame();
+    // Closing the window leaves the application in the menu bar.
+    Mac mac(strings);
+    system = &mac;
+    app.setQuitOnLastWindowClosed(false);
 #endif
 
     QQmlApplicationEngine engine;
-    exposeToQml(engine, &daemon, &strings, &theme, view);
+    exposeToQml(engine, &daemon, &strings, &theme, view, system);
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return 1;

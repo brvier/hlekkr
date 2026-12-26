@@ -192,3 +192,4 @@ Each event has `id` (increasing), `type`, `time`, and depending on the case `fol
 
 The daemon also sends a desktop notification (`notify-send`) for each new problem present at two
 checks in a row, and for pairings and revocations (option `-notify-command`, empty to disable).
+On macOS, the desktop application sends those of the problems (D69).

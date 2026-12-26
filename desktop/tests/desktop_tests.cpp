@@ -124,6 +124,29 @@ static void world(FakeDaemon &fake, const char *set = "") {
     }
 }
 
+// What the window sees of a Mac (mac.h), on any system.
+class FakeMac : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(QString background MEMBER background NOTIFY backgroundChanged)
+
+public:
+    Q_INVOKABLE void enable() { enabled++; }
+    Q_INVOKABLE void openSettings() { settings++; }
+    Q_INVOKABLE void updated(const QString &version) { running = version; }
+    Q_INVOKABLE void showState(const QString &state, const QString &) { shown = state; }
+    Q_INVOKABLE void notify(const QString &title, const QString &body) { notices << title + "|" + body; }
+    Q_INVOKABLE void windowShown(bool) {}
+
+    QString background = "off", running, shown;
+    QStringList notices;
+    int enabled = 0, settings = 0;
+
+signals:
+    void backgroundChanged();
+    void openRequested();
+    void failed(const QString &error);
+};
+
 class DesktopTests : public QObject {
     Q_OBJECT
 
@@ -476,6 +499,68 @@ private slots:
 #else
         QVERIFY2(command.contains("systemctl --user") && command.contains(BRAND_NAME "d"), qPrintable(command));
 #endif
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
+    }
+
+    // On a Mac: the window waits to be asked for, offers to start the daemon
+    // that the application carries, and tells the problems while it is not
+    // looked at.
+    void windowOnAMac() {
+        QTemporaryDir dir;
+        FakeDaemon fake(dir.filePath("api.sock"));
+        Catalog strings("fr");
+        Theme theme(dir.path());
+        Daemon daemon(dir.filePath("api.sock"));
+        FakeMac mac;
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&warnings](const QList<QQmlError> &list) {
+            for (const QQmlError &warning : list)
+                warnings << warning.toString();
+        });
+        exposeToQml(engine, &daemon, &strings, &theme, {}, &mac);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QCOMPARE(engine.rootObjects().size(), 1);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+        QVERIFY(window);
+        QTRY_VERIFY(daemon.loaded());
+        QVERIFY(!window->isVisible());
+        QCOMPARE(mac.shown, QString("offline"));
+
+        emit mac.openRequested();
+        QTRY_VERIFY(window->isVisible());
+        QObject *help = window->findChild<QObject *>("offlineHelp"), *start = window->findChild<QObject *>("startDaemon");
+        QVERIFY(help && start);
+        const QString grabs = qEnvironmentVariable("GRAB_DIR");
+        for (const char *background : {"off", "approval", "on", "misplaced"}) {
+            mac.background = background;
+            emit mac.backgroundChanged();
+            const bool asks = mac.background == "off" || mac.background == "approval";
+            QCOMPARE(start->property("visible").toBool(), asks);
+            const QString text = help->property("text").toString();
+            QVERIFY2(!text.contains("mac.") && !text.contains("%1") && !text.contains("launchctl"), qPrintable(text));
+            QTest::qWait(100);
+            if (!grabs.isEmpty() && QDir().mkpath(grabs))
+                QVERIFY(window->grabWindow().save(grabs + "/mac-" + background + ".png"));
+            if (asks)
+                QVERIFY(QMetaObject::invokeMethod(start, "clicked"));
+        }
+        QCOMPARE(mac.enabled, 1);
+        QCOMPARE(mac.settings, 1);
+
+        // The daemon answers, with problems: told once they have lasted, and
+        // in one word when there are many.
+        window->hide();
+        world(fake);
+        daemon.refresh();
+        QTRY_COMPARE(mac.shown, QString("problem"));
+        QVERIFY(!mac.running.isEmpty());
+        QVERIFY(mac.notices.isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(!mac.notices.isEmpty(), 8000);
+        const int problems = daemon.overview().value("status").toObject().value("problems").toArray().size();
+        QCOMPARE(mac.notices.size(), problems > 3 ? 1 : problems);
+        QVERIFY2(!mac.notices.join("").contains("%1"), qPrintable(mac.notices.join("\n")));
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
     }
 };

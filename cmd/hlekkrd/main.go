@@ -29,6 +29,7 @@ func main() {
 	protoRange := flag.String("protocol-range", "", "advertised protocol versions MIN-MAX (compatibility tests only)")
 	hubCheck := flag.Duration("hub-check-interval", node.DefaultHubCheckInterval, "how often a hub checks its public address")
 	journal := flag.String("journal-socket", journalSocket, "journald socket, used when running under systemd (empty: log to stderr)")
+	logFile := flag.String("log-file", "", "file to log to, \"~/\" being the home directory (empty: standard error)")
 	flag.Parse()
 	if *version {
 		fmt.Println(brand.DaemonName, brand.Version)
@@ -39,7 +40,17 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
-	var handler slog.Handler = slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl})
+	out := os.Stderr
+	if *logFile != "" {
+		f, err := openLog(*logFile)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "log-file:", err)
+			os.Exit(2)
+		}
+		defer f.Close()
+		out = f
+	}
+	var handler slog.Handler = slog.NewTextHandler(out, &slog.HandlerOptions{Level: lvl})
 	if jh := newJournalHandler(lvl, *journal); jh != nil {
 		handler = jh
 	}

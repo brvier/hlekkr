@@ -54,6 +54,9 @@ and the Qt Project's account of each module go with them in the application
 (`packaging/macos/licenses`), and the libraries stay replaceable files. A build for Windows would
 do the same.
 
+On macOS the application also links the system's AppKit, ServiceManagement and UserNotifications
+frameworks, for the daemon it carries, the menu bar and the notifications (D69).
+
 Nothing else: no icon font (the icons are drawn), no QR code library (the daemon sends the
 matrix), no HTTP library (one request per connection on the local socket). The way it follows
 the Omarchy theme is adapted from Omacut, under its MIT license: `desktop/THIRD-PARTY.md`.

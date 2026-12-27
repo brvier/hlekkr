@@ -4,10 +4,6 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 
-#ifdef Q_OS_UNIX
-#include <unistd.h>
-#endif
-
 Request::Request(const QString &socket, const QByteArray &method, const QString &path, const QByteArray &body,
                  bool stream, QObject *parent)
     : QObject(parent), m_stream(stream) {
@@ -79,19 +75,14 @@ Daemon::Daemon(const QString &socket, QObject *parent)
 
 QString Daemon::defaultSocket() {
     QString directory = qEnvironmentVariable("XDG_RUNTIME_DIR");
-#if defined(Q_OS_MACOS)
-    // As the daemon does (core/config): macOS has no runtime directory and
-    // clears its temporary ones, so the socket is in the state directory.
     if (directory.isEmpty()) {
+        // As the daemon does (core/config): never use a shared temporary
+        // directory, which another local user could pre-create.
         QString state = qEnvironmentVariable("XDG_STATE_HOME");
         if (!QDir::isAbsolutePath(state))
             state = QDir::homePath() + "/.local/state";
         directory = state + "/" BRAND_NAME;
     }
-#elif defined(Q_OS_UNIX)
-    if (directory.isEmpty())
-        directory = QDir::tempPath() + "/" BRAND_NAME "-" + QString::number(getuid());
-#endif
     return directory + "/" BRAND_NAME ".sock";
 }
 

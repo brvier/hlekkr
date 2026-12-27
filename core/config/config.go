@@ -418,16 +418,12 @@ func DefaultPaths() Paths {
 }
 
 // socketDir is where the local API socket goes: the session's runtime
-// directory. Without one, a directory of the user's own among the temporary
-// files; except on macOS, which has no runtime directory and clears old
-// files out of the temporary ones, the socket of a running daemon included:
-// the state directory there.
-func socketDir(goos, runtimeDir, state string) string {
-	switch {
-	case runtimeDir != "":
+// directory. Without one, the state directory is used on every system. A
+// shared temporary directory is deliberately avoided: another local user
+// could pre-create it and substitute a socket there.
+func socketDir(_ string, runtimeDir, state string) string {
+	if runtimeDir != "" {
 		return runtimeDir
-	case goos == "darwin":
-		return state
 	}
-	return filepath.Join(os.TempDir(), fmt.Sprintf("%s-%d", brand.Name, os.Getuid()))
+	return state
 }

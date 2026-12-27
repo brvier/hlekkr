@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"time"
 
@@ -517,9 +518,31 @@ func nonNil[T any](s []T) []T {
 
 // ---------------------------------------------------------------- server
 
+// prepareSocketDir creates the socket's parent directory and refuses an
+// existing directory that group or other users can access. The fallback
+// socket location is the user's state directory, never a shared temporary
+// directory.
+func prepareSocketDir(socket string) error {
+	dir := filepath.Dir(socket)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	st, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if !st.IsDir() {
+		return fmt.Errorf("socket parent %s is not a directory", dir)
+	}
+	if runtime.GOOS != "windows" && st.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("socket parent %s is accessible by group or other users", dir)
+	}
+	return nil
+}
+
 // Serve listens on a Unix socket (mode 0600) until ctx ends.
 func Serve(ctx context.Context, n *node.Node, socket string) error {
-	if err := os.MkdirAll(filepath.Dir(socket), 0o700); err != nil {
+	if err := prepareSocketDir(socket); err != nil {
 		return err
 	}
 	if err := removeStaleSocket(socket); err != nil {

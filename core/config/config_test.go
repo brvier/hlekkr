@@ -123,11 +123,12 @@ func TestSocketDir(t *testing.T) {
 	if got := socketDir("darwin", "/run/user/1000", state); got != "/run/user/1000" {
 		t.Errorf("macOS, with a runtime directory asked for: %q", got)
 	}
-	// macOS clears its temporary directories: the socket stays out of them.
+	// Without a runtime directory, every system uses the user's state
+	// directory rather than a shared temporary directory.
 	if got := socketDir("darwin", "", state); got != state {
 		t.Errorf("macOS: %q", got)
 	}
-	if got := socketDir("linux", "", state); got == state || !strings.HasPrefix(got, os.TempDir()) {
+	if got := socketDir("linux", "", state); got != state {
 		t.Errorf("linux, without a runtime directory: %q", got)
 	}
 }

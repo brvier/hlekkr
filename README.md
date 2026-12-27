@@ -119,8 +119,8 @@ and `~/.local/state/hlekkr`. What differs:
 - The binaries are signed by nobody. Fetched with `curl` they carry no mark; a browser marks what it
   downloads, and macOS may then refuse to run it until `xattr -d com.apple.quarantine hlekkrd
   hlekkrctl`.
-- The local API's socket is `~/.local/state/hlekkr/hlekkr.sock`: macOS has no runtime directory and
-  clears its temporary ones.
+- The local API's socket is `~/.local/state/hlekkr/hlekkr.sock` when no runtime directory is
+  available (always on macOS); shared temporary directories are not used for the fallback.
 - File changes come from FSEvents, one watch for a whole folder whatever its size.
 - Applications on a Mac often write accented names in the decomposed form of Unicode: they are
   synchronized under the composed form, and keep on the disk the name they have. Elsewhere such a

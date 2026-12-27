@@ -197,8 +197,9 @@ that changes a file adds what the file held before; a device that applies an ent
 list. A device that does not know the field relays it unchanged.
 
 A received entry is checked (`engine.ValidateRemote`): valid name outside the reserved directory,
-size consistent with the blocks, 32-byte hashes, at most 64 ancestors of 32 bytes. An invalid
-entry is rejected with the `remote-entry-rejected` event; it does not interrupt the session.
+a version vector sorted by strictly increasing id with non-zero values, size consistent with the
+blocks, 32-byte hashes, at most 64 ancestors of 32 bytes. An invalid entry is rejected with the
+`remote-entry-rejected` event; it does not interrupt the session.
 `invalid = true` marks a local modification of a receive-only folder: it is never applied by the
 others.
 
@@ -242,9 +243,11 @@ can be monitored from the others (`DECISIONS.md` D38).
   itself, with `last` brought back to `generated`, then to the recipient's time, when later. A
   relayed list carries the contacts kept, with their dates. An older version ignores the field.
 - Reception: ignored if `device` is the recipient or a device unknown to it, if the sender is
-  untrusted and `device` is not the sender itself, or if it is not more recent than the last one
-  kept for `device`. Otherwise it replaces the previous one and is relayed to the connected
-  trusted devices, except the sender and `device`.
+  untrusted and `device` is not the sender itself, if `generated` is more than five minutes ahead
+  of the recipient's clock, or if it is not more recent than the last one kept for `device`. A
+  smaller future date is brought back to the reception time; storage and relay use that bounded
+  date. Otherwise the report replaces the previous one and is relayed to the connected trusted
+  devices, except the sender and `device`.
 - `Problem{level, kind, folder, device, name, message, since, dismissable}`: `level` is
   `warning` or `error` (any other value: `warning`); `kind` matches `[a-z][a-z0-9-]{0,63}` and
   `device` is empty or a `DeviceID`, otherwise the problem is discarded. At most 200 problems per

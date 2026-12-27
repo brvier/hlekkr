@@ -1,16 +1,17 @@
 # Local API
 
-The daemon exposes an HTTP/JSON API on a Unix socket, `$XDG_RUNTIME_DIR/hlekkr.sock`
-(`~/.local/state/hlekkr/hlekkr.sock` on macOS, which has no runtime directory), with permissions
-`0600`: only the user who runs the daemon has access to it. There is no further authentication; no
-API listens on the network.
+The daemon exposes an HTTP/JSON API on a Unix socket, `$XDG_RUNTIME_DIR/hlekkr.sock` when that
+variable is set, and otherwise `~/.local/state/hlekkr/hlekkr.sock`. The fallback never uses a shared
+temporary directory, and the socket's parent directory must not be accessible by group or other
+users. The socket has permissions `0600`: only the user who runs the daemon has access to it. There
+is no further authentication; no API listens on the network.
 
 `hlekkrctl` is its client, and `hlekkrctl --json …` prints the responses as they are. The
 Omarchy panel uses it this way; the Android app calls the same routes through `mobile.Call`
 without going through a socket.
 
 ```sh
-curl --unix-socket "$XDG_RUNTIME_DIR/hlekkr.sock" http://x/status
+curl --unix-socket "${XDG_RUNTIME_DIR:-$HOME/.local/state/hlekkr}/hlekkr.sock" http://x/status
 ```
 
 On failure, the response has a 4xx or 5xx code and the body `{"error": "…"}`:

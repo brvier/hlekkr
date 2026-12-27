@@ -52,6 +52,14 @@ func TestJournalHandler(t *testing.T) {
 	}
 }
 
+func TestNotifierRejectsBlankCommand(t *testing.T) {
+	for _, command := range []string{"", "   ", "\t\n"} {
+		if nt := newNotifier(command, slog.New(slog.DiscardHandler)); nt != nil {
+			t.Fatalf("blank command %q created a notifier", command)
+		}
+	}
+}
+
 func TestNotifierNotifiesNewProblemsOnce(t *testing.T) {
 	dir := t.TempDir()
 	out := filepath.Join(dir, "sent")

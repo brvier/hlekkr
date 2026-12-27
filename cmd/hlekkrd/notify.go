@@ -31,10 +31,11 @@ func problemKey(p node.Problem) string {
 }
 
 func newNotifier(command string, log *slog.Logger) *notifier {
-	if command == "" {
+	fields := strings.Fields(command)
+	if len(fields) == 0 {
 		return nil
 	}
-	if _, err := exec.LookPath(strings.Fields(command)[0]); err != nil {
+	if _, err := exec.LookPath(fields[0]); err != nil {
 		log.Info("desktop notifications disabled", "command", command, "err", err)
 		return nil
 	}

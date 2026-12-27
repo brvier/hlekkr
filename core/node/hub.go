@@ -9,13 +9,13 @@ import (
 	"net/netip"
 	"os/exec"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"hlekkr/core/config"
 	"hlekkr/core/identity"
 	"hlekkr/core/model"
+	"hlekkr/core/pairing"
 	"hlekkr/core/transport"
 )
 
@@ -88,14 +88,8 @@ func isLocalAddress(addr string) bool {
 }
 
 // validAddress accepts "host:port" with a usable port and a short host.
-func validAddress(a string) bool {
-	host, port, err := net.SplitHostPort(a)
-	if err != nil || host == "" || len(a) > 255 {
-		return false
-	}
-	p, err := strconv.Atoi(port)
-	return err == nil && p > 0 && p < 65536
-}
+// Public advertisements keep their historical 255-byte limit.
+func validAddress(a string) bool { return len(a) <= 255 && pairing.ValidAddress(a) == nil }
 
 // advertise is what this device says of itself in every cluster
 // configuration: its public address, and whether it is a hub.

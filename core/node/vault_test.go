@@ -17,6 +17,23 @@ import (
 	"hlekkr/core/protocol/pb"
 )
 
+func TestRestoreFolderName(t *testing.T) {
+	for _, tc := range []struct {
+		label string
+		index int
+		want  string
+	}{
+		{"Documents", 0, "Documents"},
+		{"", 0, "folder-1"},
+		{"../escape", 1, "folder-2"},
+		{".", 2, "folder-3"},
+	} {
+		if got := restoreFolderName(tc.label, tc.index); got != tc.want {
+			t.Errorf("restoreFolderName(%q, %d) = %q, want %q", tc.label, tc.index, got, tc.want)
+		}
+	}
+}
+
 // TestUntrustedNode: a trusted device shares a folder with an untrusted
 // node, which keeps it as a vault without a readable byte; a new device
 // restores it bit for bit from the recovery sheet and the node alone, and

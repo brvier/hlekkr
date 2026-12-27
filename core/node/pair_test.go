@@ -295,6 +295,57 @@ func TestRevokedIssuer(t *testing.T) {
 	}
 }
 
+func TestCheckGrantRejectsInvalidTrust(t *testing.T) {
+	n := newTestNode(t, "alpha")
+	if err := n.checkGrant(model.Trust(99), nil); err == nil {
+		t.Fatal("invalid trust level accepted")
+	}
+}
+
+func TestAcceptPeerRejectsRevokedKnownDevice(t *testing.T) {
+	a, b := newTestNode(t, "alpha"), newTestNode(t, "beta")
+	knows(t, a, b, "", false)
+	if !a.Model().IsKnown(b.ID()) {
+		t.Fatal("test peer is not known")
+	}
+	st, err := a.group.Revoke(a.id, b.ID(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.group.Record(st)
+	if !a.group.Revoked(b.ID()) {
+		t.Fatal("test peer was not marked revoked")
+	}
+	if err := a.acceptPeer(transport.Peer{ID: b.ID(), Name: b.Name()}); err == nil {
+		t.Fatal("a known peer marked revoked was accepted")
+	}
+}
+
+func TestRevokedPeerCannotConnect(t *testing.T) {
+	a, b := newTestNode(t, "alpha"), newTestNode(t, "beta")
+	knows(t, a, b, "", false)
+	st, err := a.group.Revoke(a.id, b.ID(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.group.Record(st)
+
+	raw, err := net.Dial("tcp", a.ListenAddrs()[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, err := transport.Connect(ctx, raw, transport.Options{Identity: b.id, Name: b.Name()}, a.ID())
+	if c != nil {
+		c.Close()
+	}
+	if !errors.Is(err, transport.ErrRejected) {
+		t.Fatalf("revoked peer connection error = %v, want transport.ErrRejected", err)
+	}
+}
+
 // TestBatchEffectsAfterFixedPoint: a device that one batch announces and
 // revokes is never added, also when the revoker is introduced by the same
 // batch, and a device of the configuration that the registry holds revoked

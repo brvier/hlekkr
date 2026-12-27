@@ -110,14 +110,20 @@ func (n *Node) CreatePairing(kind pairing.Kind, g pairing.Grant) (PairingOffer, 
 	if len(addrs) == 0 {
 		return PairingOffer{}, errors.New("this device does not listen on the network: the other device cannot reach it (set device.listen)")
 	}
+	// Validate with a placeholder of the same encoded size before creating
+	// a token, so an invalid address list has no side effect.
+	p := pairing.Payload{Kind: kind, ID: n.id.ID, Token: make([]byte, pairing.TokenSize), Addresses: addrs}
+	if kind == pairing.KindPair {
+		p.Hubs = n.hubAddresses()
+	}
+	if err := p.Validate(); err != nil {
+		return PairingOffer{}, err
+	}
 	token, expires, err := n.tokens.Create(kind, g)
 	if err != nil {
 		return PairingOffer{}, err
 	}
-	p := pairing.Payload{Kind: kind, ID: n.id.ID, Token: token, Addresses: addrs}
-	if kind == pairing.KindPair {
-		p.Hubs = n.hubAddresses()
-	}
+	p.Token = token
 	s := p.String()
 	q, err := pairing.EncodeQR(s)
 	if err != nil {
@@ -551,7 +557,10 @@ func (n *Node) pairingFound(id identity.DeviceID, addr string) {
 
 // checkGrant validates the folders granted to a new device. An untrusted
 // device gets them sealed (SPEC.md §14); a vault is never granted.
-func (n *Node) checkGrant(_ model.Trust, folders []string) error {
+func (n *Node) checkGrant(trust model.Trust, folders []string) error {
+	if trust != model.Trusted && trust != model.Untrusted {
+		return fmt.Errorf("unknown trust level %d", trust)
+	}
 	for _, f := range folders {
 		r, err := n.runner(f)
 		if err != nil {

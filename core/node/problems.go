@@ -42,6 +42,10 @@ const (
 	// did not change: its date tells the others when its device was there,
 	// and connected to the devices it lists as connected.
 	reportRefresh = time.Hour
+	// maxReportClockSkew bounds a peer clock that is ahead of this node.
+	// Later reports are rejected; a small skew is brought back to now so it
+	// cannot freeze the report stream.
+	maxReportClockSkew = 5 * time.Minute
 
 	maxReportProblems = 200
 	maxProblemMessage = 1024
@@ -109,6 +113,12 @@ func (n *Node) refreshReport() {
 	}{problems, contacts})
 	now := n.now()
 	n.mu.Lock()
+	if time.Unix(0, n.ownGenerated).After(now.Add(maxReportClockSkew)) {
+		// A persisted or previously corrupted future date must not pin all
+		// subsequent reports beyond the peers' accepted skew.
+		n.ownGenerated = now.Add(-time.Nanosecond).UnixNano()
+		n.own = nil
+	}
 	age := now.Sub(time.Unix(0, n.ownGenerated))
 	if n.own != nil && bytes.Equal(key, n.ownKey) && age >= 0 && age < reportRefresh {
 		n.mu.Unlock()
@@ -279,15 +289,18 @@ func (n *Node) sendReports(peer identity.DeviceID, s *protocol.Session) {
 	if d, ok := n.model.Device(peer); !ok || d.Trust != model.Trusted {
 		return
 	}
+	keepRemote := n.canKeepProblemReports()
 	n.mu.Lock()
 	var reports []*pb.ProblemReport
 	if n.own != nil {
 		reports = append(reports, proto.CloneOf(n.own))
 	}
-	for id, r := range n.remote {
-		if id != peer {
-			reports = append(reports, &pb.ProblemReport{Device: bytes.Clone(id[:]), Generated: r.Generated.UnixNano(),
-				Problems: problemsToPB(r.Problems), Contacts: contactsToPB(r.Contacts)})
+	if keepRemote {
+		for id, r := range n.remote {
+			if id != peer {
+				reports = append(reports, &pb.ProblemReport{Device: bytes.Clone(id[:]), Generated: r.Generated.UnixNano(),
+					Problems: problemsToPB(r.Problems), Contacts: contactsToPB(r.Contacts)})
+			}
 		}
 	}
 	n.mu.Unlock()
@@ -298,9 +311,32 @@ func (n *Node) sendReports(peer identity.DeviceID, s *protocol.Session) {
 	}
 }
 
+// boundReportGenerated applies the report clock policy at reception and when
+// loading persisted state. The boolean is false for a date too far ahead.
+func boundReportGenerated(generated, now time.Time) (time.Time, bool) {
+	if generated.After(now.Add(maxReportClockSkew)) {
+		return time.Time{}, false
+	}
+	if generated.After(now) {
+		generated = now
+	}
+	return generated, true
+}
+
+// canKeepProblemReports reports whether this node may keep and relay other
+// devices' problem lists. An untrusted node only sends its own list; callers
+// must invoke this without holding n.mu because hasVaults takes a config
+// snapshot.
+func (n *Node) canKeepProblemReports() bool {
+	return !n.selfUntrusted() && !n.hasVaults()
+}
+
 // receiveReport keeps a newer list of a known device and relays it. An
 // untrusted device may only send its own.
 func (n *Node) receiveReport(from identity.DeviceID, r *pb.ProblemReport) {
+	if !n.canKeepProblemReports() || r == nil {
+		return
+	}
 	if len(r.Device) != len(identity.DeviceID{}) {
 		return
 	}
@@ -309,8 +345,12 @@ func (n *Node) receiveReport(from identity.DeviceID, r *pb.ProblemReport) {
 	if origin == n.id.ID || !ok || !n.model.IsKnown(origin) || (sender.Trust != model.Trusted && origin != from) {
 		return
 	}
-	problems := problemsFromPB(r.Problems)
 	generated, now := time.Unix(0, r.Generated), n.now()
+	generated, ok = boundReportGenerated(generated, now)
+	if !ok {
+		return
+	}
+	problems := problemsFromPB(r.Problems)
 	// The contacts of an untrusted node are left out: it could make a
 	// device look present.
 	contacts := map[string]time.Time{}
@@ -326,7 +366,7 @@ func (n *Node) receiveReport(from identity.DeviceID, r *pb.ProblemReport) {
 	n.mu.Unlock()
 	n.saveState()
 	// Relayed as checked here, not as received.
-	n.broadcast(&pb.ProblemReport{Device: bytes.Clone(origin[:]), Generated: r.Generated, Problems: problemsToPB(problems),
+	n.broadcast(&pb.ProblemReport{Device: bytes.Clone(origin[:]), Generated: generated.UnixNano(), Problems: problemsToPB(problems),
 		Contacts: contactsToPB(contacts)}, from)
 	n.publish(model.Event{Type: "remote-problems", Device: origin.String(),
 		Message: fmt.Sprintf("%d problems reported", len(problems))})
@@ -335,6 +375,12 @@ func (n *Node) receiveReport(from identity.DeviceID, r *pb.ProblemReport) {
 // receiveDismiss forgets notices at a trusted device's request, or passes
 // the request on to the device it is for, when connected to it.
 func (n *Node) receiveDismiss(from identity.DeviceID, d *pb.DismissProblems) {
+	if !n.canKeepProblemReports() || d == nil {
+		return
+	}
+	if len(d.Target) != 0 && len(d.Target) != len(identity.DeviceID{}) {
+		return
+	}
 	if dev, ok := n.model.Device(from); !ok || dev.Trust != model.Trusted {
 		return
 	}
@@ -414,6 +460,9 @@ func sameProblem(p Problem) string {
 // this device, those already listed (a device absent for all, say), and the
 // absence of a device that present says was seen in time.
 func (n *Node) remoteProblems(local []Problem, present map[string]bool) []Problem {
+	if !n.canKeepProblemReports() {
+		return nil
+	}
 	seen := map[string]bool{}
 	for _, p := range local {
 		if shared(p) {
@@ -502,6 +551,9 @@ var kindPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
 func problemsFromPB(ps []*pb.Problem) []Problem {
 	out := []Problem{}
 	for _, q := range ps {
+		if q == nil {
+			continue
+		}
 		if len(out) == maxReportProblems {
 			break
 		}

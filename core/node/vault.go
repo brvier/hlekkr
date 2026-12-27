@@ -386,6 +386,16 @@ type RestoreResult struct {
 	Nodes   []string          `json:"nodes"`
 }
 
+// restoreFolderName chooses a safe directory name for a restored folder.
+// An absent or unsafe label gets a neutral name: using the folder ID here
+// would make the existence of a same-named directory an oracle.
+func restoreFolderName(label string, index int) string {
+	if label == "" || label == "." || label == ".." || strings.ContainsAny(label, `/\`) {
+		return fmt.Sprintf("folder-%d", index+1)
+	}
+	return label
+}
+
 // Restore starts restoring the folders of a recovery sheet into dir, one
 // empty directory per folder, from the untrusted nodes it lists (SPEC.md
 // §14). The files arrive as the nodes send them.
@@ -400,14 +410,16 @@ func (n *Node) Restore(text, dir string) (RestoreResult, error) {
 	}
 	cfg := n.Config()
 	res := RestoreResult{Folders: map[string]string{}}
-	for _, f := range sheet.Folders {
+	usedNames := map[string]bool{}
+	for i, f := range sheet.Folders {
 		if _, exists := cfg.Folder(f.Id); exists {
 			return RestoreResult{}, fmt.Errorf("folder %s already exists on this device", f.Id)
 		}
-		name := f.Label
-		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
-			name = f.Id
+		name := restoreFolderName(f.Label, i)
+		if usedNames[name] {
+			return RestoreResult{}, fmt.Errorf("duplicate restore directory %q", name)
 		}
+		usedNames[name] = true
 		target := filepath.Join(base, name)
 		if err := emptyOrAbsent(target); err != nil {
 			return RestoreResult{}, err

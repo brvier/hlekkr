@@ -68,7 +68,13 @@ func (n *Node) acceptLoop(ln net.Listener) {
 			raw.Close()
 			continue
 		}
-		go n.handleIncoming(raw, release)
+		// The handler can start session goroutines through startSession.
+		// Keep it in the same WaitGroup so Stop waits for that whole tree.
+		n.wg.Add(1)
+		go func() {
+			defer n.wg.Done()
+			n.handleIncoming(raw, release)
+		}()
 	}
 }
 
@@ -109,7 +115,15 @@ func (n *Node) handleIncoming(raw net.Conn, release func()) {
 // acceptPeer is called with an authenticated client, before this device
 // reveals anything about itself.
 func (n *Node) acceptPeer(p transport.Peer) error {
-	if n.model.IsKnown(p.ID) || p.ID == n.id.ID || n.redeeming(p.ID) {
+	// A new pairing explicitly reintroduces a device; otherwise a revocation
+	// in the group registry wins over a stale model entry.
+	if p.ID == n.id.ID || n.redeeming(p.ID) {
+		return nil
+	}
+	if n.group.Revoked(p.ID) {
+		return errors.New("revoked device")
+	}
+	if n.model.IsKnown(p.ID) {
 		return nil
 	}
 	outdated := false
@@ -128,9 +142,10 @@ func (n *Node) acceptPeer(p transport.Peer) error {
 	}
 	n.mu.Lock()
 	last := n.rejected[p.ID]
-	report := n.now().Sub(last) > 10*time.Minute
+	report := n.now().Sub(last) > rejectedTTL
 	if report {
 		n.rejected[p.ID] = n.now()
+		trimMap(n.rejected, maxRejectedPeers)
 	}
 	n.mu.Unlock()
 	switch {
@@ -152,6 +167,7 @@ func (n *Node) connectionFailed(addr string, err error) {
 		n.mu.Lock()
 		first := n.incompat[ie.Peer.ID] == ""
 		n.incompat[ie.Peer.ID] = msg
+		trimMap(n.incompat, maxIncompatiblePeers)
 		n.mu.Unlock()
 		if first {
 			n.publish(model.Event{Type: "protocol-incompatible", Device: ie.Peer.ID.String(), Message: msg})
@@ -201,8 +217,55 @@ func (n *Node) kickDialer(id identity.DeviceID) {
 	}
 }
 
-// discoveredTTL is how long an address found on the LAN is tried.
-const discoveredTTL = 15 * time.Minute
+const (
+	// discoveredTTL is how long an address found on the LAN is tried.
+	discoveredTTL = 15 * time.Minute
+	// rejectedTTL is also the interval between reports for an unknown peer.
+	rejectedTTL = 10 * time.Minute
+
+	maxRejectedPeers       = 256
+	maxIncompatiblePeers   = 256
+	maxDiscoveredPeers     = 256
+	maxDiscoveredAddresses = 64
+)
+
+// trimMap bounds an ephemeral map. Entries are hints, not authoritative
+// state, so evicting an arbitrary one is preferable to unbounded growth.
+func trimMap[K comparable, V any](m map[K]V, max int) {
+	for len(m) > max {
+		for k := range m {
+			delete(m, k)
+			break
+		}
+	}
+}
+
+// pruneConnectionMaps removes expired hints and enforces the same bounds
+// during housekeeping. It is called without n.mu held.
+func (n *Node) pruneConnectionMaps() {
+	now := n.now()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for id, at := range n.rejected {
+		if now.Sub(at) >= rejectedTTL {
+			delete(n.rejected, id)
+		}
+	}
+	trimMap(n.rejected, maxRejectedPeers)
+	trimMap(n.incompat, maxIncompatiblePeers)
+	for id, addresses := range n.discovered {
+		for addr, seen := range addresses {
+			if now.Sub(seen) >= discoveredTTL {
+				delete(addresses, addr)
+			}
+		}
+		trimMap(addresses, maxDiscoveredAddresses)
+		if len(addresses) == 0 {
+			delete(n.discovered, id)
+		}
+	}
+	trimMap(n.discovered, maxDiscoveredPeers)
+}
 
 // peerAddresses lists the addresses to try, in order: configured ones, then
 // those found by local discovery (SPEC.md §6).
@@ -238,6 +301,8 @@ func (n *Node) deviceFound(id identity.DeviceID, addr string) {
 	}
 	_, had := m[addr]
 	m[addr] = n.now()
+	trimMap(m, maxDiscoveredAddresses)
+	trimMap(n.discovered, maxDiscoveredPeers)
 	firstPeer := !n.lanPeer
 	n.lanPeer = true
 	a, announces := n.disc.(*discovery.Announcer)

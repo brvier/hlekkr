@@ -853,9 +853,18 @@ func (n *Node) loadState() {
 	if md := p.MobileData; md != nil {
 		n.mobile.month, n.mobile.used = md.Month, md.Used
 	}
-	for s, r := range p.Remote {
-		if id, err := identity.ParseDeviceID(s); err == nil && r != nil {
-			n.remote[id] = r
+	if n.canKeepProblemReports() {
+		now := n.now()
+		for s, r := range p.Remote {
+			if id, err := identity.ParseDeviceID(s); err == nil && r != nil {
+				generated, ok := boundReportGenerated(r.Generated, now)
+				if !ok {
+					delete(n.remote, id)
+					continue
+				}
+				r.Generated = generated
+				n.remote[id] = r
+			}
 		}
 	}
 	n.ownGenerated = p.ReportGenerated
@@ -927,6 +936,7 @@ func (n *Node) housekeeping() {
 		case <-n.ctx.Done():
 			return
 		case <-t.C:
+			n.pruneConnectionMaps()
 			n.saveState()
 		}
 	}

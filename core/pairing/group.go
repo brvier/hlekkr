@@ -532,8 +532,9 @@ func (g *Group) Marshal() ([]byte, error) {
 	return json.MarshalIndent(s, "", "  ")
 }
 
-// Unmarshal loads a registry written by Marshal. The statements were verified
-// when they were accepted; only their structure is checked again.
+// Unmarshal loads a registry written by Marshal. Statement structure and
+// signatures are checked again with the reloaded keys; trust is evaluated by
+// the node when the statements are applied.
 func (g *Group) Unmarshal(b []byte) error {
 	var s stored
 	if err := json.Unmarshal(b, &s); err != nil {
@@ -555,6 +556,15 @@ func (g *Group) Unmarshal(b []byte) error {
 		st, err := Decode(&pb.SignedStatement{Body: ss.Body, SigEd25519: ss.Ed, SigMldsa: ss.ML})
 		if err != nil {
 			errs = append(errs, err)
+			continue
+		}
+		keys, ok := g.Keys(st.Issuer)
+		if !ok {
+			errs = append(errs, fmt.Errorf("group registry: statement issuer %s has no keys", st.Issuer.Short()))
+			continue
+		}
+		if err := st.Verify(keys); err != nil {
+			errs = append(errs, fmt.Errorf("group registry: statement signature: %w", err))
 			continue
 		}
 		g.mu.Lock()

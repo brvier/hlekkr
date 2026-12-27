@@ -2,6 +2,7 @@ package pairing
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -62,6 +63,32 @@ func TestPayloadRejects(t *testing.T) {
 		if _, err := Parse(s); err == nil {
 			t.Errorf("%s: accepted %s", name, s)
 		}
+	}
+}
+
+func TestValidAddress(t *testing.T) {
+	for _, address := range []string{"192.168.1.10:22100", "[fe80::1%eth0]:22100", "home.example.net:22100", "host:00080"} {
+		if err := ValidAddress(address); err != nil {
+			t.Errorf("valid address %q rejected: %v", address, err)
+		}
+	}
+	for _, address := range []string{"host:abc", "a,b:80", "host:0", "host:65536", "host:80\n", "host: 80", "host:+80"} {
+		if err := ValidAddress(address); err == nil {
+			t.Errorf("invalid address %q accepted", address)
+		}
+	}
+}
+
+func TestPayloadValidateRejectsOversized(t *testing.T) {
+	p := Payload{Kind: KindPair, ID: newID(t).ID, Token: bytes.Repeat([]byte{1}, TokenSize), Addresses: make([]string, maxAddresses)}
+	for i := range p.Addresses {
+		p.Addresses[i] = strings.Repeat("a", 240) + ":80"
+	}
+	if err := p.Validate(); err == nil {
+		t.Fatal("oversized payload accepted by Validate")
+	}
+	if _, err := Parse(p.String()); err == nil {
+		t.Fatal("oversized payload accepted by Parse")
 	}
 }
 
@@ -507,6 +534,39 @@ func TestQRDecodes(t *testing.T) {
 	}
 	if got := strings.TrimSpace(string(out)); got != text {
 		t.Fatalf("decoded %q, want %q", got, text)
+	}
+}
+
+func TestGroupUnmarshalRejectsBadSignature(t *testing.T) {
+	issuer, subject := newID(t), newID(t)
+	g := NewGroup(KeysOf(issuer))
+	st, err := Announce(issuer, AnnounceInfo{Keys: KeysOf(subject), Trust: pb.TrustLevel_TRUSTED}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.Record(st)
+	raw, err := g.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved stored
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Statements) != 1 || len(saved.Statements[0].Ed) == 0 {
+		t.Fatalf("unexpected stored statements: %+v", saved.Statements)
+	}
+	saved.Statements[0].Ed[0] ^= 1
+	tampered, err := json.Marshal(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded := NewGroup(KeysOf(issuer))
+	if err := reloaded.Unmarshal(tampered); err == nil {
+		t.Fatal("registry with a bad statement signature loaded")
+	}
+	if reloaded.Announcement(subject.ID) != nil {
+		t.Fatal("statement with a bad signature was recorded")
 	}
 }
 

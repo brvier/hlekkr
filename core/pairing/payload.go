@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"hlekkr/core/brand"
 	"hlekkr/core/identity"
@@ -68,6 +70,34 @@ func (p Payload) String() string {
 // ErrPayload is returned for any malformed payload.
 var ErrPayload = errors.New("invalid pairing payload")
 
+// Validate checks that p can be serialized and parsed again. In particular,
+// it enforces the serialized size limit before a payload is shown or sent.
+func (p Payload) Validate() error {
+	if p.Kind != KindPair && p.Kind != KindJoin {
+		return fmt.Errorf("%w: unknown kind %q", ErrPayload, p.Kind)
+	}
+	if len(p.Token) != TokenSize {
+		return fmt.Errorf("%w: bad token", ErrPayload)
+	}
+	for _, group := range []struct {
+		name      string
+		addresses []string
+	}{{"addresses", p.Addresses}, {"hubs", p.Hubs}} {
+		if len(group.addresses) > maxAddresses {
+			return fmt.Errorf("%w: too many %s", ErrPayload, group.name)
+		}
+		for _, a := range group.addresses {
+			if err := ValidAddress(a); err != nil {
+				return fmt.Errorf("%w: %v", ErrPayload, err)
+			}
+		}
+	}
+	if len(p.String()) > maxPayloadLen {
+		return fmt.Errorf("%w: too long", ErrPayload)
+	}
+	return nil
+}
+
 // Parse reads a payload string. Surrounding spaces are ignored.
 func Parse(s string) (Payload, error) {
 	var p Payload
@@ -108,6 +138,9 @@ func Parse(s string) (Payload, error) {
 	if p.Hubs, err = parseAddresses(q["hub"]); err != nil {
 		return p, err
 	}
+	if err := p.Validate(); err != nil {
+		return p, err
+	}
 	return p, nil
 }
 
@@ -131,14 +164,30 @@ func parseAddresses(values []string) ([]string, error) {
 	return out, nil
 }
 
-// ValidAddress checks a "host:port" address.
+// ValidAddress checks a "host:port" address. The port must be numeric and
+// usable, and the address must not contain the payload's list separator or
+// whitespace/control characters that could make its round trip ambiguous.
 func ValidAddress(a string) error {
 	if len(a) > maxAddressLen {
 		return fmt.Errorf("address too long")
 	}
+	for _, r := range a {
+		if r == ',' || unicode.IsSpace(r) || unicode.IsControl(r) {
+			return fmt.Errorf("address %q: invalid character", a)
+		}
+	}
 	host, port, err := net.SplitHostPort(a)
 	if err != nil || host == "" || port == "" {
 		return fmt.Errorf("address %q: expected host:port", a)
+	}
+	for _, r := range port {
+		if r < '0' || r > '9' {
+			return fmt.Errorf("address %q: port is not numeric", a)
+		}
+	}
+	n, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || n == 0 {
+		return fmt.Errorf("address %q: invalid port", a)
 	}
 	return nil
 }

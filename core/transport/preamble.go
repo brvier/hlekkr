@@ -43,10 +43,12 @@ func preamble(role string, id identity.DeviceID, nonce []byte) []byte {
 	return h.Sum(out)[:preambleSize]
 }
 
-func newNonce() []byte {
+func newNonce() ([]byte, error) {
 	b := make([]byte, nonceSize)
-	rand.Read(b)
-	return b
+	if _, err := rand.Read(b); err != nil {
+		return nil, err
+	}
+	return b, nil
 }
 
 // validPreamble tells whether p is the preamble of role for id.
@@ -92,7 +94,11 @@ func Accept(ctx context.Context, raw net.Conn, opts Options, accept AcceptFunc) 
 		if _, err := io.ReadFull(raw, p); err != nil || !validPreamble(p, roleDial, opts.Identity.ID) {
 			return ErrAuth
 		}
-		_, err := raw.Write(preamble(roleAccept, opts.Identity.ID, newNonce()))
+		nonce, err := newNonce()
+		if err != nil {
+			return err
+		}
+		_, err = raw.Write(preamble(roleAccept, opts.Identity.ID, nonce))
 		return err
 	})
 	if err != nil {
@@ -108,7 +114,10 @@ func Accept(ctx context.Context, raw net.Conn, opts Options, accept AcceptFunc) 
 func Connect(ctx context.Context, raw net.Conn, opts Options, expect identity.DeviceID) (*Conn, error) {
 	var client bool
 	opts, err := exchange(ctx, raw, opts, func() error {
-		nonce := newNonce()
+		nonce, err := newNonce()
+		if err != nil {
+			return err
+		}
 		if _, err := raw.Write(preamble(roleDial, expect, nonce)); err != nil {
 			return err
 		}

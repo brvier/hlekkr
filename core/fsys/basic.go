@@ -133,11 +133,33 @@ func (b *BasicFS) Mkdir(name string, perm fs.FileMode) error {
 }
 
 func (b *BasicFS) MkdirAll(name string, perm fs.FileMode) error {
-	p, err := b.path(name)
-	if err != nil {
-		return err
+	if !ValidName(name) {
+		return &fs.PathError{Op: "mkdirall", Path: name, Err: ErrInvalidName}
 	}
-	return os.MkdirAll(p, perm)
+	if name == "." {
+		return os.MkdirAll(b.root, perm)
+	}
+	// Create each missing component, checking every existing component with
+	// Lstat. Unlike resolve, this also works when the parents do not exist
+	// yet, and unlike a plain MkdirAll it never follows a final symlink.
+	cur := b.root
+	for _, part := range strings.Split(name, "/") {
+		cur = filepath.Join(cur, part)
+		st, err := os.Lstat(cur)
+		if os.IsNotExist(err) {
+			if err := os.Mkdir(cur, perm); err != nil && !os.IsExist(err) {
+				return err
+			}
+			st, err = os.Lstat(cur)
+		}
+		if err != nil {
+			return err
+		}
+		if st.Mode()&fs.ModeSymlink != 0 || !st.IsDir() {
+			return &fs.PathError{Op: "mkdirall", Path: name, Err: ErrInvalidName}
+		}
+	}
+	return nil
 }
 
 func (b *BasicFS) Remove(name string) error {

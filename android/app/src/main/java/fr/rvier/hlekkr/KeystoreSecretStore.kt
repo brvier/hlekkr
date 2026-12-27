@@ -56,7 +56,7 @@ class KeystoreSecretStore(context: Context) : SecretStore {
     override fun save(name: String, data: ByteArray?) {
         val f = file(name)
         if (data == null || data.isEmpty()) {
-            f.delete()
+            check(!f.exists() || f.delete()) { "cannot delete secret $name" }
             return
         }
         val c = Cipher.getInstance(TRANSFORMATION)

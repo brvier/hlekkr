@@ -100,6 +100,12 @@ func TestBasicFS(t *testing.T) {
 	if _, err := f.OpenFile("out/x", os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
 		t.Fatal("wrote through a symlinked directory")
 	}
+	if err := f.MkdirAll("out/child", 0o755); err == nil {
+		t.Fatal("created a directory through a symlinked parent")
+	}
+	if err := f.MkdirAll("out", 0o755); err == nil {
+		t.Fatal("accepted a symlink as the final directory")
+	}
 }
 
 func TestMemFS(t *testing.T) {

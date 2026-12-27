@@ -150,7 +150,9 @@ func (d *DB) loadMeta() error {
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		id := make([]byte, 8)
-		rand.Read(id)
+		if _, err := rand.Read(id); err != nil {
+			return err
+		}
 		if _, err := d.db.Exec(`INSERT INTO meta(key,value) VALUES ('schema',?),('index_id',?)`,
 			[]byte{schemaVersion}, id); err != nil {
 			return err

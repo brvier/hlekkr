@@ -119,7 +119,9 @@ func (s *Store) loadMeta() error {
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		id := make([]byte, 8)
-		rand.Read(id)
+		if _, err := rand.Read(id); err != nil {
+			return err
+		}
 		if _, err := s.db.Exec(`INSERT INTO meta(key,value) VALUES ('schema',?),('index_id',?),('floor',?)`,
 			[]byte{storeSchemaVersion}, id, []byte{0, 0, 0, 0}); err != nil {
 			return err

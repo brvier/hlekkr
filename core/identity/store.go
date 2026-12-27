@@ -2,9 +2,11 @@ package identity
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 )
 
 // ErrNotFound is returned by SecretStore.Load for a missing secret.
@@ -34,6 +36,16 @@ func (s FileStore) Load(name string) ([]byte, error) {
 	p, err := s.path(name)
 	if err != nil {
 		return nil, err
+	}
+	st, err := os.Lstat(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() || (runtime.GOOS != "windows" && st.Mode().Perm() != 0o600) {
+		return nil, fmt.Errorf("secret store: %s is not a private regular file", p)
 	}
 	b, err := os.ReadFile(p)
 	if errors.Is(err, fs.ErrNotExist) {

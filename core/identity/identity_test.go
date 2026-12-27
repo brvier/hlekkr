@@ -112,6 +112,21 @@ func TestFileStore(t *testing.T) {
 	if st.Mode().Perm() != 0o600 {
 		t.Fatalf("key file mode %v, want 0600", st.Mode().Perm())
 	}
+	if err := os.Chmod(filepath.Join(dir, IdentityFile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Load(IdentityFile); err == nil {
+		t.Fatal("secret with group/other permissions loaded")
+	}
+	if err := os.Chmod(filepath.Join(dir, IdentityFile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(IdentityFile, filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Load("link"); err == nil {
+		t.Fatal("secret symlink loaded")
+	}
 	if _, err := store.Load("../escape"); err == nil {
 		t.Fatal("path traversal accepted")
 	}

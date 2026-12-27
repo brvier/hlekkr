@@ -62,3 +62,90 @@ func TestUpdateAndMerge(t *testing.T) {
 		t.Fatal("merge must be commutative and idempotent")
 	}
 }
+
+func TestValidateVectorCanonicalForm(t *testing.T) {
+	valid := &pb.Vector{Counters: []*pb.Counter{
+		{Id: 1, Value: 1},
+		{Id: 2, Value: 2},
+	}}
+	if err := ValidateVector(valid); err != nil {
+		t.Fatalf("valid vector rejected: %v", err)
+	}
+	if err := ValidateVector(nil); err != nil {
+		t.Fatalf("nil vector rejected: %v", err)
+	}
+
+	cases := []struct {
+		name   string
+		vector *pb.Vector
+	}{
+		{"duplicate", &pb.Vector{Counters: []*pb.Counter{{Id: 1, Value: 1}, {Id: 1, Value: 2}}}},
+		{"unsorted", &pb.Vector{Counters: []*pb.Counter{{Id: 2, Value: 1}, {Id: 1, Value: 1}}}},
+		{"zero", &pb.Vector{Counters: []*pb.Counter{{Id: 1, Value: 0}}}},
+		{"nil counter", &pb.Vector{Counters: []*pb.Counter{nil}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := ValidateVector(tc.vector); err == nil {
+				t.Fatal("malformed vector accepted")
+			}
+		})
+	}
+}
+
+func TestCompareCanonicalizesMalformedVectors(t *testing.T) {
+	cases := []struct {
+		name string
+		got  *pb.Vector
+		want *pb.Vector
+	}{
+		{
+			name: "unsorted and duplicate",
+			got: &pb.Vector{Counters: []*pb.Counter{
+				{Id: 2, Value: 1},
+				{Id: 1, Value: 2},
+				{Id: 1, Value: 3},
+			}},
+			want: vec(1, 3, 2, 1),
+		},
+		{
+			name: "zero values",
+			got:  &pb.Vector{Counters: []*pb.Counter{{Id: 1, Value: 0}, {Id: 2, Value: 1}}},
+			want: vec(2, 1),
+		},
+		{
+			name: "nil counter",
+			got:  &pb.Vector{Counters: []*pb.Counter{nil, {Id: 1, Value: 2}, {Id: 2, Value: 1}}},
+			want: vec(1, 2, 2, 1),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Compare(tc.got, tc.want); got != Equal {
+				t.Fatalf("Compare(malformed, canonical) = %v, want equal", got)
+			}
+			if got := Compare(tc.want, tc.got); got != Equal {
+				t.Fatalf("Compare(canonical, malformed) = %v, want equal", got)
+			}
+		})
+	}
+}
+
+func TestUpdateNormalizesAndDoesNotWrap(t *testing.T) {
+	malformed := &pb.Vector{Counters: []*pb.Counter{
+		{Id: 2, Value: 1},
+		{Id: 1, Value: 2},
+		{Id: 1, Value: 3},
+	}}
+	updated := Update(malformed, 1, 0)
+	if err := ValidateVector(updated); err != nil {
+		t.Fatalf("Update returned a non-canonical vector: %v", err)
+	}
+	if got := Get(updated, 1); got != 4 {
+		t.Fatalf("updated counter = %d, want 4", got)
+	}
+	max := &pb.Vector{Counters: []*pb.Counter{{Id: 1, Value: ^uint64(0)}}}
+	if got := Get(Update(max, 1, 0), 1); got != ^uint64(0) {
+		t.Fatalf("counter wrapped at uint64 limit: %d", got)
+	}
+}

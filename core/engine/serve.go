@@ -49,6 +49,9 @@ func (f *Folder) readVerified(name string, offset int64, size uint32, hash []byt
 
 // ValidateRemote checks an entry received from a peer before it is stored.
 func ValidateRemote(fi *pb.FileInfo) error {
+	if fi == nil {
+		return errors.New("nil entry")
+	}
 	name := fi.Name
 	switch {
 	case !fsys.ValidName(name) || name == ".":
@@ -63,6 +66,9 @@ func ValidateRemote(fi *pb.FileInfo) error {
 		return errors.New("empty version")
 	case len(fi.Ancestors) > maxAncestorsAccepted:
 		return fmt.Errorf("%d ancestors", len(fi.Ancestors))
+	}
+	if err := index.ValidateVector(fi.GetVersion()); err != nil {
+		return err
 	}
 	for _, a := range fi.Ancestors {
 		if len(a) != sha256.Size {

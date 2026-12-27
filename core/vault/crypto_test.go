@@ -132,6 +132,37 @@ func TestSealOpen(t *testing.T) {
 	}
 }
 
+func TestParseEnvelopeRejectsNonCanonicalVersion(t *testing.T) {
+	k := testKey(t, "f", 1, 1)
+	_, sf := sealedFile(t, k, "a.txt", []byte("content"), 1)
+	env := &pb.Envelope{}
+	if err := proto.Unmarshal(sf.Envelope, env); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name    string
+		version *pb.Vector
+	}{
+		{"duplicate", &pb.Vector{Counters: []*pb.Counter{{Id: 7, Value: 1}, {Id: 7, Value: 1}}}},
+		{"unsorted", &pb.Vector{Counters: []*pb.Counter{{Id: 8, Value: 1}, {Id: 7, Value: 1}}}},
+		{"zero", &pb.Vector{Counters: []*pb.Counter{{Id: 7, Value: 0}}}},
+		{"nil counter", &pb.Vector{Counters: []*pb.Counter{nil}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := proto.Clone(env).(*pb.Envelope)
+			e.Version = tc.version
+			envelope, err := marshal(e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ParseEnvelope("f", &pb.SealedFile{Envelope: envelope, Sealed: sf.Sealed}); err == nil {
+				t.Fatal("non-canonical envelope version accepted")
+			}
+		})
+	}
+}
+
 // TestUnsealRefusesTampering covers what a node could try on an entry.
 func TestUnsealRefusesTampering(t *testing.T) {
 	k := testKey(t, "f", 1, 1)

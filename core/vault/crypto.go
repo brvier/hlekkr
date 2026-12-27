@@ -289,10 +289,8 @@ func ParseEnvelope(folder string, sf *pb.SealedFile) (*pb.Envelope, error) {
 	case len(sf.GetSealed()) < 28:
 		return nil, errors.New("sealed entry too short")
 	}
-	for _, c := range env.Version.Counters {
-		if c.Value == 0 {
-			return nil, errors.New("zero counter in version")
-		}
+	if err := index.ValidateVector(env.Version); err != nil {
+		return nil, err
 	}
 	for i, b := range env.Blocks {
 		if len(b.Id) != sha256.Size || b.Size <= Overhead || b.Size > MaxBlockSize {

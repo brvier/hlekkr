@@ -1514,3 +1514,100 @@ desktop application had no button.
 - Rejected: an exclusion pattern added to new folders, which each device would have to have, and
   which a person can remove without knowing what it was for.
 - Verification: `TestMacMetadata`, `TestMacMetadataDoesNotKeepADirectory`.
+
+## D69. Pairing payloads have one checked encoding path (2026-12-27)
+
+- Context: a payload could be rendered by `Payload.String` without applying the same size, address and
+  token checks as parsing. A large or invalid payload could therefore be put on a QR code or sent to a
+  peer and then rejected by its recipient.
+- Choice: `Payload.Marshal` validates and returns the encoded payload; the unchecked renderer is
+  private to the pairing package. Pair creation and all tests use the checked API. Parsing remains the
+  boundary check for untrusted input.
+- Rejected: keeping an unchecked public string encoder, which would make the safe API easy to bypass.
+- Verification: `TestPayloadRoundTrip`, `TestPayloadValidateRejectsOversized`, the pairing fuzz target,
+  and the node pairing tests.
+
+## D70. Secret files and the local socket use private, descriptor-based filesystem checks (2026-12-27)
+
+- Context: a secret was found with `lstat` and then read by name, leaving a substitution window. The
+  socket parent was checked by path, and a socket was chmodded after listening. A shared temporary
+  directory could also be pre-created by another local user.
+- Choice: `internal/securefs` opens and validates a private directory through `os.Root`, opens regular
+  files without following a final symlink, checks the opened descriptor against the directory entry,
+  and writes secrets by an exclusive temporary file and rename in that directory. Secret files are
+  mode 0600 and belong to the current user where Unix ownership applies. For an existing state
+  directory owned by that user but left accessible by an older version, `FileStore` removes the
+  group/other permission bits through a verified directory descriptor; it never repairs another
+  user's directory or follows a symlink. `LoadWithRepair` provides the same one-time migration for
+  an owned legacy secret file while direct `FileStore.Load` remains strict. The socket parent has the
+  same ownership and strict
+  permission checks; the socket is mode 0600, and cleanup removes only the same directory entry that
+  was created. Old stale sockets are cleaned up even if their mode came from an older umask. Without
+  `XDG_RUNTIME_DIR`, the socket remains in the state directory, never in `/tmp`.
+- Rejected: a path-based check followed by a path-based read or chmod, and following a symlink because
+  its target happens to be inside the state directory.
+- Verification: `TestFileStore`, `TestLoadOrCreateRepairsLegacySecretPermissions`,
+  `TestFileStoreRejectsUnsafeDirectory`, the securefs symlink and atomic-replacement tests, and the API
+  socket tests.
+
+## D71. A persisted group registry is revalidated against current trust (2026-12-27)
+
+- Context: `group.json` signatures were checked while loading, but a validly signed statement from an
+  unknown or untrusted issuer could still become effective when the registry was loaded. Keys and
+  statements also needed to be made coherent after damaged or partial input.
+- Choice: after the model, configured peers and restored state are available, the node revalidates the
+  registry before using it for problem reports, startup revocation handling or relay. It rechecks
+  signatures and current trust, removes statements from unknown or untrusted issuers, prunes
+  unjustified keys, and preserves legitimate orphan revocations used by the takeover protocol. A
+  postdated statement is retried by `Evaluate`, never deleted merely because the local clock is behind.
+  A partially unreadable file with valid loaded entries is rewritten with its valid subset; a wholly
+  unreadable file is preserved for diagnosis.
+- Rejected: treating possession of a valid signature as proof that the issuer is trusted, or discarding
+  all revocations from a revoked issuer instead of preserving the protocol's takeover state.
+- Verification: `TestGroupRevalidateFiltersPersistedTrust`,
+  `TestGroupRevalidateRejectsBadSignature`, `TestStartupRevalidatesPersistedRegistryTrust`, and
+  `TestUnreadableGroupRegistryIsPreserved`.
+
+## D72. Restoration names are neutral when a label is unsafe (2026-12-27)
+
+- Context: a recovery sheet supplies folder labels, but an empty or unsafe label must not become a path
+  outside the restoration directory or reveal whether a folder-ID-named directory exists.
+- Choice: unsafe or empty labels become `folder-N`; duplicate and colliding destinations are refused,
+  and every destination must be absent or empty. Existing empty directories are accepted, while a
+  nonempty directory is never overwritten.
+- Rejected: using the folder ID as a fallback name, which would make directory existence an oracle.
+- Verification: `TestRestoreFolderName`, `TestRestoreRejectsDuplicateAndUnsafeNames`,
+  `TestRestoreUsesNeutralNamesAndAcceptsEmptyDirectories`, and the existing untrusted-node restoration
+  integration test.
+
+## D73. Problem reports have a bounded clock skew (2026-12-27)
+
+- Context: a report dated far in the future could suppress later, valid reports and freeze the last
+  list retained by a node.
+- Choice: `maxReportClockSkew` is five minutes. Far-future report dates are rejected; small advances
+  are bounded before a report is retained or relayed.
+- Rejected: accepting an unbounded issuer timestamp, which lets one peer prevent updates from every
+  other peer.
+- Verification: the problem-report tests, including the untrusted-node and future-date cases.
+
+## D74. Node lifecycle calls are serialized and CI exercises the race and acceptance paths (2026-12-27)
+
+- Context: incoming handlers could outlive `Stop`, and concurrent `Start`/`Stop` calls could race while
+  adding work and waiting on the same WaitGroup. The full race suite also needed a bounded parallel
+  invocation, while the complete e2e campaign was too expensive for every pull request.
+- Choice: `Start` and `Stop` share a lifecycle mutex; `connMu` makes session/dialer/folder registration
+  and `WaitGroup.Add` atomic with cancellation, and folder opens are awaited before the shutdown
+  snapshot. `cfgMu` and `secretsMu` drain configuration and secret writes, while a `stopping` flag
+  rejects new ones. Delayed pairing callbacks carry a lifecycle generation and cannot cross a restart.
+  `Stop` is idempotent, clears runtime entries and waits for incoming handlers. State and group saves
+  are serialized and use unique temporary files. `make race` runs
+  `go test -race -p=2 ./... -count=1`. CI has a race job and a targeted
+  real-daemon smoke job; the full Linux/macOS e2e matrix remains on demand and weekly. Android's
+  host-side Gradle unit-test task runs in CI, and an on-demand emulator job installs the built APK and
+  checks that the application launches without a fatal exception.
+- Rejected: running the complete e2e matrix or the emulator on every push; the full Android acceptance
+  campaign remains the manual campaign in `docs/ACCEPTANCE.md`.
+- Verification: `TestStopWaitsForIncomingHandler`, `TestConcurrentStartStop`,
+  `TestConcurrentStartCalls`, `TestConcurrentFolderAddAndStop`, `TestRestartRecreatesRuntimeEntries`,
+  `TestDialSoonDoesNotSurviveRestart`, `TestConcurrentStateAndGroupSaves`, the race job, `make e2e-smoke`,
+  and the on-demand Android emulator job.

@@ -22,31 +22,44 @@ import (
 
 func (n *Node) groupPath() string { return filepath.Join(n.paths.StateDir, "group.json") }
 
-func (n *Node) loadGroup() {
+func (n *Node) loadGroup() error {
 	b, err := os.ReadFile(n.groupPath())
 	if err != nil {
-		return
+		return nil
 	}
 	if err := n.group.Unmarshal(b); err != nil {
 		n.log.Warn("group registry partly unreadable", "err", err)
+		return err
+	}
+	return nil
+}
+
+// revalidateGroup applies the same trust boundary to a registry read from
+// disk as to statements received from the network. It runs after the model
+// and restored state have been loaded, since trustOf needs both.
+func (n *Node) revalidateGroup() {
+	n.groupMu.Lock()
+	changed, err := n.group.Revalidate(n.trustOf, n.historicalIssuer)
+	n.groupMu.Unlock()
+	if err != nil {
+		n.log.Warn("group registry revalidation", "err", err)
+	}
+	if changed {
+		n.saveGroup()
 	}
 }
 
 func (n *Node) saveGroup() {
+	n.groupSaveMu.Lock()
+	defer n.groupSaveMu.Unlock()
 	b, err := n.group.Marshal()
 	if err != nil {
 		n.log.Error("group registry", "err", err)
 		return
 	}
-	tmp := n.groupPath() + ".tmp"
-	if err := os.MkdirAll(n.paths.StateDir, 0o700); err != nil {
-		return
-	}
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	if err := writeAtomicFile(n.groupPath(), b); err != nil {
 		n.log.Error("group registry", "err", err)
-		return
 	}
-	os.Rename(tmp, n.groupPath())
 }
 
 // trustOf is the local view of a device as an issuer of statements. A
@@ -58,6 +71,20 @@ func (n *Node) trustOf(id identity.DeviceID) (trusted, known bool) {
 		return false, false
 	}
 	return d.Trust == model.Trusted && !n.isRestored(id), true
+}
+
+// historicalIssuer identifies a device which was known when its statements
+// were accepted, but which startup revocation handling has since removed from
+// the configuration. Only a device in firstKnown and still revoked in the
+// loaded registry qualifies; an arbitrary unknown key does not.
+func (n *Node) historicalIssuer(id identity.DeviceID) bool {
+	if _, ok := n.model.Device(id); ok {
+		return false
+	}
+	n.mu.Lock()
+	_, known := n.firstKnown[id]
+	n.mu.Unlock()
+	return known && n.group.Revoked(id)
 }
 
 func trustToPB(t model.Trust) pb.TrustLevel {
@@ -422,6 +449,10 @@ func (n *Node) forgetPeer(id identity.DeviceID, d model.Device) {
 	})
 	if err != nil && !errors.Is(err, errNoChange) {
 		n.log.Error("remove device", "device", id.Short(), "err", err)
+		// Do not remove the model entry when the configuration was not
+		// updated: the next Start must see the same peer in both places and
+		// can retry the revocation with stopping cleared.
+		return
 	}
 	n.stopDialer(id)
 	n.model.RemoveDevice(id)

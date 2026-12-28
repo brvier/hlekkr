@@ -52,8 +52,9 @@ type Payload struct {
 	Hubs []string
 }
 
-// String renders the payload as a URL: hlekkr://pair?id=…&token=…&addr=…
-func (p Payload) String() string {
+// encode renders the payload as a URL without checking it. Callers must use
+// Marshal, which validates before exposing the result.
+func (p Payload) encode() string {
 	q := url.Values{}
 	q.Set("id", strings.ReplaceAll(p.ID.String(), "-", ""))
 	q.Set("token", b32.EncodeToString(p.Token))
@@ -65,6 +66,15 @@ func (p Payload) String() string {
 	}
 	u := url.URL{Scheme: brand.URLScheme, Host: string(p.Kind), RawQuery: q.Encode()}
 	return u.String()
+}
+
+// Marshal validates and renders the payload as a URL:
+// hlekkr://pair?id=…&token=…&addr=….
+func (p Payload) Marshal() (string, error) {
+	if err := p.Validate(); err != nil {
+		return "", err
+	}
+	return p.encode(), nil
 }
 
 // ErrPayload is returned for any malformed payload.
@@ -92,7 +102,7 @@ func (p Payload) Validate() error {
 			}
 		}
 	}
-	if len(p.String()) > maxPayloadLen {
+	if len(p.encode()) > maxPayloadLen {
 		return fmt.Errorf("%w: too long", ErrPayload)
 	}
 	return nil

@@ -137,7 +137,9 @@ func (n *Node) folderOffered(from identity.DeviceID, folder string) {
 	if !ok || d.Trust != model.Trusted || !n.selfUntrusted() || !config.ValidFolderID(folder) {
 		return
 	}
-	n.wg.Add(1)
+	if !n.addWork(1) {
+		return
+	}
 	go func() {
 		defer n.wg.Done()
 		n.acceptOffer(from, folder)
@@ -190,7 +192,9 @@ func (n *Node) modelEvent(e model.Event) {
 			Message: e.Message, Action: "dismiss", Since: n.now()})
 	case "vault-purged":
 		// What a recovery sheet opens may have changed.
-		n.wg.Add(1)
+		if !n.addWork(1) {
+			break
+		}
 		go func() {
 			defer n.wg.Done()
 			n.checkRestored()
@@ -353,7 +357,7 @@ type pendingRestore struct {
 }
 
 func (n *Node) loadRestore() error {
-	b, err := n.opts.Secrets.Load(restoreSecret)
+	b, err := identity.LoadWithRepair(n.opts.Secrets, restoreSecret)
 	if errors.Is(err, identity.ErrNotFound) || (err == nil && len(b) == 0) {
 		return nil
 	}
@@ -370,12 +374,20 @@ func (n *Node) loadRestore() error {
 
 // saveRestore is called with n.mu held.
 func (n *Node) saveRestore() error {
+	n.secretsMu.Lock()
+	defer n.secretsMu.Unlock()
+	if n.stopping.Load() {
+		return errNodeStopped
+	}
 	if n.restore == nil {
 		return n.opts.Secrets.Save(restoreSecret, nil)
 	}
 	b, err := json.Marshal(n.restore)
 	if err != nil {
 		return err
+	}
+	if n.stopping.Load() {
+		return errNodeStopped
 	}
 	return n.opts.Secrets.Save(restoreSecret, b)
 }
@@ -400,6 +412,9 @@ func restoreFolderName(label string, index int) string {
 // empty directory per folder, from the untrusted nodes it lists (SPEC.md
 // §14). The files arrive as the nodes send them.
 func (n *Node) Restore(text, dir string) (RestoreResult, error) {
+	if n.stopping.Load() {
+		return RestoreResult{}, errNodeStopped
+	}
 	sheet, err := vault.DecodeSheet(text)
 	if err != nil {
 		return RestoreResult{}, err

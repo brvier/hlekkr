@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"syscall"
 	"time"
 
 	"hlekkr/core/brand"
@@ -23,6 +24,7 @@ import (
 	"hlekkr/core/identity"
 	"hlekkr/core/node"
 	"hlekkr/core/pairing"
+	"hlekkr/internal/securefs"
 )
 
 // Error is the body of every failed request.
@@ -518,53 +520,89 @@ func nonNil[T any](s []T) []T {
 
 // ---------------------------------------------------------------- server
 
-// prepareSocketDir creates the socket's parent directory and refuses an
-// existing directory that group or other users can access. The fallback
-// socket location is the user's state directory, never a shared temporary
-// directory.
-func prepareSocketDir(socket string) error {
-	dir := filepath.Dir(socket)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	st, err := os.Stat(dir)
-	if err != nil {
-		return err
-	}
-	if !st.IsDir() {
-		return fmt.Errorf("socket parent %s is not a directory", dir)
-	}
-	if runtime.GOOS != "windows" && st.Mode().Perm()&0o077 != 0 {
-		return fmt.Errorf("socket parent %s is accessible by group or other users", dir)
-	}
-	return nil
+// openSocketDir creates and verifies the socket's parent directory. The
+// returned descriptor remains useful if the directory is renamed while the
+// daemon is starting. The fallback socket location is the user's state
+// directory, never a shared temporary directory.
+func openSocketDir(socket string) (*os.Root, error) {
+	return securefs.OpenDir(filepath.Dir(socket), true)
 }
 
-// Serve listens on a Unix socket (mode 0600) until ctx ends.
-func Serve(ctx context.Context, n *node.Node, socket string) error {
-	if err := prepareSocketDir(socket); err != nil {
-		return err
-	}
-	if err := removeStaleSocket(socket); err != nil {
-		return err
-	}
-	ln, err := net.Listen("unix", socket)
+// prepareSocketDir is kept as a small checked wrapper for callers and tests
+// that only need to validate the directory.
+func prepareSocketDir(socket string) error {
+	root, err := openSocketDir(socket)
 	if err != nil {
 		return err
 	}
-	if err := os.Chmod(socket, 0o600); err != nil {
-		ln.Close()
+	return root.Close()
+}
+
+// Serve listens on a Unix socket (mode 0600) until ctx ends. The directory
+// entry's identity is checked after chmod, and cleanup never removes a
+// different file that may have replaced its name.
+func Serve(ctx context.Context, n *node.Node, socket string) error {
+	root, err := openSocketDir(socket)
+	if err != nil {
 		return err
 	}
+	defer root.Close()
+	name := filepath.Base(socket)
+	if err := removeStaleSocketRoot(root, name); err != nil {
+		return err
+	}
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
+	if err != nil {
+		return err
+	}
+	ln.SetUnlinkOnClose(false)
+	var socketSt os.FileInfo
+	defer func() {
+		ln.Close()
+		if socketSt != nil {
+			removeSocketIfSame(root, name, socketSt)
+		}
+	}()
+	// A socket descriptor and its directory entry have different inode
+	// identities on Linux. Keep the directory entry's identity instead, and
+	// check it again after chmod so cleanup cannot remove a replacement.
+	socketSt, err = root.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if socketSt.Mode()&os.ModeSymlink != 0 || socketSt.Mode()&os.ModeSocket == 0 {
+		return fmt.Errorf("%s is not a socket", socket)
+	}
+	if err := securefs.ChmodNoFollow(root, name, 0o600); err != nil {
+		return err
+	}
+	afterChmod, err := root.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if afterChmod.Mode()&os.ModeSymlink != 0 || afterChmod.Mode()&os.ModeSocket == 0 || !os.SameFile(socketSt, afterChmod) {
+		return fmt.Errorf("%s changed while the socket was created", socket)
+	}
+	socketSt = afterChmod
+	if runtime.GOOS != "windows" && socketSt.Mode().Perm() != 0o600 {
+		return fmt.Errorf("%s is not a private socket", socket)
+	}
+	if err := securefs.CheckOwner(socketSt); err != nil {
+		return fmt.Errorf("%s: %w", socket, err)
+	}
 	srv := &http.Server{Handler: Handler(n), ReadHeaderTimeout: 10 * time.Second}
+	done := make(chan struct{})
+	defer close(done)
 	go func() {
-		<-ctx.Done()
-		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		srv.Shutdown(sctx)
+		select {
+		case <-ctx.Done():
+			sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			srv.Shutdown(sctx)
+		case <-done:
+		}
 	}()
 	err = srv.Serve(ln)
-	os.Remove(socket)
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
@@ -574,21 +612,63 @@ func Serve(ctx context.Context, n *node.Node, socket string) error {
 // removeStaleSocket removes a leftover socket file nobody listens on, and
 // refuses to start a second daemon.
 func removeStaleSocket(path string) error {
-	st, err := os.Lstat(path)
+	root, err := securefs.OpenDir(filepath.Dir(path), false)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return removeStaleSocketRoot(root, filepath.Base(path))
+}
+
+func removeStaleSocketRoot(root *os.Root, name string) error {
+	st, err := root.Lstat(name)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if st.Mode()&os.ModeSocket == 0 {
-		return fmt.Errorf("%s exists and is not a socket", path)
+	if st.Mode()&os.ModeSymlink != 0 || st.Mode()&os.ModeSocket == 0 {
+		return fmt.Errorf("%s exists and is not a socket", name)
 	}
-	if c, err := net.DialTimeout("unix", path, time.Second); err == nil {
+	if err := securefs.CheckOwner(st); err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	path := filepath.Join(root.Name(), name)
+	c, err := net.DialTimeout("unix", path, time.Second)
+	if err == nil {
 		c.Close()
 		return fmt.Errorf("another daemon is already listening on %s", path)
 	}
-	return os.Remove(path)
+	// Only a refused connection proves that nobody is listening. A timeout or
+	// another error must not turn into deletion of a potentially live socket.
+	if !errors.Is(err, syscall.ECONNREFUSED) {
+		return fmt.Errorf("cannot probe socket %s: %w", path, err)
+	}
+	// Do not unlink a name that changed while the probe was in progress.
+	now, err := root.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if now.Mode()&os.ModeSymlink != 0 || now.Mode()&os.ModeSocket == 0 || !os.SameFile(st, now) {
+		return fmt.Errorf("%s changed while it was checked", name)
+	}
+	if err := securefs.CheckOwner(now); err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	return root.Remove(name)
+}
+
+// removeSocketIfSame removes name only while it still denotes the socket
+// identified by st. A replaced socket or a symlink is left untouched.
+func removeSocketIfSame(root *os.Root, name string, st os.FileInfo) {
+	pathSt, err := root.Lstat(name)
+	if err != nil || pathSt.Mode()&os.ModeSymlink != 0 || pathSt.Mode()&os.ModeSocket == 0 {
+		return
+	}
+	if os.SameFile(st, pathSt) {
+		root.Remove(name)
+	}
 }
 
 // ---------------------------------------------------------------- client

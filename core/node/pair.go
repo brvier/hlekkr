@@ -116,7 +116,7 @@ func (n *Node) CreatePairing(kind pairing.Kind, g pairing.Grant) (PairingOffer, 
 	if kind == pairing.KindPair {
 		p.Hubs = n.hubAddresses()
 	}
-	if err := p.Validate(); err != nil {
+	if _, err := p.Marshal(); err != nil {
 		return PairingOffer{}, err
 	}
 	token, expires, err := n.tokens.Create(kind, g)
@@ -124,7 +124,10 @@ func (n *Node) CreatePairing(kind pairing.Kind, g pairing.Grant) (PairingOffer, 
 		return PairingOffer{}, err
 	}
 	p.Token = token
-	s := p.String()
+	s, err := p.Marshal()
+	if err != nil {
+		return PairingOffer{}, err
+	}
 	q, err := pairing.EncodeQR(s)
 	if err != nil {
 		return PairingOffer{}, err
@@ -525,7 +528,12 @@ func (n *Node) pairingFound(id identity.DeviceID, addr string) {
 	n.callbacks[key] = now
 	n.callbacksBusy[key] = true
 	n.mu.Unlock()
-	n.wg.Add(1)
+	if !n.addWork(1) {
+		n.mu.Lock()
+		delete(n.callbacksBusy, key)
+		n.mu.Unlock()
+		return
+	}
 	go func() {
 		defer n.wg.Done()
 		defer func() {
@@ -636,10 +644,16 @@ func (n *Node) addPeerConfig(p config.Peer) error {
 // delay: the other side registers this device when it reads the pairing
 // response, and dialing before that would be rejected.
 func (n *Node) dialSoon(id identity.DeviceID) {
+	n.connMu.Lock()
+	if n.ctx == nil || n.ctx.Err() != nil {
+		n.connMu.Unlock()
+		return
+	}
+	generation := n.lifecycleGeneration.Load()
+	n.connMu.Unlock()
 	time.AfterFunc(2*time.Second, func() {
-		if n.ctx.Err() == nil {
-			n.startDialer(id)
-			n.kickDialer(id)
+		if n.startDialerIfCurrent(id, generation) {
+			n.kickDialerIfCurrent(id, generation)
 		}
 	})
 }

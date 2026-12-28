@@ -89,6 +89,20 @@ func (g *Group) Keys(id identity.DeviceID) (Keys, bool) {
 	return k, ok
 }
 
+// HasContents reports whether Unmarshal loaded anything beyond the local
+// device's own key. It lets the node distinguish a partially readable registry
+// from a wholesale JSON/version failure, which must be preserved for diagnosis.
+func (g *Group) HasContents() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for id := range g.keys {
+		if id != g.me {
+			return true
+		}
+	}
+	return len(g.announces) != 0 || len(g.revokes) != 0
+}
+
 // newer orders two announcements of one subject, or two revocations of one
 // subject by one issuer: issue time, then hash.
 func newer(a, b *Statement) bool {
@@ -499,6 +513,160 @@ func (g *Group) StatementsMax(count, size int) []*pb.SignedStatement {
 		out = append(out, s.Signed)
 	}
 	return out
+}
+
+// Revalidate checks the persisted registry against the current local trust
+// view. It removes statements whose issuer is unknown or untrusted and whose
+// keys or signatures are invalid. Keys are retained for known devices and for
+// subjects of retained announcements; other persisted keys are discarded.
+// Existing revocation relationships are otherwise preserved, including the
+// orphan revocations used for takeover. Clock-based postdate rejection stays
+// in Evaluate: deleting a valid statement because the local clock is behind
+// would destroy revocation or reintroduction history.
+//
+// The trust callback is called without g.mu held. The optional historical
+// callback identifies a device known in an earlier registry but no longer in
+// the current configuration and still revoked: its existing revocations and
+// keys are retained for the protocol's takeover, while unknown devices are
+// still discarded. Concurrent registry updates are not overwritten: an entry
+// changed since the snapshot is left alone. The returned error reports
+// malformed entries; untrusted entries are simply removed. changed reports
+// whether the in-memory registry was modified.
+func (g *Group) Revalidate(trust TrustFunc, historical ...func(identity.DeviceID) bool) (changed bool, err error) {
+	type trustResult struct {
+		trusted, known bool
+	}
+	g.mu.Lock()
+	keys := make(map[identity.DeviceID]Keys, len(g.keys))
+	for id, k := range g.keys {
+		keys[id] = Keys{Ed25519: bytes.Clone(k.Ed25519), MLDSA: bytes.Clone(k.MLDSA)}
+	}
+	var statements []*Statement
+	for _, st := range g.announces {
+		statements = append(statements, st)
+	}
+	for _, byIssuer := range g.revokes {
+		for _, st := range byIssuer {
+			statements = append(statements, st)
+		}
+	}
+	me := g.me
+	g.mu.Unlock()
+	var historicalIssuer func(identity.DeviceID) bool
+	if len(historical) != 0 {
+		historicalIssuer = historical[0]
+	}
+
+	trustCache := make(map[identity.DeviceID]trustResult, len(keys))
+	lookupTrust := func(id identity.DeviceID) trustResult {
+		if id == me {
+			return trustResult{trusted: true, known: true}
+		}
+		if result, ok := trustCache[id]; ok {
+			return result
+		}
+		result := trustResult{}
+		if trust != nil {
+			result.trusted, result.known = trust(id)
+		}
+		trustCache[id] = result
+		return result
+	}
+
+	keep := make(map[*Statement]bool, len(statements))
+	var errs []error
+	for _, st := range statements {
+		issuerKeys, ok := keys[st.Issuer]
+		if !ok {
+			errs = append(errs, fmt.Errorf("group registry: statement issuer %s has no keys", st.Issuer.Short()))
+			continue
+		}
+		if err := st.Verify(issuerKeys); err != nil {
+			errs = append(errs, fmt.Errorf("group registry: statement signature: %w", err))
+			continue
+		}
+		if st.Issuer != me {
+			result := lookupTrust(st.Issuer)
+			isHistorical := historicalIssuer != nil && historicalIssuer(st.Issuer)
+			if !isHistorical && (!result.known || !result.trusted) {
+				continue
+			}
+		}
+		keep[st] = true
+	}
+
+	// A known device's key may have come from an authenticated session even
+	// when all of its statements are no longer acceptable. An unknown key is
+	// useful only as the subject of a retained announcement.
+	required := make(map[identity.DeviceID]bool, len(keys))
+	required[me] = true
+	for id := range keys {
+		if lookupTrust(id).known || (historicalIssuer != nil && historicalIssuer(id)) {
+			required[id] = true
+		}
+	}
+	for st := range keep {
+		if st.IsAnnounce() {
+			required[st.Subject] = true
+		}
+	}
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, st := range statements {
+		if keep[st] {
+			continue
+		}
+		if st.IsAnnounce() {
+			if g.announces[st.Subject] == st {
+				delete(g.announces, st.Subject)
+				changed = true
+			}
+			continue
+		}
+		if byIssuer := g.revokes[st.Subject]; byIssuer != nil && byIssuer[st.Issuer] == st {
+			delete(byIssuer, st.Issuer)
+			if len(byIssuer) == 0 {
+				delete(g.revokes, st.Subject)
+			}
+			changed = true
+		}
+	}
+	for id, old := range keys {
+		if required[id] {
+			continue
+		}
+		current, ok := g.keys[id]
+		if ok && bytes.Equal(current.Ed25519, old.Ed25519) && bytes.Equal(current.MLDSA, old.MLDSA) {
+			delete(g.keys, id)
+			changed = true
+		}
+	}
+	// Unmarshal stores announcement subjects' keys from the key map. Restore
+	// them from the signed announcement when an old/corrupt file omitted them.
+	for st := range keep {
+		if !st.IsAnnounce() || g.announces[st.Subject] != st {
+			continue
+		}
+		k := st.SubjectKeys()
+		if current, ok := g.keys[st.Subject]; !ok || !bytes.Equal(current.Ed25519, k.Ed25519) || !bytes.Equal(current.MLDSA, k.MLDSA) {
+			g.keys[st.Subject] = Keys{Ed25519: bytes.Clone(k.Ed25519), MLDSA: bytes.Clone(k.MLDSA)}
+			changed = true
+		}
+	}
+	countRevokes := func() int {
+		count := 0
+		for _, byIssuer := range g.revokes {
+			count += len(byIssuer)
+		}
+		return count
+	}
+	beforeKeys, beforeAnnounces, beforeRevokes := len(g.keys), len(g.announces), countRevokes()
+	g.sweepLocked()
+	if len(g.keys) != beforeKeys || len(g.announces) != beforeAnnounces || countRevokes() != beforeRevokes {
+		changed = true
+	}
+	return changed, errors.Join(errs...)
 }
 
 // ---------------------------------------------------------------- storage

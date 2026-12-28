@@ -11,7 +11,7 @@ LDFLAGS   := -s -w -X hlekkr/core/brand.Version=$(VERSION)
 PKGVER    ?= $(shell sed -n 's/^pkgver=//p' packaging/arch/PKGBUILD)
 MACOS_MIN ?= 13.0
 
-.PHONY: check vet test race build build-arm64 build-macos proto notices icon sim e2e e2e-big fuzz shell-test dist android-aar android-apk android-release desktop desktop-test site site-card clean
+.PHONY: check vet test race build build-arm64 build-macos proto notices icon sim e2e e2e-smoke e2e-big fuzz shell-test dist android-aar android-apk android-release android-test desktop desktop-test site site-card clean
 
 check: vet test shell-test
 
@@ -22,7 +22,8 @@ test:
 	$(GO) test ./...
 
 race:
-	$(GO) test -race ./...
+	# -p=2 keeps the full race run within the CI and local time budgets.
+	$(GO) test -race -p=2 ./... -count=1
 
 build:
 	$(GO) build -trimpath -ldflags '$(LDFLAGS)' -o bin/ ./cmd/...
@@ -77,6 +78,11 @@ sim:
 e2e:
 	HLEKKR_E2E=1 $(GO) test ./test/e2e -count=1 -v -timeout 30m
 
+# A short acceptance smoke for every pull request. The complete matrix stays
+# in e2e.yml, on demand and weekly, rather than running it on every push.
+e2e-smoke:
+	HLEKKR_E2E=1 $(GO) test ./test/e2e -run '^(TestRefusals|TestUntrustedNodeAcceptance)$$' -count=1 -v -timeout 5m
+
 # Same with a 2 GiB file; data goes to ~/.cache (not the tmpfs /tmp).
 e2e-big:
 	HLEKKR_E2E=1 HLEKKR_E2E_BIG=1 HLEKKR_E2E_DIR=$(HOME)/.cache $(GO) test ./test/e2e -count=1 -v -timeout 90m
@@ -103,6 +109,12 @@ android-apk: android-aar
 # it (D59): android/app/build/outputs/apk/release/app-release-unsigned.apk.
 android-release: android-aar
 	cd android && JAVA_HOME=$(JAVA_HOME_GRADLE) ANDROID_HOME=$(ANDROID_HOME) ./gradlew assembleRelease --console=plain
+
+# Host-side Android tests. Device/emulator acceptance remains a separate
+# manual campaign; this target still compiles the Android variant and runs
+# whatever unit tests the Gradle project provides.
+android-test: android-aar
+	cd android && JAVA_HOME=$(JAVA_HOME_GRADLE) ANDROID_HOME=$(ANDROID_HOME) ./gradlew testDebugUnitTest --console=plain
 
 # Desktop application (Qt 6, qmake): desktop/build/, then its tests, which
 # need no display.

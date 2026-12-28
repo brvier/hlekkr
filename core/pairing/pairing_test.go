@@ -26,6 +26,15 @@ func newID(t testing.TB) *identity.Identity {
 	return id
 }
 
+func mustPayload(t testing.TB, p Payload) string {
+	t.Helper()
+	s, err := p.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
 func TestPayloadRoundTrip(t *testing.T) {
 	id := newID(t)
 	tok := bytes.Repeat([]byte{7}, TokenSize)
@@ -33,7 +42,7 @@ func TestPayloadRoundTrip(t *testing.T) {
 		{Kind: KindPair, ID: id.ID, Token: tok, Addresses: []string{"192.168.1.10:22100", "[fe80::1%eth0]:22100"}, Hubs: []string{"home.example.net:22100"}},
 		{Kind: KindJoin, ID: id.ID, Token: tok},
 	} {
-		s := p.String()
+		s := mustPayload(t, p)
 		if !strings.HasPrefix(s, "hlekkr://"+string(p.Kind)+"?") {
 			t.Fatalf("unexpected form %s", s)
 		}
@@ -50,7 +59,7 @@ func TestPayloadRoundTrip(t *testing.T) {
 
 func TestPayloadRejects(t *testing.T) {
 	id := newID(t)
-	good := Payload{Kind: KindPair, ID: id.ID, Token: bytes.Repeat([]byte{1}, TokenSize), Addresses: []string{"10.0.0.1:1"}}.String()
+	good := mustPayload(t, Payload{Kind: KindPair, ID: id.ID, Token: bytes.Repeat([]byte{1}, TokenSize), Addresses: []string{"10.0.0.1:1"}})
 	cases := map[string]string{
 		"scheme":  strings.Replace(good, "hlekkr://", "https://", 1),
 		"kind":    strings.Replace(good, "://pair", "://steal", 1),
@@ -87,7 +96,10 @@ func TestPayloadValidateRejectsOversized(t *testing.T) {
 	if err := p.Validate(); err == nil {
 		t.Fatal("oversized payload accepted by Validate")
 	}
-	if _, err := Parse(p.String()); err == nil {
+	if _, err := p.Marshal(); err == nil {
+		t.Fatal("oversized payload accepted by Marshal")
+	}
+	if _, err := Parse(p.encode()); err == nil {
 		t.Fatal("oversized payload accepted by Parse")
 	}
 }
@@ -496,8 +508,8 @@ func mustRevoke(t testing.TB, issuer *identity.Identity, subject identity.Device
 
 func TestQRDecodes(t *testing.T) {
 	id := newID(t)
-	text := Payload{Kind: KindPair, ID: id.ID, Token: bytes.Repeat([]byte{9}, TokenSize),
-		Addresses: []string{"192.168.1.10:22100", "[2001:db8:1:2:3:4:5:6]:22100"}}.String()
+	text := mustPayload(t, Payload{Kind: KindPair, ID: id.ID, Token: bytes.Repeat([]byte{9}, TokenSize),
+		Addresses: []string{"192.168.1.10:22100", "[2001:db8:1:2:3:4:5:6]:22100"}})
 	q, err := EncodeQR(text)
 	if err != nil {
 		t.Fatal(err)
@@ -570,17 +582,91 @@ func TestGroupUnmarshalRejectsBadSignature(t *testing.T) {
 	}
 }
 
+func TestGroupRevalidateFiltersPersistedTrust(t *testing.T) {
+	me, trusted, untrusted, unknown := newID(t), newID(t), newID(t), newID(t)
+	trustedSubject, untrustedSubject, unknownSubject, lateSubject := newID(t), newID(t), newID(t), newID(t)
+	now := time.Unix(1_700_000_000, 0)
+	g := NewGroup(KeysOf(me))
+	for _, id := range []*identity.Identity{trusted, untrusted, unknown} {
+		g.AddKeys(KeysOf(id))
+	}
+	g.Record(announce(t, trusted, trustedSubject, pb.TrustLevel_TRUSTED, now))
+	g.Record(announce(t, untrusted, untrustedSubject, pb.TrustLevel_TRUSTED, now))
+	g.Record(announce(t, unknown, unknownSubject, pb.TrustLevel_TRUSTED, now))
+	g.Record(announce(t, trusted, lateSubject, pb.TrustLevel_TRUSTED, now.Add(MaxClockSkew+time.Hour)))
+	raw, err := g.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded := NewGroup(KeysOf(me))
+	if err := reloaded.Unmarshal(raw); err != nil {
+		t.Fatal(err)
+	}
+	trust := trustMap{trusted.ID: true, untrusted.ID: false}
+	changed, err := reloaded.Revalidate(trust.fn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed {
+		t.Fatal("untrusted entries were not removed")
+	}
+	if reloaded.Announcement(trustedSubject.ID) == nil {
+		t.Fatal("trusted announcement was removed")
+	}
+	for _, id := range []identity.DeviceID{untrustedSubject.ID, unknownSubject.ID} {
+		if reloaded.Announcement(id) != nil {
+			t.Fatalf("untrusted announcement for %s remains", id.Short())
+		}
+	}
+	if reloaded.Announcement(lateSubject.ID) == nil {
+		t.Fatal("a postdated statement was deleted instead of being retried by Evaluate")
+	}
+	if _, ok := reloaded.Keys(trusted.ID); !ok {
+		t.Fatal("known trusted key was removed")
+	}
+	if _, ok := reloaded.Keys(untrusted.ID); !ok {
+		t.Fatal("authenticated key of a known untrusted device was removed")
+	}
+	if _, ok := reloaded.Keys(unknown.ID); ok {
+		t.Fatal("unknown issuer key was retained")
+	}
+	if _, ok := reloaded.Keys(trustedSubject.ID); !ok {
+		t.Fatal("subject key of a retained announcement was removed")
+	}
+}
+
+func TestGroupRevalidateRejectsBadSignature(t *testing.T) {
+	me, issuer, subject := newID(t), newID(t), newID(t)
+	g := NewGroup(KeysOf(me))
+	g.AddKeys(KeysOf(issuer))
+	st := announce(t, issuer, subject, pb.TrustLevel_TRUSTED, time.Unix(1_700_000_000, 0))
+	st.Signed.SigEd25519[0] ^= 1
+	g.Record(st)
+	changed, err := g.Revalidate(trustMap{issuer.ID: true}.fn)
+	if err == nil {
+		t.Fatal("bad signature was accepted during revalidation")
+	}
+	if !changed || g.Announcement(subject.ID) != nil {
+		t.Fatal("badly signed announcement remains in the registry")
+	}
+}
+
 func FuzzParsePayload(f *testing.F) {
 	id, _ := identity.Generate()
-	f.Add(Payload{Kind: KindPair, ID: id.ID, Token: make([]byte, TokenSize), Addresses: []string{"1.2.3.4:5"}}.String())
+	seed, _ := (Payload{Kind: KindPair, ID: id.ID, Token: make([]byte, TokenSize), Addresses: []string{"1.2.3.4:5"}}).Marshal()
+	f.Add(seed)
 	f.Add("hlekkr://join?id=&token=")
 	f.Fuzz(func(t *testing.T, s string) {
 		p, err := Parse(s)
 		if err != nil {
 			return
 		}
-		if _, err := Parse(p.String()); err != nil {
-			t.Fatalf("re-parse of %q: %v", p.String(), err)
+		encoded, err := p.Marshal()
+		if err != nil {
+			t.Fatalf("marshal of parsed payload: %v", err)
+		}
+		if _, err := Parse(encoded); err != nil {
+			t.Fatalf("re-parse of %q: %v", encoded, err)
 		}
 	})
 }

@@ -37,6 +37,19 @@ func (n *Node) transportOptions() transport.Options {
 		KnownKey: n.knownKey}
 }
 
+// addWork reserves a place in the WaitGroup unless the node is stopping.
+// Stop takes connMu before cancelling and waiting, so this check and Add are
+// atomic with the transition out of the running state.
+func (n *Node) addWork(delta int) bool {
+	n.connMu.Lock()
+	defer n.connMu.Unlock()
+	if n.ctx == nil || n.ctx.Err() != nil {
+		return false
+	}
+	n.wg.Add(delta)
+	return true
+}
+
 // knownKey returns the Ed25519 key recorded for a device, if any: a dialed
 // address that answers with another key gets neither this device's
 // certificate nor its Auth (docs/CRYPTO.md §3).
@@ -70,7 +83,17 @@ func (n *Node) acceptLoop(ln net.Listener) {
 		}
 		// The handler can start session goroutines through startSession.
 		// Keep it in the same WaitGroup so Stop waits for that whole tree.
+		// Register it under the same barrier used by Stop; otherwise an
+		// Accept racing with shutdown could add work after Wait begins.
+		n.connMu.Lock()
+		if n.ctx == nil || n.ctx.Err() != nil {
+			n.connMu.Unlock()
+			release()
+			raw.Close()
+			return
+		}
 		n.wg.Add(1)
+		n.connMu.Unlock()
 		go func() {
 			defer n.wg.Done()
 			n.handleIncoming(raw, release)
@@ -181,21 +204,35 @@ func (n *Node) connectionFailed(addr string, err error) {
 // ---------------------------------------------------------------- outgoing
 
 func (n *Node) startDialer(id identity.DeviceID) {
+	n.startDialerIfCurrent(id, 0)
+}
+
+// startDialerIfCurrent starts a dialer only in the requested lifecycle. A
+// zero generation means the ordinary, current-lifecycle path.
+func (n *Node) startDialerIfCurrent(id identity.DeviceID, generation uint64) bool {
+	n.connMu.Lock()
+	defer n.connMu.Unlock()
+	if n.ctx == nil || n.ctx.Err() != nil || (generation != 0 && n.lifecycleGeneration.Load() != generation) {
+		return false
+	}
 	n.mu.Lock()
-	defer n.mu.Unlock()
-	if n.ctx == nil || n.dialers[id] != nil {
-		return
+	if n.dialers[id] != nil {
+		n.mu.Unlock()
+		return true
 	}
 	ctx, cancel := context.WithCancel(n.ctx)
 	d := &dialer{kick: make(chan struct{}, 1), stop: cancel}
 	n.dialers[id] = d
 	n.wg.Add(1)
+	disc := n.disc
+	n.mu.Unlock()
 	go n.dialLoop(ctx, id, d)
-	if n.disc != nil {
+	if disc != nil {
 		// A new device may already be on the LAN: ask now rather than at
 		// the next periodic query.
-		n.disc.Query()
+		disc.Query()
 	}
+	return true
 }
 
 func (n *Node) stopDialer(id identity.DeviceID) {
@@ -209,9 +246,19 @@ func (n *Node) stopDialer(id identity.DeviceID) {
 }
 
 func (n *Node) kickDialer(id identity.DeviceID) {
+	n.kickDialerIfCurrent(id, 0)
+}
+
+func (n *Node) kickDialerIfCurrent(id identity.DeviceID, generation uint64) {
+	n.connMu.Lock()
+	if n.ctx == nil || n.ctx.Err() != nil || (generation != 0 && n.lifecycleGeneration.Load() != generation) {
+		n.connMu.Unlock()
+		return
+	}
 	n.mu.Lock()
 	d := n.dialers[id]
 	n.mu.Unlock()
+	n.connMu.Unlock()
 	if d != nil {
 		signal(d.kick)
 	}
@@ -473,8 +520,8 @@ func (n *Node) startSession(c *transport.Conn, outgoing bool) *protocol.Session 
 		preferred = id
 	}
 	n.connMu.Lock()
-	defer n.connMu.Unlock()
-	if n.ctx.Err() != nil {
+	if n.ctx == nil || n.ctx.Err() != nil {
+		n.connMu.Unlock()
 		c.Close()
 		return nil
 	}
@@ -483,6 +530,7 @@ func (n *Node) startSession(c *transport.Conn, outgoing bool) *protocol.Session 
 	n.mu.Unlock()
 	if old != nil {
 		if old.client != client && n.now().Sub(old.since) < raceWindow && old.client == preferred {
+			n.connMu.Unlock()
 			c.Close()
 			return old.s
 		}
@@ -494,17 +542,43 @@ func (n *Node) startSession(c *transport.Conn, outgoing bool) *protocol.Session 
 	n.sessions[id] = &sessionEntry{s: s, client: client, since: n.now()}
 	delete(n.incompat, id)
 	n.mu.Unlock()
-	if !n.model.OnConnected(s) {
+	// Do not hold connMu during model callbacks or key persistence. The
+	// session is already registered, so Stop can cancel and close it while
+	// these operations are in progress.
+	n.connMu.Unlock()
+	discard := func(reason string) {
+		// OnConnected may already have registered the peer in the model.
+		// If no Run goroutine was started, this is the only cleanup path.
+		n.model.OnDisconnected(s, errors.New(reason))
 		n.mu.Lock()
-		delete(n.sessions, id)
+		if e := n.sessions[id]; e != nil && e.s == s {
+			delete(n.sessions, id)
+		}
 		n.mu.Unlock()
-		s.Close("not accepted")
+		s.Close(reason)
+	}
+	if !n.model.OnConnected(s) {
+		discard("not accepted")
 		return nil
 	}
-	n.log.Info("connected", "device", id.Short(), "name", c.Peer.Name, "addr", c.RemoteAddr().String(), "outgoing", outgoing)
+	n.connMu.Lock()
+	active := n.ctx != nil && n.ctx.Err() == nil
+	n.connMu.Unlock()
+	if !active {
+		discard("shutting down")
+		return nil
+	}
 	n.learnKeys(c.Peer)
 	if outgoing {
 		n.restoreAccepted(id)
+	}
+	// Register the session goroutines only while holding connMu and with a
+	// final context check. Stop cannot cancel between this check and Add.
+	n.connMu.Lock()
+	if n.ctx == nil || n.ctx.Err() != nil {
+		n.connMu.Unlock()
+		discard("shutting down")
+		return nil
 	}
 	n.wg.Add(2)
 	go func() {
@@ -529,6 +603,8 @@ func (n *Node) startSession(c *transport.Conn, outgoing bool) *protocol.Session 
 		n.saveState()
 		n.kickDialer(id)
 	}()
+	n.connMu.Unlock()
+	n.log.Info("connected", "device", id.Short(), "name", c.Peer.Name, "addr", c.RemoteAddr().String(), "outgoing", outgoing)
 	return s
 }
 

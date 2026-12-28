@@ -60,7 +60,7 @@ type storedKeysV1 struct {
 }
 
 func (n *Node) loadFolderKeys() error {
-	b, err := n.opts.Secrets.Load(folderKeysSecret)
+	b, err := identity.LoadWithRepair(n.opts.Secrets, folderKeysSecret)
 	if errors.Is(err, identity.ErrNotFound) {
 		return nil
 	}
@@ -117,10 +117,18 @@ func sortKeys(fk *folderKey) {
 // saveFolderKeys is called with keysMu held. It also drops the cached
 // keyrings.
 func (n *Node) saveFolderKeys() error {
+	n.secretsMu.Lock()
+	defer n.secretsMu.Unlock()
+	if n.stopping.Load() {
+		return errNodeStopped
+	}
 	clear(n.keyrings)
 	b, err := json.Marshal(storedKeys{Version: 2, Folders: n.folderKeys})
 	if err != nil {
 		return err
+	}
+	if n.stopping.Load() {
+		return errNodeStopped
 	}
 	return n.opts.Secrets.Save(folderKeysSecret, b)
 }
@@ -134,6 +142,9 @@ func randomKey() ([]byte, error) {
 // ensureFolderKey creates generation 1 of a folder's key, unless the folder
 // is accepted from a peer's proposal: it then waits for the peer's key.
 func (n *Node) ensureFolderKey(folder string, offered bool) error {
+	if n.stopping.Load() {
+		return errNodeStopped
+	}
 	n.keysMu.Lock()
 	defer n.keysMu.Unlock()
 	if fk := n.folderKeys[folder]; fk != nil && len(fk.Keys) > 0 {

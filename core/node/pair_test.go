@@ -475,7 +475,11 @@ func TestPairingRefusals(t *testing.T) {
 	// Wrong token: refused, the right one stays valid.
 	bad := p
 	bad.Token = make([]byte, pairing.TokenSize)
-	if _, err := b.UsePairing(ctx, bad.String(), pairing.Grant{}); !errors.Is(err, ErrPairingRefused) {
+	badText, err := bad.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.UsePairing(ctx, badText, pairing.Grant{}); !errors.Is(err, ErrPairingRefused) {
 		t.Fatalf("wrong token: %v", err)
 	}
 	if b.Model().IsKnown(a.ID()) || a.Model().IsKnown(b.ID()) {
@@ -485,8 +489,12 @@ func TestPairingRefusals(t *testing.T) {
 	// preamble (it is for another ID): the token is never sent.
 	spoof := p
 	spoof.ID = x.ID()
+	spoofText, err := spoof.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
 	sctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	_, err = b.UsePairing(sctx, spoof.String(), pairing.Grant{})
+	_, err = b.UsePairing(sctx, spoofText, pairing.Grant{})
 	cancel()
 	if !errors.Is(err, transport.ErrNoAnswer) {
 		t.Fatalf("wrong identity: %v", err)

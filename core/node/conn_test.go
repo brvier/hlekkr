@@ -1,6 +1,8 @@
 package node
 
 import (
+	"context"
+	"errors"
 	"io"
 	"net"
 	"strconv"
@@ -8,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"hlekkr/core/config"
 	"hlekkr/core/identity"
 )
 
@@ -97,6 +100,167 @@ func (l *testOneConnListener) Close() error {
 	return nil
 }
 func (l *testOneConnListener) Addr() net.Addr { return &net.TCPAddr{} }
+
+func TestConcurrentStartStop(t *testing.T) {
+	n := newTestNode(t, "lifecycle")
+	// newTestNode starts the node; stop it so each iteration starts from the
+	// same state and also exercises a restart after a complete Stop.
+	n.Stop()
+	for iteration := 0; iteration < 10; iteration++ {
+		n.Stop()
+		begin := make(chan struct{})
+		startResult := make(chan error, 1)
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-begin
+			startResult <- n.Start(context.Background())
+		}()
+		for range 4 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-begin
+				n.Stop()
+			}()
+		}
+		close(begin)
+		wg.Wait()
+		close(startResult)
+		if err := <-startResult; err != nil {
+			t.Fatalf("iteration %d: Start: %v", iteration, err)
+		}
+		n.Stop()
+	}
+}
+
+func TestConcurrentStartCalls(t *testing.T) {
+	n := newTestNode(t, "concurrent-start")
+	n.Stop()
+	const callers = 4
+	begin := make(chan struct{})
+	results := make(chan error, callers)
+	var wg sync.WaitGroup
+	for range callers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-begin
+			results <- n.Start(context.Background())
+		}()
+	}
+	close(begin)
+	wg.Wait()
+	close(results)
+	succeeded := 0
+	for err := range results {
+		if err == nil {
+			succeeded++
+		}
+	}
+	if succeeded != 1 {
+		t.Fatalf("successful Start calls = %d, want 1", succeeded)
+	}
+	n.Stop()
+}
+
+func TestConcurrentFolderAddAndStop(t *testing.T) {
+	for iteration := 0; iteration < 10; iteration++ {
+		n := newTestNode(t, "folder-stop")
+		begin := make(chan struct{})
+		var wg sync.WaitGroup
+		var addErr error
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-begin
+			addErr = n.AddFolder(config.Folder{ID: "f", Path: n.folder})
+		}()
+		go func() {
+			defer wg.Done()
+			<-begin
+			n.Stop()
+		}()
+		close(begin)
+		wg.Wait()
+		if addErr != nil && !errors.Is(addErr, errNodeStopped) {
+			t.Fatalf("iteration %d: AddFolder: %v", iteration, addErr)
+		}
+		n.mu.Lock()
+		runners := len(n.runners)
+		n.mu.Unlock()
+		if runners != 0 {
+			t.Fatalf("iteration %d: Stop retained %d runners", iteration, runners)
+		}
+	}
+}
+
+func TestConfigChangesRejectedAfterStop(t *testing.T) {
+	n := newTestNode(t, "stopped-config")
+	n.Stop()
+	before := readFile(n.paths.ConfigFile)
+	id, err := identity.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := n.AddPeer(config.Peer{ID: id.ID.String(), Name: "late"}); !errors.Is(err, errNodeStopped) {
+		t.Fatalf("AddPeer after Stop = %v, want errNodeStopped", err)
+	}
+	if err := n.AddFolder(config.Folder{ID: "late", Path: n.folder}); !errors.Is(err, errNodeStopped) {
+		t.Fatalf("AddFolder after Stop = %v, want errNodeStopped", err)
+	}
+	if after := readFile(n.paths.ConfigFile); after != before {
+		t.Fatal("a configuration write happened after Stop")
+	}
+}
+
+func TestRestartRecreatesRuntimeEntries(t *testing.T) {
+	a, b := newTestNode(t, "restart-a"), newTestNode(t, "restart-b")
+	if err := a.AddPeer(config.Peer{ID: b.ID().String(), Name: b.Name(), Addresses: b.ListenAddrs()}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "initial dialer", 5*time.Second, func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.dialers[b.ID()] != nil
+	})
+	a.Stop()
+	a.mu.Lock()
+	empty := len(a.listeners) == 0 && len(a.dialers) == 0 && len(a.sessions) == 0 && len(a.runners) == 0
+	a.mu.Unlock()
+	if !empty {
+		t.Fatal("Stop retained runtime listeners, dialers, sessions or runners")
+	}
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "restarted listener and dialer", 5*time.Second, func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return len(a.listeners) == 1 && a.dialers[b.ID()] != nil
+	})
+}
+
+func TestDialSoonDoesNotSurviveRestart(t *testing.T) {
+	a := newTestNode(t, "delayed-dial")
+	id, err := identity.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.dialSoon(id.ID)
+	a.Stop()
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2500 * time.Millisecond)
+	a.mu.Lock()
+	_, exists := a.dialers[id.ID]
+	a.mu.Unlock()
+	if exists {
+		t.Fatal("a pairing callback from the previous lifecycle started a dialer")
+	}
+}
 
 func TestStopWaitsForIncomingHandler(t *testing.T) {
 	n := newTestNode(t, "node")

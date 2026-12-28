@@ -87,17 +87,30 @@ type Node struct {
 
 	ctx    context.Context
 	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	// lifecycleMu serializes Start and Stop. In particular, a Stop cannot
+	// wait on the WaitGroup while a concurrent Start is still adding to it.
+	lifecycleMu sync.Mutex
+	// setupWG tracks folder opens which may outlive the initial running
+	// check. Stop cancels first, waits for these opens, then snapshots resources.
+	setupWG sync.WaitGroup
+	wg      sync.WaitGroup
 
-	cfgMu     sync.Mutex // serializes configuration changes
-	mu        sync.Mutex
-	cfg       *config.Config
-	runners   map[string]*runner
-	openErrs  map[string]string // folders that failed to open
-	listeners []net.Listener
-	unlock    func() // releases the state directory's lock
-	dialers   map[identity.DeviceID]*dialer
-	sessions  map[identity.DeviceID]*sessionEntry
+	cfgMu       sync.Mutex // serializes configuration changes
+	stateSaveMu sync.Mutex
+	groupSaveMu sync.Mutex
+	secretsMu   sync.Mutex
+	stopping    atomic.Bool
+	// lifecycleGeneration invalidates delayed pairing callbacks across a
+	// Stop/Start boundary.
+	lifecycleGeneration atomic.Uint64
+	mu                  sync.Mutex
+	cfg                 *config.Config
+	runners             map[string]*runner
+	openErrs            map[string]string // folders that failed to open
+	listeners           []net.Listener
+	unlock              func() // releases the state directory's lock
+	dialers             map[identity.DeviceID]*dialer
+	sessions            map[identity.DeviceID]*sessionEntry
 	// network: the current network as the host reports it (phones);
 	// empty elsewhere. hostIPs: this device's addresses as the host
 	// reports them (network.go).
@@ -238,7 +251,7 @@ func New(opts Options) (*Node, error) {
 	if err := n.loadRestore(); err != nil {
 		return nil, err
 	}
-	n.loadGroup()
+	groupErr := n.loadGroup()
 	n.model = model.New(id.ID, cfg.Device.Name, n.now, model.Hooks{
 		FolderNeedsPull: n.folderNeedsPull,
 		Event:           n.modelEvent,
@@ -258,6 +271,13 @@ func New(opts Options) (*Node, error) {
 	}
 	n.model.SetIgnoredOffers(cfg.IgnoredIDs())
 	n.loadState()
+	n.revalidateGroup()
+	if groupErr != nil && n.group.HasContents() {
+		// Unmarshal may have skipped bad entries after loading valid ones.
+		// Rewrite only that valid subset. A wholesale JSON/version failure
+		// loads nothing and is left untouched for diagnosis.
+		n.saveGroup()
+	}
 	return n, nil
 }
 
@@ -308,13 +328,23 @@ func (n *Node) applyPeer(p config.Peer) {
 
 // Start opens the folders and starts listening and dialing.
 func (n *Node) Start(ctx context.Context) error {
+	n.lifecycleMu.Lock()
+	defer n.lifecycleMu.Unlock()
+	if n.cancel != nil {
+		return errors.New("node is already started")
+	}
 	unlock, err := lockState(n.paths.StateDir)
 	if err != nil {
 		return err
 	}
 	n.unlock = unlock
+	n.connMu.Lock()
 	n.ctx, n.cancel = context.WithCancel(ctx)
+	n.connMu.Unlock()
+	n.stopping.Store(false)
+	n.lifecycleGeneration.Add(1)
 	n.started = n.now()
+	n.revalidateGroup()
 	cfg := n.Config()
 	for _, fc := range cfg.Folders {
 		n.startFolder(fc)
@@ -326,7 +356,7 @@ func (n *Node) Start(ctx context.Context) error {
 	for _, addr := range cfg.Device.Listen {
 		ln, err := lc.Listen(n.ctx, "tcp", addr)
 		if err != nil {
-			n.Stop()
+			n.stopLocked()
 			return fmt.Errorf("listen %s: %w", addr, err)
 		}
 		n.log.Info("listening", "addr", ln.Addr().String())
@@ -407,11 +437,32 @@ func (n *Node) startDiscovery(cfg *config.Config) {
 }
 
 func (n *Node) startFolder(fc config.Folder) {
+	n.connMu.Lock()
+	if n.ctx == nil || n.ctx.Err() != nil {
+		n.connMu.Unlock()
+		return
+	}
+	n.setupWG.Add(1)
+	n.connMu.Unlock()
+	defer n.setupWG.Done()
 	r, err := n.openFolder(fc)
+
+	// Register the runner and Add its goroutine under the same barrier as
+	// Stop. If shutdown began while openFolder was running, close the
+	// unstarted runner before releasing that barrier.
+	n.connMu.Lock()
+	if n.ctx == nil || n.ctx.Err() != nil {
+		if r != nil {
+			r.closeUnstarted()
+		}
+		n.connMu.Unlock()
+		return
+	}
 	n.mu.Lock()
-	defer n.mu.Unlock()
 	if err != nil {
 		n.openErrs[fc.ID] = err.Error()
+		n.mu.Unlock()
+		n.connMu.Unlock()
 		n.log.Error("cannot open folder", "folder", fc.ID, "err", err)
 		go n.publish(model.Event{Type: "folder-error", Folder: fc.ID, Message: err.Error()})
 		return
@@ -419,18 +470,47 @@ func (n *Node) startFolder(fc config.Folder) {
 	delete(n.openErrs, fc.ID)
 	n.runners[fc.ID] = r
 	n.wg.Add(1)
+	n.mu.Unlock()
+	n.connMu.Unlock()
 	go func() {
 		defer n.wg.Done()
 		r.run()
 	}()
 }
 
-// Stop ends every activity and saves the state.
+// Stop ends every activity and saves the state. It is idempotent, and is
+// serialized with Start so concurrent lifecycle calls cannot add work while
+// Stop is waiting for it.
 func (n *Node) Stop() {
+	n.lifecycleMu.Lock()
+	defer n.lifecycleMu.Unlock()
+	n.stopLocked()
+}
+
+// stopLocked is Stop with lifecycleMu held. Start uses it to clean up a
+// partially started node without recursively taking the same mutex.
+func (n *Node) stopLocked() {
 	if n.cancel == nil {
 		return
 	}
+	// Wait for an in-progress configuration mutation, then reject new ones.
+	// Drain a secret write which began before the flag was set as well. Final
+	// state and group saves are deliberately not subject to this flag.
+	n.cfgMu.Lock()
+	n.stopping.Store(true)
+	n.cfgMu.Unlock()
+	n.secretsMu.Lock()
+	n.secretsMu.Unlock()
+	// startSession holds connMu while checking ctx, registering a session and
+	// adding its goroutines. Cancel under that barrier, then wait for folder
+	// opens which began before cancellation. No new setup can be added after
+	// the cancellation; the resource snapshot is taken only afterwards.
+	n.connMu.Lock()
+	n.lifecycleGeneration.Add(1)
 	n.cancel()
+	n.connMu.Unlock()
+	n.setupWG.Wait()
+	n.connMu.Lock()
 	n.mu.Lock()
 	for _, ln := range n.listeners {
 		ln.Close()
@@ -444,6 +524,7 @@ func (n *Node) Stop() {
 		runners = append(runners, r)
 	}
 	n.mu.Unlock()
+	n.connMu.Unlock()
 	for _, s := range sessions {
 		s.Close("shutting down")
 	}
@@ -451,8 +532,26 @@ func (n *Node) Stop() {
 		r.stop()
 	}
 	n.wg.Wait()
+	// No goroutine remains which could reference these runtime entries. Clear
+	// them so a later Start cannot inherit closed listeners, cancelled dialers
+	// or runners whose databases were already closed.
+	n.mu.Lock()
+	n.listeners = nil
+	clear(n.sessions)
+	clear(n.runners)
+	clear(n.dialers)
+	n.disc = nil
+	n.mu.Unlock()
 	n.saveState()
-	n.unlock()
+	if n.unlock != nil {
+		n.unlock()
+		n.unlock = nil
+	}
+	// Keep ctx for goroutines which read it during shutdown, but make a later
+	// Start possible only after all of those goroutines have finished.
+	n.connMu.Lock()
+	n.cancel = nil
+	n.connMu.Unlock()
 }
 
 // ListenAddrs returns the actual listening addresses.
@@ -491,6 +590,8 @@ func (n *Node) runner(id string) (*runner, error) {
 // ErrNotFound is returned for an unknown folder or device.
 var ErrNotFound = errors.New("not found")
 
+var errNodeStopped = errors.New("node is stopping")
+
 // ---------------------------------------------------------------- actions
 
 // Rescan asks a folder for an immediate scan.
@@ -521,6 +622,9 @@ func (n *Node) ConfirmDeletions(folder string) error {
 // updateConfig applies fn to a copy of the configuration, validates and
 // saves it, then makes it current.
 func (n *Node) updateConfig(fn func(c *config.Config) error) (*config.Config, error) {
+	if n.stopping.Load() {
+		return nil, errNodeStopped
+	}
 	n.mu.Lock()
 	c := n.cfg.Clone()
 	n.mu.Unlock()
@@ -530,6 +634,9 @@ func (n *Node) updateConfig(fn func(c *config.Config) error) (*config.Config, er
 	c.Defaults()
 	if err := c.Validate(); err != nil {
 		return nil, err
+	}
+	if n.stopping.Load() {
+		return nil, errNodeStopped
 	}
 	if err := c.Save(n.paths.ConfigFile); err != nil {
 		return nil, err
@@ -845,6 +952,9 @@ func (n *Node) loadState() {
 		}
 	}
 	n.records, _ = vault.MergeRecords(nil, n.records...)
+	// Restored devices are loaded above; revalidate before using the group
+	// to decide whether remote problem reports may be retained.
+	n.revalidateGroup()
 	for s, a := range p.Advertised {
 		if id, err := identity.ParseDeviceID(s); err == nil {
 			n.learned[id] = a
@@ -871,6 +981,8 @@ func (n *Node) loadState() {
 }
 
 func (n *Node) saveState() {
+	n.stateSaveMu.Lock()
+	defer n.stateSaveMu.Unlock()
 	p := persisted{LastSeen: map[string]time.Time{}, FirstKnown: map[string]time.Time{}}
 	for _, ps := range n.model.PeerStatuses() {
 		if !ps.LastSeen.IsZero() {
@@ -920,11 +1032,9 @@ func (n *Node) saveState() {
 		p.MobileData = &MobileData{Month: month, Used: used}
 	}
 	b, _ := json.MarshalIndent(p, "", "  ")
-	tmp := n.statePath() + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return
+	if err := writeAtomicFile(n.statePath(), b); err != nil {
+		n.log.Error("save state", "err", err)
 	}
-	os.Rename(tmp, n.statePath())
 }
 
 func (n *Node) housekeeping() {

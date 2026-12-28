@@ -158,6 +158,18 @@ func (r *runner) startWatch() {
 func (r *runner) stop() {
 	r.cancel()
 	<-r.done
+	r.closeResources()
+}
+
+// closeUnstarted closes a runner whose run goroutine was never started. It is
+// used when opening a folder races with Stop; unlike stop it must not wait on
+// done, since no goroutine will close that channel.
+func (r *runner) closeUnstarted() {
+	r.cancel()
+	r.closeResources()
+}
+
+func (r *runner) closeResources() {
 	if r.watch != nil {
 		r.watch.Close()
 	}

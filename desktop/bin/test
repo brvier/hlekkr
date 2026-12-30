@@ -2,12 +2,17 @@
 # Builds and runs the desktop application's tests, without a display. With
 # GRAB_DIR set, the window test also saves pictures of each view there. QMAKE
 # names the qmake of the Qt to build with where the system has none (macOS).
+# With SANITIZE=address, they are built with AddressSanitizer, apart from the
+# others: what the program reads after having freed it fails the run.
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
-mkdir -p "$ROOT/build/tests"
-cd "$ROOT/build/tests"
+SANITIZE="${SANITIZE:-}"
+BUILD="$ROOT/build/tests${SANITIZE:+-$SANITIZE}"
+mkdir -p "$BUILD"
+cd "$BUILD"
 
-"${QMAKE:-qmake6}" "$ROOT/tests/tests.pro"
+"${QMAKE:-qmake6}" ${SANITIZE:+CONFIG+=sanitizer "CONFIG+=sanitize_$SANITIZE"} "$ROOT/tests/tests.pro"
 make -j"$(getconf _NPROCESSORS_ONLN)"
-QT_QPA_PLATFORM=offscreen QT_FORCE_STDERR_LOGGING=1 ./desktop_tests "$@"
+# Qt keeps memory until the end on purpose: leaks are not looked for.
+ASAN_OPTIONS="${ASAN_OPTIONS:-detect_leaks=0}" QT_QPA_PLATFORM=offscreen QT_FORCE_STDERR_LOGGING=1 ./desktop_tests "$@"

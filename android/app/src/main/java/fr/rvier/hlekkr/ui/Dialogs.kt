@@ -24,7 +24,7 @@ fun ConfirmDialog(title: String, text: String, confirm: String, onConfirm: () ->
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
-        text = { Text(text) },
+        text = { Text(text, Modifier.verticalScroll(rememberScrollState())) },
         confirmButton = {
             TextButton(
                 onClick = { onDismiss(); onConfirm() },
@@ -48,3 +48,7 @@ fun PickDialog(title: String, onDismiss: () -> Unit, content: @Composable Column
 
 /** A folder's name: its label, or its ID. */
 fun folderTitle(f: JSONObject): String = f.optString("label").ifEmpty { f.optString("id") }
+
+/** The name of the folder with this ID among those of the phone, or the ID. */
+fun folderTitle(folders: List<JSONObject>?, id: String): String =
+    folders?.firstOrNull { it.optString("id") == id }?.let { folderTitle(it) } ?: id

@@ -2,8 +2,9 @@
 <!-- Interface in French (user documentation language). app_name comes from
      core/brand (build.gradle.kts), and so does every other mention of the
      project's name (format arguments). Problem labels mirror internal/fr/fr.go:
-     mobile/strings_test.go checks that every problem kind has one, listed in
-     ui/Labels.kt. tools:locale tells lint the default strings are French. -->
+     mobile/strings_test.go checks that every problem kind has one, and a
+     sentence that says what to do about it, both listed in ui/Labels.kt.
+     tools:locale tells lint the default strings are French. -->
 <resources xmlns:tools="http://schemas.android.com/tools" tools:locale="fr">
     <string name="loading">Démarrage…</string>
     <string name="channel_sync">Synchronisation</string>
@@ -37,7 +38,6 @@
     <string name="copied">Copié</string>
     <string name="grant">Autoriser</string>
     <string name="granted">Autorisé</string>
-    <string name="open_settings">Ouvrir les réglages</string>
 
     <string name="ago_now">à l\'instant</string>
     <string name="ago_minutes">il y a %1$d min</string>
@@ -88,9 +88,66 @@
     <string name="problem_vault_key_retired">Clé de dossier refusée par un nœud non fiable</string>
     <string name="problem_vault_unreadable">Entrées d\'un nœud non fiable illisibles ici</string>
     <string name="problem_no_recovery_sheet">Fiche de secours à imprimer</string>
+    <string name="problem_sheet_not_received">Fiche de secours pas encore reçue par un nœud</string>
     <string name="problem_restore_pending">Restauration en attente d\'un nœud</string>
     <string name="problem_mobile_data_cap">Plafond mensuel de données mobiles atteint</string>
+    <string name="problem_watch_unavailable">Surveillance des fichiers indisponible</string>
+    <string name="problem_share_one_sided">Dossier partagé d\'un seul côté</string>
+    <string name="problem_folder_in_clear">Dossier resté en clair sur un nœud non fiable</string>
+    <string name="problem_vault_purge_blocked">Ancienne clé encore ouverte sur un nœud non fiable</string>
+    <string name="problem_config_missing">Configuration disparue, plus rien n\'est synchronisé</string>
+    <string name="problem_config_changed">Configuration modifiée à la main, redémarrage nécessaire</string>
+    <string name="problem_config_invalid">Réglage inutilisable dans la configuration</string>
+    <string name="problem_new_identity">Nouvelle identité, appareils à appairer de nouveau</string>
+    <string name="problem_state_unreadable">Fichier d\'état illisible, mis de côté</string>
+    <string name="problem_save_failed">Fichier impossible à enregistrer</string>
+    <string name="problem_revocation_conflict">Deux appareils se sont révoqués l\'un l\'autre</string>
+    <string name="problem_revocation_kept">Révocation maintenue après le retrait de son auteur</string>
+    <string name="problem_clock_skew">Horloge décalée</string>
+    <string name="problem_trust_mismatch">Niveau de confiance différent selon les appareils</string>
+    <string name="problem_folder_key_missing">Clé du dossier manquante</string>
     <string name="problem_problems_truncated">Autres problèmes, non transmis</string>
+
+    <!-- What to do about each problem, on whichever device has it. -->
+    <string name="help_root_missing">Le dossier n\'est plus à son emplacement : stockage retiré, ou dossier déplacé. Rien n\'est supprimé ailleurs. Remettez-le en place : la synchronisation reprend toute seule.</string>
+    <string name="help_no_file_access">Rendez à l\'application l\'accès aux fichiers, dans Réglages › Autorisations. D\'ici là, ce dossier n\'est ni lu ni modifié ; la synchronisation reprend ensuite toute seule.</string>
+    <string name="help_folder_error">Le dossier ne peut être ni lu ni écrit : stockage plein ou retiré, ou accès refusé. Une fois la cause levée, la synchronisation reprend toute seule.</string>
+    <string name="help_mass_deletion">Beaucoup de fichiers ont été supprimés d\'un coup sur un autre appareil. Rien n\'est supprimé sans un accord, à donner dans le dossier.</string>
+    <string name="help_file_error">Ce fichier ne peut être ni lu ni écrit : place insuffisante, nom que le stockage refuse, ou accès refusé. Les autres continuent, et celui-ci est réessayé.</string>
+    <string name="help_conflict">Un fichier a été modifié à deux endroits à la fois. Les deux versions sont gardées : choisissez dans le dossier.</string>
+    <string name="help_waiting_peer">Des changements attendent cet appareil. Allumez-le et connectez-le : ils lui arriveront tout seuls.</string>
+    <string name="help_stale_device">Allumez-le et connectez-le. S\'il est perdu, ou s\'il ne sert plus, retirez-le du groupe depuis Appareils.</string>
+    <string name="help_protocol_incompatible">Les versions des deux appareils ne se comprennent pas : mettez à jour la plus ancienne.</string>
+    <string name="help_stalled">Un appareil connecté n\'envoie plus rien depuis dix minutes. Vérifiez son état et sa connexion, et redémarrez-le au besoin.</string>
+    <string name="help_untrusted_statement">Un nœud non fiable a voulu ajouter un appareil au groupe, ou en retirer un. Il n\'en a pas le droit : rien n\'a changé. S\'il a d\'abord été adopté comme appareil de confiance, c\'est sans gravité : effacez l\'avertissement. Sinon, retirez ce nœud du groupe.</string>
+    <string name="help_key_rotation_needed">Un appareil retiré du groupe connaît la clé de ce dossier : avec elle, il lirait ce qu\'un nœud non fiable en garde. Renouvelez-la.</string>
+    <string name="help_self_revoked">Un autre appareil a retiré celui-ci du groupe : il ne synchronise plus rien, et garde ses fichiers. Appairez-le de nouveau s\'il doit y revenir.</string>
+    <string name="help_hub_unreachable">Vérifiez que le port du pivot est ouvert sur la box, et que son adresse publique est la bonne. Les appareils du même réseau continuent d\'y accéder.</string>
+    <string name="help_ddns_failed">L\'adresse publique du pivot n\'est plus tenue à jour : vérifiez la commande de DNS dynamique dans sa configuration.</string>
+    <string name="help_vault_tampered">Un nœud non fiable a présenté des données modifiées. Rien n\'en a été repris : vos fichiers sont intacts. Vérifiez cette machine, ou retirez-la du groupe.</string>
+    <string name="help_vault_block_corrupt">Le disque de ce nœud a abîmé des données. Elles sont redemandées aux appareils qui ont les fichiers ; si cela se répète, remplacez ce disque.</string>
+    <string name="help_vault_key_retired">La clé de ce dossier a été renouvelée ailleurs. Connectez cet appareil à un autre appareil de confiance : il recevra la nouvelle.</string>
+    <string name="help_vault_unreadable">Il manque une clé de ce dossier à cet appareil. Connectez-le à un autre appareil de confiance : il la recevra.</string>
+    <string name="help_no_recovery_sheet">Sans elle, si vous perdez tous vos appareils de confiance, la copie gardée par le nœud non fiable est illisible pour toujours.</string>
+    <string name="help_sheet_not_received">La fiche a été faite pendant que les nœuds qui gardent ce dossier étaient absents : elle n\'ouvre rien tant que l\'un d\'eux n\'a pas revu un de vos appareils. Allumez-en un et connectez-le.</string>
+    <string name="help_restore_pending">Le nœud n\'a pas encore accepté cet appareil. Laissez les deux allumés et connectés : les fichiers arriveront ensuite tout seuls.</string>
+    <string name="help_mobile_data_cap">Les échanges reprennent en Wi-Fi, ou le mois prochain. Le plafond se change dans Réglages › Données mobiles.</string>
+    <string name="help_watch_unavailable">Les changements faits dans ce dossier ne sont plus vus aussitôt, mais à l\'analyse suivante. Sous Linux, relevez la limite fs.inotify.max_user_watches.</string>
+    <string name="help_share_one_sided">Un appareil n\'a pas ce dossier, ou ne le partage pas en retour : rien n\'est échangé avec lui. Acceptez-y le dossier, ou partagez-le depuis cet appareil. Si un nœud non fiable n\'accepte plus ce téléphone, adoptez-le de nouveau d\'ici.</string>
+    <string name="help_folder_in_clear">Un nœud non fiable a encore ce dossier en clair, de quand il était de confiance. Plus rien n\'est échangé avec lui. Retirez-y le dossier, puis effacez les fichiers restés sur son disque : il en gardera ensuite une copie chiffrée.</string>
+    <string name="help_vault_purge_blocked">Des données n\'existent sur le nœud que sous l\'ancienne clé : il les garde, et cette clé les ouvre encore. Connectez tous vos appareils de confiance pour qu\'elles y soient renvoyées.</string>
+    <string name="help_config_missing">Les réglages de l\'application ont disparu : elle ne connaît plus ni vos dossiers ni vos appareils. Vos fichiers sont intacts, mais plus rien n\'est synchronisé. Appairez de nouveau ce téléphone avec un de vos appareils, puis ajoutez vos dossiers.</string>
+    <string name="help_config_changed">Le fichier de configuration a été modifié à la main. Redémarrez l\'application sur cet appareil pour qu\'il soit relu ; d\'ici là, aucun réglage n\'est enregistré.</string>
+    <string name="help_config_invalid">Un réglage du fichier de configuration ne convient pas tel qu\'il est écrit : une autre valeur sert à sa place. Corrigez-le sur cet appareil, puis redémarrez-y l\'application.</string>
+    <string name="help_new_identity">L\'identité de cet appareil a été perdue, et remplacée par une nouvelle que les autres ne connaissent pas. Appairez-le de nouveau.</string>
+    <string name="help_state_unreadable">Un fichier interne de cet appareil était abîmé : il est mis de côté, et ce qu\'il contenait est oublié. Les autres appareils redonnent la liste du groupe. Si cela se répète, vérifiez le disque.</string>
+    <string name="help_save_failed">Le disque refuse un fichier de l\'application, faute de place par exemple. Ce que vous avez décidé s\'applique, mais serait oublié au redémarrage. Faites de la place : l\'enregistrement est réessayé toutes les cinq minutes.</string>
+    <string name="help_revocation_conflict">Les deux sont hors du groupe. Appairez de nouveau celui qui doit y rester.</string>
+    <string name="help_revocation_kept">L\'appareil que vous venez de retirer avait lui-même retiré celui-ci, qui reste dehors. Appairez-le de nouveau s\'il doit rester dans le groupe.</string>
+    <string name="help_clock_skew">L\'heure de deux appareils diffère de plus de cinq minutes. Réglez-les sur l\'heure automatique : les dates des fichiers et les conflits en dépendent.</string>
+    <string name="help_trust_mismatch">Cet appareil n\'a pas le même niveau de confiance ici et ailleurs dans le groupe. Le vôtre ne change pas. S\'il n\'est pas le bon, retirez cet appareil, puis appairez-le de nouveau.</string>
+    <string name="help_folder_key_missing">Sans la clé de ce dossier, rien ne part vers un nœud non fiable. Un appareil de confiance qui l\'a la donne dès qu\'il se connecte ; si aucun ne l\'a, renouvelez-la.</string>
+    <string name="help_problems_truncated">La liste complète se lit sur l\'appareil lui-même.</string>
 
     <!-- Premiers pas (D53) -->
     <string name="intro_title">Premiers pas</string>
@@ -119,7 +176,7 @@
     <string name="intro_folders_trash">Les suppressions passent par la corbeille</string>
     <string name="intro_folders_trash_text">Un fichier supprimé ou remplacé par un autre appareil va dans la corbeille du dossier. Une suppression massive attend votre accord.</string>
     <string name="intro_background_title">Synchroniser sans y penser</string>
-    <string name="intro_background_text">L\'application se réveille quand une photo est prise, et toutes les 15 minutes pour recevoir : inutile de l\'ouvrir. Android lui demande pour cela trois autorisations.</string>
+    <string name="intro_background_text">L\'application se réveille quand une photo est prise, et toutes les 15 minutes pour recevoir : inutile de l\'ouvrir. Android lui demande pour cela quatre autorisations.</string>
 
     <!-- État -->
     <string name="hero_ok">Tout est à jour</string>
@@ -143,15 +200,28 @@
     <string name="offered_by">Proposé par %1$s</string>
     <string name="offer_ignore">Ne pas synchroniser sur ce téléphone</string>
     <string name="offer_ignore_title">Ne plus proposer « %1$s » ?</string>
-    <string name="offer_ignore_text">Il disparaît des dossiers proposés. Vous pourrez encore l\'accepter depuis l\'onglet Dossiers, section « Dossiers ignorés ».</string>
+    <string name="offer_ignore_text">Il disparaît des dossiers proposés. Vous pourrez encore l\'accepter : il reste à la fin de la liste des dossiers, sur l\'accueil.</string>
     <string name="offer_ignore_confirm">Ignorer</string>
     <string name="offer_ignored">« %1$s » n\'est plus proposé.</string>
     <string name="ignored_by">Ignoré · proposé par %1$s</string>
     <string name="accept">Accepter</string>
     <string name="dismiss">Effacer</string>
+    <plurals name="problem_more">
+        <item quantity="one">Et %1$d autre dans ce dossier, dont l\'écran les montre tous.</item>
+        <item quantity="many">Et %1$d autres dans ce dossier, dont l\'écran les montre tous.</item>
+        <item quantity="other">Et %1$d autres dans ce dossier, dont l\'écran les montre tous.</item>
+    </plurals>
     <string name="reported_by">Signalé par %1$s</string>
     <string name="reported_by_at">Signalé par %1$s, %2$s</string>
     <string name="open_folder">Ouvrir le dossier</string>
+    <string name="rotate_key">Renouveler la clé</string>
+    <string name="rotate_key_title">Renouveler la clé de « %1$s » ?</string>
+    <string name="rotate_key_text">Ce dossier aura une nouvelle clé, que n\'aura aucun appareil retiré du groupe. Un nœud non fiable qui garde ce dossier le recevra de nouveau en entier : cela peut être long. La fiche de secours sera à refaire.</string>
+    <string name="rotate_key_done">Clé de « %1$s » renouvelée.</string>
+    <string name="give_up_node">Ne plus attendre ce nœud</string>
+    <string name="give_up_title">Ne plus attendre %1$s ?</string>
+    <string name="give_up_text">Les fichiers que lui seul garde ne reviendront pas : il faudra présenter de nouveau la fiche de secours.</string>
+    <string name="give_up_done">%1$s n\'est plus attendu.</string>
 
     <!-- Dossiers -->
     <string name="folders_empty">Aucun dossier pour l\'instant. Acceptez un dossier proposé par un autre appareil, ou créez-en un.</string>
@@ -233,7 +303,8 @@
         <item quantity="many">%1$d fichiers nulle part ailleurs (%2$s)</item>
         <item quantity="other">%1$d fichiers nulle part ailleurs (%2$s)</item>
     </plurals>
-    <string name="files_title">Fichiers</string>
+    <string name="files_alone">Pas encore ailleurs</string>
+    <string name="files_recent">Fichiers, les plus récents d\'abord</string>
     <string name="saved_nowhere">Pas encore sauvegardé ailleurs</string>
     <plurals name="saved_on">
         <item quantity="one">Sauvegardé sur %1$d appareil</item>
@@ -247,19 +318,26 @@
     </plurals>
     <string name="conflicts_title">Conflits</string>
     <string name="conflict_text">Modifié à deux endroits à la fois : les deux versions sont gardées, choisissez.</string>
+    <string name="conflict_text_alone">Le fichier a été supprimé depuis : il n\'en reste que cette copie.</string>
+    <string name="conflict_text_to_come">Le fichier n\'est pas encore arrivé sur ce téléphone. Attendez-le pour choisir, ou gardez les deux.</string>
     <string name="conflict_original">Le fichier : %1$s, %2$s, par %3$s</string>
-    <string name="conflict_original_gone">Le fichier : supprimé depuis</string>
     <string name="conflict_copy">La copie : %1$s, %2$s, par %3$s</string>
     <string name="keep_original">Le fichier</string>
     <string name="keep_conflict">La copie</string>
     <string name="keep_both">Les deux</string>
-    <string name="kept">Gardé : %1$s. L\'autre version est dans la corbeille.</string>
+    <string name="keep_alone">Garder la copie</string>
+    <string name="kept_original">%1$s est gardé. La copie est dans la corbeille.</string>
+    <string name="kept_conflict">La copie remplace %1$s. L\'autre version est dans la corbeille.</string>
+    <string name="kept_both">Les deux versions sont gardées. La copie s\'appelle maintenant %1$s.</string>
+    <string name="kept_alone">La copie est gardée, sous le nom %1$s.</string>
     <string name="errors_title">Fichiers en erreur</string>
     <string name="unknown_device">appareil inconnu</string>
 
     <string name="camera_title">Sauvegarder les photos</string>
     <string name="camera_promo">Vos photos et vidéos partent dès qu\'elles sont prises.</string>
     <string name="camera_text">Les photos et vidéos de %1$s partent vers les appareils choisis dès qu\'elles sont prises, sans ouvrir l\'application. Rien n\'est reçu ni supprimé sur ce téléphone.</string>
+    <string name="camera_deleted_title">Une photo supprimée ici l\'est aussi ailleurs</string>
+    <string name="camera_deleted">Effacez une photo de ce téléphone, et les appareils qui la reçoivent la retirent aussi. Elle y reste un an dans la corbeille du dossier. Pour la garder, copiez-la d\'abord dans un autre dossier.</string>
     <string name="camera_to">Envoyer vers</string>
     <string name="camera_no_device">Ajoutez d\'abord un appareil.</string>
     <string name="camera_start">Sauvegarder les photos</string>
@@ -267,13 +345,18 @@
 
     <string name="folder_accept_title">Accepter « %1$s »</string>
     <string name="folder_accept_text">Proposé par %1$s. Il sera rangé ici, synchronisé dans les deux sens ; changez-le si vous voulez.</string>
+    <string name="vault_removed">Copie chiffrée retirée de ce téléphone</string>
+    <string name="vault_again_title">Reprendre « %1$s »</string>
+    <string name="vault_again_text">Vous avez retiré ce dossier de ce téléphone, qui en gardait une copie chiffrée sans pouvoir la lire. Repris, il en garde de nouveau une, à partir de ce qui est encore là.</string>
+    <string name="vault_again">Garder de nouveau ce dossier</string>
     <string name="offer_gone">Ce dossier n\'est plus proposé : il a déjà été accepté, ou retiré.</string>
     <string name="folder_label">Nom</string>
     <string name="folder_path">Emplacement</string>
+    <string name="folder_filled">Il y a déjà des fichiers à cet endroit : ils partiront aussi vers les autres appareils.</string>
     <string name="folder_type">Sens</string>
     <string name="folder_type_sendreceive">Envoi et réception : les changements vont dans les deux sens.</string>
     <string name="folder_type_receiveonly">Réception seule : ce téléphone reçoit, ses propres changements ne partent pas.</string>
-    <string name="folder_type_sendonly">Envoi seul : ce téléphone envoie, rien n\'est reçu ni supprimé ici.</string>
+    <string name="folder_type_sendonly">Envoi seul : ce téléphone envoie ses fichiers et ses suppressions, et ne reçoit rien.</string>
     <string name="folder_devices">Partager avec</string>
     <string name="folder_shared_with">Partagé avec</string>
     <string name="folder_shared_none">Aucun appareil : ce dossier ne quitte pas ce téléphone.</string>
@@ -286,13 +369,15 @@
     <string name="picker_use">Choisir ce dossier</string>
     <string name="picker_new">Nouveau dossier ici…</string>
     <string name="picker_new_title">Nouveau dossier dans %1$s</string>
+    <string name="picker_new_refused">Le stockage du téléphone refuse ce nom : ni / \\ : * ? \" &lt; &gt; |, ni point ou espace à la fin.</string>
     <string name="picker_type">Saisir</string>
     <string name="picker_type_title">Saisir un chemin</string>
+    <string name="picker_type_refused">Il faut un chemin complet, comme /storage/emulated/0/Documents, sans \\ : * ? \" &lt; &gt; |, ni point ou espace à la fin d\'un nom.</string>
     <string name="picker_path">Chemin</string>
     <string name="picker_choose">Choisir</string>
 
     <string name="network_title">Réseau</string>
-    <string name="network_text">Le Wi-Fi n\'est jamais limité. En données mobiles, les fichiers plus gros attendent le Wi-Fi.</string>
+    <string name="network_text">En Wi-Fi, rien n\'est limité. En données mobiles, les fichiers plus gros attendent le Wi-Fi. Un Wi-Fi facturé à l\'usage, comme un partage de connexion, compte comme des données mobiles.</string>
     <string name="net_wifi_only">Wi-Fi seulement</string>
     <string name="net_any">Wi-Fi et données mobiles, sans limite</string>
     <string name="net_any_upto">Wi-Fi, et données mobiles jusqu\'à %1$s par fichier</string>
@@ -317,7 +402,7 @@
     <string name="scan_title">Scanner un code</string>
     <string name="scan_hint">Visez le code d\'appairage %1$s affiché par l\'autre appareil.</string>
     <string name="scan_not_ours">Ce n\'est pas un code d\'appairage %1$s.</string>
-    <string name="scan_where">Sur un ordinateur : panneau %1$s › Ajouter un appareil, ou %2$s pair dans un terminal.</string>
+    <string name="scan_where">Sur un ordinateur : panneau %1$s › Appairer un appareil, ou %2$s pair dans un terminal.</string>
     <string name="scan_type">Saisir ou coller le code</string>
     <string name="scan_again">Scanner un autre code</string>
     <string name="pair_paste">Code d\'appairage</string>
@@ -333,12 +418,13 @@
     <string name="adopt_ask_text">Cet appareil a demandé à rejoindre votre groupe. Choisissez ce que vous lui confiez.</string>
     <string name="adopt">Ajouter</string>
     <string name="joining">Connexion à %1$s…</string>
-    <string name="joining_text">Jusqu\'à 30 secondes si l\'appareil tarde à répondre.</string>
+    <string name="joining_text">Jusqu\'à une minute si l\'appareil tarde à répondre.</string>
     <string name="paired_with">Relié à %1$s</string>
     <string name="paired_text">Ce téléphone est %1$s pour le groupe.</string>
     <string name="adopted_text">Il est %1$s pour le groupe.</string>
     <string name="paired_already">Ces deux appareils étaient déjà reliés.</string>
     <string name="pair_failed">L\'appairage n\'a pas abouti</string>
+    <string name="pair_failed_why">L\'appairage n\'a pas abouti. %1$s</string>
 
     <string name="show_intro">Choisissez ce que le nouvel appareil recevra, puis affichez le code.</string>
     <string name="grant_trust">Le nouvel appareil sera</string>
@@ -350,7 +436,7 @@
     <string name="code_left">Valable encore %1$s, une seule fois</string>
     <string name="code_expired">Ce code a expiré</string>
     <string name="code_new">Afficher un nouveau code</string>
-    <string name="code_text">Sur l\'autre appareil : Ajouter un appareil › Scanner son code.</string>
+    <string name="code_text">Sur un téléphone : Ajouter un appareil › Scanner son code. Sur un ordinateur : collez le lien dans l\'application, ou après %1$s pair dans un terminal.</string>
     <string name="copy_link">Copier le lien</string>
     <string name="code_used">%1$s a rejoint le groupe</string>
     <string name="code_used_text">Les dossiers choisis lui sont proposés.</string>
@@ -358,14 +444,41 @@
     <!-- Erreurs, dites en mots -->
     <string name="err_pairing_refused">Code refusé : il a expiré (5 minutes), ou il a déjà servi. Affichez-en un nouveau sur l\'autre appareil.</string>
     <string name="err_payload">Ce code n\'est pas un code d\'appairage valide.</string>
-    <string name="err_unreachable">L\'autre appareil ne répond pas. Il doit être allumé, et sur le même réseau Wi-Fi que ce téléphone. Un Wi-Fi invité, qui isole les appareils, ne convient pas.</string>
+    <string name="err_unreachable">L\'autre appareil ne répond pas. Il doit être allumé, et sur le même réseau Wi-Fi que ce téléphone, ou joignable par Internet si c\'est un pivot. Un Wi-Fi invité, qui isole les appareils, ne convient pas.</string>
+    <string name="err_no_network">Ce téléphone n\'est sur aucun réseau. Connectez-le au Wi-Fi de l\'autre appareil, puis recommencez.</string>
     <string name="err_permission">Accès refusé : autorisez l\'accès aux fichiers dans les réglages.</string>
+    <string name="err_sheet">Ce texte n\'est pas celui d\'une fiche de secours, ou il est incomplet ou mal recopié. Vérifiez-le, ou scannez le code de la fiche.</string>
+    <string name="err_sheet_group">Mal recopié : le groupe « %1$s » a %2$s caractères, au lieu de %3$s. Comparez-le à la fiche.</string>
+    <string name="err_more_deletions">D\'autres suppressions sont arrivées entre-temps : rien n\'est encore supprimé. Vérifiez le nouveau nombre, puis confirmez.</string>
+    <string name="err_no_deletion">Plus aucune suppression n\'attend votre accord.</string>
+    <string name="err_pairing_busy">Un appairage est déjà en cours sur ce téléphone. Attendez sa fin, puis recommencez.</string>
+    <string name="err_pairing_lost">La connexion s\'est coupée avant la réponse de l\'autre appareil. Recommencez.</string>
+    <string name="err_pairing_silent">L\'autre appareil n\'a pas répondu à temps. Regardez s\'il a ajouté ce téléphone avant de recommencer.</string>
+    <string name="err_own_code">Ce code vient de ce téléphone : c\'est à l\'autre appareil de le scanner.</string>
+    <string name="err_removed_refused">Ce téléphone a été retiré du groupe, et l\'autre appareil ne l\'a pas repris : son code est faux, a expiré ou a déjà servi. Affichez-en un nouveau là-bas.</string>
+    <string name="err_member_removed">L\'autre appareil a été retiré du groupe : il ne peut plus y faire entrer ce téléphone. Utilisez le code d\'un appareil qui en fait encore partie.</string>
+    <string name="err_removed">Ce téléphone a été retiré du groupe : il ne peut plus y faire entrer personne. Revenez-y d\'abord, avec le code d\'un appareil qui en fait partie.</string>
+    <string name="err_code_of_node">L\'autre appareil est un nœud non fiable : il ne peut pas faire entrer ce téléphone dans le groupe. Utilisez le code d\'un appareil de confiance.</string>
+    <string name="err_held_trusted">L\'autre appareil fait déjà confiance à ce téléphone, et son code en ferait un nœud non fiable. Pour cela, retirez d\'abord ce téléphone sur l\'autre appareil.</string>
+    <string name="err_held_node">Pour l\'autre appareil, ce téléphone est un nœud non fiable, qui ne peut pas l\'ajouter au groupe.</string>
+    <string name="err_other_trust">Cet appareil est déjà dans le groupe, avec un autre niveau de confiance. Pour en changer, retirez-le, puis ajoutez-le de nouveau.</string>
+    <string name="err_node_adds">Ce téléphone est un nœud non fiable : il ne peut pas faire entrer un appareil dans le groupe. Faites-le depuis un appareil de confiance.</string>
+    <string name="err_node_removes">Ce téléphone est un nœud non fiable : le groupe ne tiendrait pas compte de ce retrait. Faites-le depuis un appareil de confiance.</string>
+    <string name="err_node_restores">Ce téléphone est un nœud non fiable : il ne doit pas recevoir les clés de la fiche. Restaurez sur un autre appareil.</string>
+    <string name="err_path_taken">Un autre dossier synchronisé occupe déjà cet emplacement, ou une partie. Choisissez-en un autre.</string>
+    <string name="err_folder_ending">Un dossier que vous avez retiré finit encore son travail sur ses fichiers. Recommencez dans un moment.</string>
+    <string name="err_sheet_nothing">Aucun dossier n\'est gardé par un nœud non fiable : il n\'y a rien à mettre sur une fiche. Partagez d\'abord un dossier avec un tel nœud.</string>
+    <string name="err_restore_not_empty">Un dossier de la fiche contient déjà des fichiers à cet endroit, et une restauration n\'écrase rien. Choisissez une autre destination.</string>
+    <string name="err_restore_waits">Une restauration attend encore un nœud : l\'accueil dit lequel. Laissez-le répondre, ou ne l\'attendez plus, avant d\'utiliser une autre fiche.</string>
+    <string name="err_restore_other_folder">Ce téléphone a déjà un autre dossier sous le même identifiant qu\'un de ceux de la fiche. Arrêtez ici sa synchronisation, ou restaurez sur un autre appareil.</string>
+    <string name="err_sheet_nodes_gone">Les nœuds de cette fiche ont été retirés du groupe : ils ne rendront plus rien avec elle. Utilisez une fiche plus récente.</string>
+    <string name="err_wakes">Le réveil en arrière-plan n\'a pas pu être programmé : %1$s</string>
     <string name="err_generic">Échec : %1$s</string>
 
     <!-- Réglages -->
     <string name="permissions_title">Autorisations</string>
     <string name="permissions_all_ok">Tout est autorisé</string>
-    <string name="permissions_all_ok_text">Fichiers, batterie et notifications</string>
+    <string name="permissions_all_ok_text">Fichiers, arrière-plan et notifications</string>
     <string name="all_files">Accès aux fichiers</string>
     <string name="all_files_text">Pour synchroniser des dossiers du téléphone, photos comprises.</string>
     <string name="battery">Activité en arrière-plan</string>
@@ -376,7 +489,7 @@
     <string name="mobile_data_used">%1$s utilisés en %2$s</string>
     <string name="mobile_data_cap_is">Plafond mensuel : %1$s</string>
     <string name="mobile_data_cap_title">Plafond mensuel</string>
-    <string name="mobile_data_cap_text">Au-delà, plus rien ne s\'échange en données mobiles jusqu\'au mois suivant ; le Wi-Fi n\'est pas compté.</string>
+    <string name="mobile_data_cap_text">Au-delà, plus rien ne s\'échange en données mobiles jusqu\'au mois suivant. Le Wi-Fi n\'est pas compté, sauf s\'il est facturé à l\'usage, comme un partage de connexion.</string>
     <string name="mobile_data_no_cap">aucun</string>
     <string name="mobile_data_reached">Plafond atteint : plus rien en données mobiles ce mois-ci.</string>
     <string name="security_title">Secours</string>
@@ -384,18 +497,31 @@
     <string name="sheet_short">Pour tout restaurer si vous perdez vos appareils.</string>
     <string name="sheet_text">Avec cette fiche et un nœud non fiable, un appareil neuf restaure les dossiers que ce nœud garde, même si tous les autres appareils sont perdus.</string>
     <string name="sheet_warning_title">Elle se garde comme une clé</string>
-    <string name="sheet_warning">Qui la lit peut lire ces dossiers : imprimez-la et rangez-la hors ligne. Les captures d\'écran sont bloquées sur cet écran.</string>
+    <string name="sheet_warning">Qui la lit peut lire ces dossiers : imprimez-la et rangez-la hors ligne. Si vous passez par un fichier PDF, effacez-le ensuite. Les captures d\'écran sont bloquées ici.</string>
     <string name="sheet_create">Créer la fiche</string>
-    <string name="sheet_hide">Masquer</string>
+    <string name="sheet_print">Imprimer</string>
+    <string name="sheet_check">Avant de quitter, vérifiez que la fiche imprimée est complète et lisible : elle n\'est gardée nulle part ailleurs, et l\'application ne vous la réclamera plus.</string>
+    <string name="sheet_unreceived">Aucun de ces nœuds n\'est connecté : la fiche n\'ouvrira rien tant que l\'un d\'eux n\'aura pas revu cet appareil.</string>
+    <string name="sheet_copy">Copier le texte</string>
+    <string name="sheet_page">%1$s, page %2$d sur %3$d.</string>
+    <string name="sheet_printed_about">Créée le %1$s\nDossiers : %2$s\nNœuds non fiables : %3$s</string>
+    <string name="sheet_printed_use">Qui lit cette fiche peut lire ces dossiers : elle se garde hors ligne, comme une clé. Avec elle et un de ces nœuds, un appareil neuf les restaure : « Restaurer depuis une fiche » dans l\'application %1$s d\'un téléphone, ou %2$s restore FICHIER DOSSIER sur un ordinateur. Elle ne couvre pas les clés renouvelées après sa création.</string>
+    <string name="sheet_leave_title">Avez-vous la fiche ?</string>
+    <string name="sheet_leave_text">Si elle n\'est pas imprimée, elle est perdue en quittant : il faudra en créer une autre.</string>
+    <string name="sheet_leave">Quitter</string>
+    <string name="sheet_lost">La fiche de secours qui vient d\'être créée n\'a été vue par personne : elle est perdue. Créez-en une autre.</string>
     <string name="restore_title">Restaurer depuis une fiche</string>
     <string name="restore_short">Sur un appareil neuf, avec une fiche de secours.</string>
-    <string name="restore_text">Chaque dossier de la fiche est restauré dans un sous-dossier vide, à mesure que le nœud l\'envoie.</string>
+    <string name="restore_text">Chaque dossier de la fiche est restauré dans son propre sous-dossier, vide ou nouveau, à mesure que le nœud l\'envoie.</string>
     <string name="restore_scan">Scanner la fiche</string>
     <string name="restore_sheet">Texte de la fiche</string>
     <string name="restore_dir">Dossier de destination</string>
     <string name="restore_start">Restaurer</string>
     <string name="restore_started_title">Restauration commencée</string>
-    <string name="restore_started">Les fichiers arrivent à mesure que le nœud les envoie. L\'écran État suit la progression.</string>
+    <string name="restore_started">Les fichiers arrivent à mesure que le nœud les envoie. L\'accueil montre où en est chaque dossier.</string>
+    <string name="restore_present">Déjà sur ce téléphone, laissés en place : %1$s.</string>
+    <string name="restore_sheet_corrected">Un caractère mal recopié de la fiche a été retrouvé et corrigé.</string>
+    <string name="restore_sheet_unchecked">Cette fiche, faite par une version plus ancienne, n\'a pas de somme de contrôle : une erreur de copie y passe inaperçue. Si des fichiers n\'arrivent pas, comparez le texte à la fiche imprimée.</string>
     <string name="about_title">À propos</string>
     <string name="version_title">Version</string>
     <string name="licenses_title">Licences</string>
@@ -417,10 +543,16 @@
     <string name="device_id_title">Identifiant</string>
     <string name="device_gone">Cet appareil n\'est plus dans le groupe.</string>
     <string name="device_remove">Retirer du groupe</string>
-    <string name="device_remove_note">Retirer un appareil du groupe le retire chez tous vos appareils : il ne reçoit plus rien et ne peut plus se connecter. Ses fichiers restent chez lui.</string>
+    <string name="device_remove_note">Retirer un appareil du groupe le retire chez tous vos appareils : il ne reçoit plus rien et ne peut plus se connecter. Ses fichiers restent chez lui. Si ce téléphone a lui-même été retiré du groupe, l\'appareil n\'est retiré que d\'ici.</string>
     <string name="device_remove_title">Retirer %1$s du groupe ?</string>
     <string name="device_remove_text">Tous vos appareils l\'oublient. Ses fichiers restent chez lui, mais plus rien ne lui est envoyé. Pour le reprendre, il faudra l\'appairer de nouveau.</string>
     <string name="device_remove_confirm">Retirer</string>
     <string name="device_removed">%1$s est retiré du groupe.</string>
     <string name="folder_remove_note">Arrêter la synchronisation retire ce dossier de ce téléphone seulement : ses fichiers restent ici et sur les autres appareils.</string>
+
+    <!-- Background work and what Android allows it. -->
+    <string name="problem_no_file_access">Accès aux fichiers retiré</string>
+    <string name="unused">Même sans ouvrir l\'application</string>
+    <string name="unused_text">Android arrête une application qui n\'est pas ouverte pendant quelques mois. Dans l\'écran suivant, désactivez ce qui la concerne si elle est « inutilisée ».</string>
+    <string name="keys_lost">Les clés de cet appareil ne peuvent plus être lues. Réinstallez l\'application, puis appairez-la de nouveau.</string>
 </resources>

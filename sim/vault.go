@@ -51,28 +51,24 @@ func (c *Cluster) keyring(folder string) *vault.Keyring {
 	return vault.NewKeyring(folder, []*vault.Key{c.key})
 }
 
-func (n *Node) startVault() error {
-	st, err := vault.OpenStore("shared", n.dbPath, n.vfs, index.Options{Synchronous: "OFF"})
+// openVault starts what the untrusted node keeps of the folder.
+func (n *Node) openVault() error {
+	err := n.insist(func() (err error) {
+		n.store, err = vault.OpenStore("shared", n.dbPath, n.disk, index.Options{Synchronous: "OFF", Now: n.now})
+		return err
+	})
 	if err != nil {
 		return err
 	}
-	n.store = st
-	m := model.New(n.id, n.name, n.c.now, model.Hooks{Async: func(fn func()) { fn() }}, nil)
-	var trusted []identity.DeviceID
-	for _, o := range n.c.trusted() {
-		m.SetDevice(model.Device{ID: o.id, Name: o.name, Trust: model.Trusted})
-		trusted = append(trusted, o.id)
-	}
-	n.vf = vault.NewFolder(st, n.c.now, func(e vault.Event) {
+	n.vf = vault.NewFolder(n.store, n.now, func(e vault.Event) {
 		switch e.Type {
 		case "vault-entry-refused":
 			n.c.logf("%s: %s", n.name, e.Message)
 		case "vault-updated":
-			m.LocalIndexChanged("shared")
+			n.model.LocalIndexChanged("shared")
 		}
 	})
-	m.AddVault(model.FolderSpec{Engine: engine.Config{ID: "shared"}, Devices: trusted}, n.vf)
-	n.model = m
+	n.model.AddVault(model.FolderSpec{Engine: engine.Config{ID: "shared"}, Devices: n.sharing()}, n.vf)
 	return nil
 }
 
@@ -100,10 +96,12 @@ func envelopeOf(sf *pb.SealedFile) *pb.Envelope {
 }
 
 // tamperMessage may alter a sealed index update sent by the malicious node
-// to a trusted device.
+// to a trusted device. One that exchanges nothing for now, or that stopped
+// sharing with the node or left the folder while it was on its way, does not
+// read it.
 func (c *Cluster) tamperMessage(to *Node, msg *pb.Message) *pb.Message {
 	u := msg.GetSealedIndexUpdate()
-	if u == nil || len(u.Files) == 0 {
+	if u == nil || len(u.Files) == 0 || to.held || to.away || to.unshared[len(c.nodes)-1] {
 		return msg
 	}
 	u = proto.Clone(u).(*pb.SealedIndexUpdate)
@@ -173,6 +171,16 @@ func (c *Cluster) tamperMessage(to *Node, msg *pb.Message) *pb.Message {
 	return out
 }
 
+// Attacks returns the tamperings the malicious node injected towards
+// trusted devices, and those the trusted devices reported.
+func (c *Cluster) Attacks() (injected, detected int) {
+	for _, n := range c.trusted() {
+		injected += c.injected[n.idx]
+		detected += n.tampered
+	}
+	return injected, detected
+}
+
 // tamperBlock may alter an encrypted block served by the malicious node.
 func (c *Cluster) tamperBlock(to *Node, resp *pb.BlockResponse) *pb.BlockResponse {
 	if resp.Error != pb.BlockError_BLOCK_OK || len(resp.Data) == 0 || c.rng.IntN(100) >= 30 {
@@ -227,7 +235,7 @@ func (c *Cluster) checkVault(add func(string, ...any)) {
 			stored = append(stored, b)
 		}
 	}
-	for name, e := range v.vfs.Snapshot("") {
+	for name, e := range v.mfs.Snapshot("") {
 		if !e.Dir && !e.Symlink {
 			stored = append(stored, e.Data)
 		}
@@ -255,13 +263,13 @@ func (c *Cluster) checkVault(add func(string, ...any)) {
 // contents (their unique first line), file names, symlink targets.
 func (c *Cluster) secrets() [][]byte {
 	var out [][]byte
-	for content := range c.contents {
+	for content := range c.written {
 		line, _, _ := strings.Cut(content, "\n")
 		if len(line) >= 16 {
 			out = append(out, []byte(line))
 		}
 	}
-	for _, f := range simFiles {
+	for _, f := range c.files {
 		if len(f) >= 5 {
 			out = append(out, []byte(path.Base(f)))
 		}

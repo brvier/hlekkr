@@ -31,6 +31,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import fr.rvier.hlekkr.R
+import fr.rvier.hlekkr.core.mobile.Mobile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -52,9 +53,13 @@ private fun folders(dir: String): List<File>? {
         ?.sortedWith { a, b -> collator.compare(a.name, b.name) }
 }
 
-/** A name for a new folder: one level, no separator. */
+/** A name for a new folder: one level, that the phone's storage accepts as it is. */
 private fun validName(name: String): Boolean =
-    name.isNotBlank() && '/' !in name && name.trim() != "." && name.trim() != ".."
+    name.isNotBlank() && Mobile.storageName(name.trim()) == name.trim()
+
+/** A path from the top, where every name is one the phone's storage accepts. */
+private fun validPath(path: String): Boolean =
+    File(path.trim()).isAbsolute && path.trim().split('/').filter { it.isNotEmpty() }.all(::validName)
 
 /**
  * Picks where a folder goes, the way a file manager shows the phone's
@@ -84,8 +89,8 @@ fun FolderPicker(start: String, suggested: String, onPick: (String) -> Unit, onD
                 ?: volumes.first().path,
         )
     }
-    var naming by remember { mutableStateOf(false) }
-    var typing by remember { mutableStateOf(false) }
+    var naming by rememberSaveable { mutableStateOf(false) }
+    var typing by rememberSaveable { mutableStateOf(false) }
     val here = dir
     val volume = here?.let(::volumeOf)
     // Up goes to the folder above; from the top of a storage, to the list of
@@ -143,8 +148,9 @@ fun FolderPicker(start: String, suggested: String, onPick: (String) -> Unit, onD
         TextDialog(
             stringResource(R.string.picker_new_title, prettyPath(here)),
             stringResource(R.string.folder_label),
-            suggested.replace('/', '_').trim(),
+            Mobile.storageName(suggested.trim()),
             ::validName,
+            stringResource(R.string.picker_new_refused),
             onDone = { onPick(File(here, it.trim()).path) },
             onDismiss = { naming = false },
         )
@@ -154,28 +160,36 @@ fun FolderPicker(start: String, suggested: String, onPick: (String) -> Unit, onD
             stringResource(R.string.picker_type_title),
             stringResource(R.string.picker_path),
             here.orEmpty(),
-            { File(it.trim()).isAbsolute },
+            ::validPath,
+            stringResource(R.string.picker_type_refused),
             onDone = { onPick(File(it.trim()).path) },
             onDismiss = { typing = false },
         )
     }
 }
 
-/** One line to type, then "Choose". */
+/** One line to type, then "Choose"; [refused] says what is expected when it is not [valid]. */
 @Composable
 private fun TextDialog(
     title: String,
     label: String,
     initial: String,
     valid: (String) -> Boolean,
+    refused: String,
     onDone: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var text by remember { mutableStateOf(initial) }
+    var text by rememberSaveable { mutableStateOf(initial) }
+    val wrong = text.isNotBlank() && !valid(text)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
-        text = { OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), label = { Text(label) }, singleLine = true) },
+        text = {
+            OutlinedTextField(
+                text, { text = it }, Modifier.fillMaxWidth(), label = { Text(label) }, singleLine = true, isError = wrong,
+                supportingText = if (wrong) { { Text(refused) } } else null,
+            )
+        },
         confirmButton = {
             TextButton(enabled = valid(text), onClick = { onDismiss(); onDone(text) }) { Text(stringResource(R.string.picker_choose)) }
         },

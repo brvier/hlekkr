@@ -97,7 +97,7 @@ func TestTwinChangedBeforeFirstExchange(t *testing.T) {
 	la, _ := a.db.Local("edited.txt")
 	lb, _ := b.db.Local("edited.txt")
 	if !sameEntry(la, lb) || !index.VectorEqual(la.Version, lb.Version) ||
-		index.Get(la.Version, a.id.ShortID()) == 0 || index.Get(la.Version, b.id.ShortID()) == 0 {
+		index.Get(la.Version, a.counter()) == 0 || index.Get(la.Version, b.counter()) == 0 {
 		t.Fatalf("entries: a %v, b %v", la, lb)
 	}
 }
@@ -344,9 +344,10 @@ func TestValidateRemoteAncestors(t *testing.T) {
 // back, as an edit concurrent with a deletion.
 func TestDeletionAfterEditBeatsItsReturn(t *testing.T) {
 	clock := &testClock{t: time.Unix(1700000000, 0)}
-	a := newNode(t, "a", clock, Config{})
-	b := newNode(t, "b", clock, Config{})
-	c := newNode(t, "c", clock, Config{})
+	alone := Config{MassDeleteRatio: 2} // the only file may go
+	a := newNode(t, "a", clock, alone)
+	b := newNode(t, "b", clock, alone)
+	c := newNode(t, "c", clock, alone)
 	b.write("x", "base")
 	syncAll(t, a, b, c)
 	src := newSource(a, b, c)

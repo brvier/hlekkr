@@ -1,5 +1,7 @@
 package fr.rvier.hlekkr.ui
 
+import android.net.Uri
+import android.os.Environment
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,11 +14,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -32,7 +35,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -41,18 +44,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import fr.rvier.hlekkr.R
-import fr.rvier.hlekkr.Scheduler
 import fr.rvier.hlekkr.api
 import fr.rvier.hlekkr.core.mobile.Core
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.OffsetDateTime
@@ -63,29 +60,30 @@ import java.time.format.FormatStyle
 fun folderTone(f: JSONObject): Tone {
     val problems = (f.optJSONArray("errors")?.length() ?: 0) + (f.optJSONArray("conflicts")?.length() ?: 0)
     return when {
-        f.optString("state") == "error" || problems > 0 -> Tone.BAD
         f.optBoolean("paused") -> Tone.IDLE
+        f.optString("state") == "error" || problems > 0 -> Tone.BAD
         f.optBoolean("waitingNetwork") || (f.optInt("pendingDeletions") > 0) -> Tone.ATTENTION
         f.optString("state") in setOf("scanning", "syncing") || f.optInt("needFiles") + f.optInt("needDeletions") > 0 -> Tone.BUSY
         else -> Tone.GOOD
     }
 }
 
-/** A folder's state in a few words: the most pressing thing first. */
+/** A folder's state in a few words: suspended or not, then the most pressing thing first. */
 @Composable
 fun folderState(f: JSONObject): String {
     val errors = f.optJSONArray("errors")?.length() ?: 0
     val conflicts = f.optJSONArray("conflicts")?.length() ?: 0
     val need = f.optInt("needFiles") + f.optInt("needDeletions")
-    return when {
-        errors + conflicts > 0 -> listOfNotNull(
-            if (errors > 0) pluralStringResource(R.plurals.files_in_error, errors, errors) else null,
-            if (conflicts > 0) pluralStringResource(R.plurals.conflicts, conflicts, conflicts) else null,
-        ).joinToString(", ")
-        f.optBoolean("paused") -> stringResource(R.string.folder_paused)
-        f.optBoolean("waitingNetwork") -> stringResource(R.string.waiting_wifi)
-        need > 0 -> pluralStringResource(R.plurals.to_receive, need, need)
-        else -> label("folder_state_", f.optString("state"))
+    return listOfNotNull(
+        if (f.optBoolean("paused")) stringResource(R.string.folder_paused) else null,
+        if (errors > 0) pluralStringResource(R.plurals.files_in_error, errors, errors) else null,
+        if (conflicts > 0) pluralStringResource(R.plurals.conflicts, conflicts, conflicts) else null,
+    ).joinToString(", ").ifEmpty {
+        when {
+            f.optBoolean("waitingNetwork") -> stringResource(R.string.waiting_wifi)
+            need > 0 -> pluralStringResource(R.plurals.to_receive, need, need)
+            else -> label("folder_state_", f.optString("state"))
+        }
     }
 }
 
@@ -102,16 +100,14 @@ fun FolderTile(f: JSONObject, size: Int = 40) = when {
  * files over the size limit (videos) wait for Wi-Fi.
  */
 @Composable
-fun CameraSetupScreen(core: Core, nav: Nav) {
-    val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
+fun CameraSetupScreen(core: Core, screen: Screen, nav: Nav) {
+    val chrome = LocalChrome.current
     val devices = polled { JSONArray(core.api("GET", "/devices")).objects() }
     val status = polled { JSONObject(core.api("GET", "/status")) }
-    var chosen by remember { mutableStateOf<Set<String>?>(null) }
-    var wifiOnly by remember { mutableStateOf(false) }
-    var maxSize by remember { mutableLongStateOf(DEFAULT_MOBILE_MAX) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
+    val allFiles = polled(every = 1500) { Environment.isExternalStorageManager() }
+    var chosen by rememberSaveable { mutableStateOf<Set<String>?>(null) }
+    var wifiOnly by rememberSaveable { mutableStateOf(false) }
+    var maxSize by rememberSaveable { mutableLongStateOf(DEFAULT_MOBILE_MAX) }
     val folderLabel = stringResource(R.string.camera_label, status?.optString("name").orEmpty())
     // Every trusted device is chosen to begin with.
     if (chosen == null && devices != null) chosen = devices.filter { it.optString("trust") != "untrusted" }.map { it.optString("id") }.toSet()
@@ -121,10 +117,14 @@ fun CameraSetupScreen(core: Core, nav: Nav) {
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text(stringResource(R.string.camera_text, prettyPath(cameraDir)), style = MaterialTheme.typography.bodyLarge)
+            Group {
+                Item(stringResource(R.string.camera_deleted_title), stringResource(R.string.camera_deleted),
+                    icon = { Badge(Glyphs.Warning, Tone.ATTENTION) })
+            }
             Permissions(compact = true, only = setOf("files"))
             if (devices != null && devices.isEmpty()) {
                 Group { Note(stringResource(R.string.camera_no_device)) }
-                Button(onClick = { nav.replace("add-device") }, Modifier.fillMaxWidth()) { Text(stringResource(R.string.add_device)) }
+                Button(onClick = { nav.replace(screen, "add-device") }, Modifier.fillMaxWidth()) { Text(stringResource(R.string.add_device)) }
                 return@Column
             }
             Group(stringResource(R.string.camera_to)) {
@@ -140,25 +140,21 @@ fun CameraSetupScreen(core: Core, nav: Nav) {
                 }
             }
             Group { NetworkPolicyItem(wifiOnly, maxSize) { w, m -> wifiOnly = w; maxSize = m } }
-            ErrorText(error)
-            Button(enabled = !busy && chosen.orEmpty().isNotEmpty() && status != null, modifier = Modifier.fillMaxWidth(), onClick = {
-                busy = true
-                scope.launch {
-                    runCatching {
-                        val me = status!!.optString("deviceId").replace("-", "").take(7).lowercase()
-                        val id = "photos-$me"
-                        core.api("POST", "/folders", JSONObject()
-                            .put("id", id)
-                            .put("label", folderLabel)
-                            .put("path", cameraDir)
-                            .put("type", "sendonly")
-                            .put("network", if (wifiOnly) "wifi-only" else "any")
-                            .put("mobileMaxFileSize", if (wifiOnly) 0 else maxSize)
-                            .put("devices", JSONArray(chosen.orEmpty().toList())))
-                        withContext(Dispatchers.IO) { Scheduler.armAll(ctx, core) }
-                        id
-                    }.onSuccess { nav.replace("folder/$it") }.onFailure { error = friendly(ctx, it) }
-                    busy = false
+            ErrorText(screen.error)
+            val ready = !screen.busy && allFiles == true && chosen.orEmpty().isNotEmpty() && status != null
+            Button(enabled = ready, modifier = Modifier.fillMaxWidth(), onClick = {
+                chrome.submit(then = { nav.replace(screen, "folder/$it") }) {
+                    val me = status!!.optString("deviceId").replace("-", "").take(7).lowercase()
+                    val id = "photos-$me"
+                    core.api("POST", "/folders", JSONObject()
+                        .put("id", id)
+                        .put("label", folderLabel)
+                        .put("path", cameraDir)
+                        .put("type", "sendonly")
+                        .put("network", if (wifiOnly) "wifi-only" else "any")
+                        .put("mobileMaxFileSize", if (wifiOnly) 0 else maxSize)
+                        .put("devices", JSONArray(chosen.orEmpty().toList())))
+                    id
                 }
             }) { Text(stringResource(R.string.camera_start)) }
         }
@@ -172,42 +168,54 @@ private fun date(iso: String): String =
             .format(DateTimeFormatter.ofLocalizedDateTime(FormatStyle.SHORT))
     }.getOrDefault(iso)
 
+/** Files of a folder as the core lists them, and whether it has [more]. */
+private class Listing(val files: List<JSONObject>, val more: Boolean)
+
+/** The first [count] files the core lists for [query], read a page at a time. */
+private suspend fun listFiles(core: Core, id: String, query: String, count: Int): Listing {
+    // By name: a file changed between two pages can be on both.
+    val files = LinkedHashMap<String, JSONObject>()
+    var after = ""
+    do {
+        val limit = minOf(count - files.size, 1000)
+        val page = JSONObject(core.api("GET", "/folders/$id/files?$query&limit=$limit&after=" + Uri.encode(after)))
+        page.optJSONArray("files")?.objects().orEmpty().forEach { files[it.optString("name")] = it }
+        after = page.optString("next")
+    } while (after.isNotEmpty() && files.size < count)
+    return Listing(files.values.toList(), after.isNotEmpty())
+}
+
 @Composable
-fun FolderScreen(core: Core, id: String, nav: Nav) {
-    val ctx = LocalContext.current
+fun FolderScreen(core: Core, screen: Screen, nav: Nav) {
+    val id = screen.arg
     val chrome = LocalChrome.current
-    val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
-    var removing by remember(id) { mutableStateOf(false) }
-    var sharing by remember(id) { mutableStateOf(false) }
-    var unsharing by remember(id) { mutableStateOf<String?>(null) }
-    var limit by remember(id) { mutableIntStateOf(100) }
-    // Bumped after an action, to read the folder again at once.
-    var tick by remember(id) { mutableIntStateOf(0) }
-    val f = polled(id, tick) { JSONObject(core.api("GET", "/folders/$id")) }
-    val backup = polled(id, every = 5000) { runCatching { JSONObject(core.api("GET", "/folders/$id/backup")) }.getOrNull() }
-    val page = polled(id, limit, every = 5000) { runCatching { JSONObject(core.api("GET", "/folders/$id/files?limit=$limit")) }.getOrNull() }
-    val conflicts = polled(id, tick, every = 5000) { JSONArray(core.api("GET", "/folders/$id/conflicts")).objects() }
-    val devices = polled(every = 5000) { JSONArray(core.api("GET", "/devices")).objects() }
-    fun act(done: String? = null, block: suspend () -> Unit) {
-        scope.launch {
-            runCatching { block() }
-                .onSuccess { if (done != null) chrome.say(done) }
-                .onFailure { chrome.say(friendly(ctx, it)) }
-            tick++
-        }
+    var removing by rememberSaveable { mutableStateOf(false) }
+    var sharing by rememberSaveable { mutableStateOf(false) }
+    var unsharing by rememberSaveable { mutableStateOf<String?>(null) }
+    var asked by rememberSaveable { mutableIntStateOf(100) }
+    var askedAlone by rememberSaveable { mutableIntStateOf(100) }
+    val f = polled(chrome.acted) { JSONObject(core.api("GET", "/folders/$id")) }
+    // Changes with the files, here or on the devices that share the folder:
+    // where each one is kept, and the lists, are then read again.
+    val mark = f?.let { listOf(it.optLong("sequence"), it.optString("lastPull"), it.optJSONArray("devices").strings()) }
+    val backup = reread(mark = mark) { JSONObject(core.api("GET", "/folders/$id/backup")) }
+    val hasAlone = (backup?.optInt("nowhere") ?: 0) > 0
+    val alone = reread(hasAlone, askedAlone, mark = backup) {
+        if (hasAlone) listFiles(core, id, "sort=recent&only=nowhere", askedAlone) else Listing(emptyList(), false)
     }
+    val recent = reread(asked, mark = mark) { listFiles(core, id, "sort=recent", asked) }
+    val conflicts = polled(chrome.acted, every = 5000) { JSONArray(core.api("GET", "/folders/$id/conflicts")).objects() }
+    val devices = polled(every = 5000) { JSONArray(core.api("GET", "/devices")).objects() }
     val paused = f?.optBoolean("paused") == true
-    val rescanned = stringResource(R.string.rescan_requested)
-    // Read in callbacks, for messages that hold what the core answered.
-    val res = LocalResources.current
     Page(
         f?.optString("label")?.ifEmpty { id } ?: id,
         onBack = nav::back,
         actions = {
-            IconButton(onClick = { act(rescanned) { core.api("POST", "/folders/$id/rescan") } }) {
-                Icon(Glyphs.Sync, stringResource(R.string.rescan))
-            }
+            // The core refuses both this and the deletions below while the folder is suspended.
+            IconButton(enabled = !paused, onClick = {
+                chrome.act(said = { chrome.text(R.string.rescan_requested) }) { core.api("POST", "/folders/$id/rescan") }
+            }) { Icon(Glyphs.Sync, stringResource(R.string.rescan)) }
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Glyphs.More, stringResource(R.string.more_actions)) }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -216,9 +224,8 @@ fun FolderScreen(core: Core, id: String, nav: Nav) {
                         leadingIcon = { Icon(if (paused) Glyphs.Sync else Glyphs.Pause, null) },
                         onClick = {
                             menu = false
-                            act {
+                            chrome.act {
                                 core.api("POST", "/folders/$id/" + if (paused) "resume" else "pause")
-                                withContext(Dispatchers.IO) { Scheduler.armAll(ctx, core) }
                             }
                         },
                     )
@@ -242,6 +249,8 @@ fun FolderScreen(core: Core, id: String, nav: Nav) {
                             .joinToString("\n"),
                         icon = { Badge(tone.glyph(), tone) },
                     )
+                    val error = f.optString("error")
+                    if (error.isNotEmpty()) Note(error, MaterialTheme.colorScheme.error)
                     val local = f.optInt("receiveOnlyChanges")
                     if (local > 0) Note(pluralStringResource(R.plurals.local_changes, local, local))
                     val held = f.optInt("heldFiles")
@@ -281,9 +290,10 @@ fun FolderScreen(core: Core, id: String, nav: Nav) {
                     Group(label("problem_", "mass-deletion")) {
                         Note(pluralStringResource(R.plurals.folder_deletions, deletions, deletions))
                         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.End) {
-                            TextButton(onClick = { act { core.api("POST", "/folders/$id/confirm-deletions") } }) {
-                                Text(stringResource(R.string.folder_deletions_confirm))
-                            }
+                            // With the number shown: more may have come since.
+                            TextButton(enabled = !paused, onClick = {
+                                chrome.act { core.api("POST", "/folders/$id/confirm-deletions", JSONObject().put("count", deletions)) }
+                            }) { Text(stringResource(R.string.folder_deletions_confirm)) }
                         }
                     }
                 }
@@ -292,14 +302,10 @@ fun FolderScreen(core: Core, id: String, nav: Nav) {
                 item { SectionTitle(stringResource(R.string.conflicts_title)) }
                 conflicts.forEach { c ->
                     item {
-                        ConflictCard(c) { keep ->
-                            scope.launch {
-                                runCatching {
-                                    JSONObject(core.api("POST", "/conflicts/resolve", JSONObject()
-                                        .put("folder", id).put("name", c.optString("name")).put("keep", keep)))
-                                }.onSuccess { chrome.say(res.getString(R.string.kept, it.optString("kept"))) }
-                                    .onFailure { chrome.say(friendly(ctx, it)) }
-                                tick++
+                        ConflictCard(c) { keep, said ->
+                            chrome.act(said = { chrome.text(said, it.optString("kept")) }) {
+                                JSONObject(core.api("POST", "/conflicts/resolve", JSONObject()
+                                    .put("folder", id).put("name", c.optString("name")).put("keep", keep)))
                             }
                         }
                     }
@@ -321,13 +327,13 @@ fun FolderScreen(core: Core, id: String, nav: Nav) {
             }
             if (backup != null) item { Backup(backup) }
             if (f.optString("type") != "vault") {
-                item {
+                // Its key keeps its choices open when something comes above it.
+                item(key = "network") {
                     Group {
                         NetworkPolicyItem(f.optString("network") == "wifi-only", f.optLong("mobileMaxFileSize")) { w, m ->
-                            act {
+                            chrome.act {
                                 core.api("POST", "/folders/$id/network", JSONObject()
                                     .put("network", if (w) "wifi-only" else "any").put("mobileMaxFileSize", m))
-                                withContext(Dispatchers.IO) { Scheduler.armAll(ctx, core) }
                             }
                         }
                     }
@@ -344,30 +350,21 @@ fun FolderScreen(core: Core, id: String, nav: Nav) {
                     }
                 }
             }
-            val files = page?.optJSONArray("files")?.objects().orEmpty()
-            if (files.isNotEmpty()) {
-                item {
-                    Group(stringResource(R.string.files_title)) {
-                        files.forEach { FileItem(it) }
-                        if (page?.optString("next").orEmpty().isNotEmpty() && limit < 1000) {
-                            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.Center) {
-                                TextButton(onClick = { limit += 100 }) { Text(stringResource(R.string.more)) }
-                            }
-                        }
-                    }
-                }
-            }
+            files(R.string.files_alone, alone) { askedAlone += 100 }
+            val above = alone?.files.orEmpty().mapTo(HashSet()) { it.optString("name") }
+            files(R.string.files_recent, recent?.let { l -> Listing(l.files.filter { it.optString("name") !in above }, l.more) }) { asked += 100 }
         }
     }
     unsharing?.let { sid ->
         val who = deviceName(devices?.firstOrNull { it.optString("id") == sid }, sid)
         val title = f?.let { folderTitle(it) } ?: id
-        val done = stringResource(R.string.unshared_done, title, who)
         ConfirmDialog(
             stringResource(R.string.unshare_title, title, who),
             stringResource(R.string.unshare_text, who),
             stringResource(R.string.unshare_confirm),
-            onConfirm = { act(done) { core.api("DELETE", "/folders/$id/devices/$sid") } },
+            onConfirm = {
+                chrome.act(said = { chrome.text(R.string.unshared_done, title, who) }) { core.api("DELETE", "/folders/$id/devices/$sid") }
+            },
             onDismiss = { unsharing = null },
         )
     }
@@ -376,10 +373,9 @@ fun FolderScreen(core: Core, id: String, nav: Nav) {
         val title = folderTitle(f)
         PickDialog(stringResource(R.string.share_pick_folder_title, title), onDismiss = { sharing = false }) {
             devices.filter { it.optString("id") !in shared }.forEach { d ->
-                val done = stringResource(R.string.shared_done, title, deviceName(d))
                 DeviceItem(d, onClick = {
                     sharing = false
-                    act(done) {
+                    chrome.act(said = { chrome.text(R.string.shared_done, title, deviceName(d)) }) {
                         core.api("POST", "/folders/$id/devices", JSONObject().put("device", d.optString("id")))
                     }
                 })
@@ -387,24 +383,12 @@ fun FolderScreen(core: Core, id: String, nav: Nav) {
         }
     }
     if (removing) {
-        AlertDialog(
-            onDismissRequest = { removing = false },
-            title = { Text(stringResource(R.string.folder_remove_title)) },
-            text = { Text(stringResource(R.string.folder_remove_text)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    removing = false
-                    scope.launch {
-                        runCatching {
-                            core.api("DELETE", "/folders/$id")
-                            withContext(Dispatchers.IO) { Scheduler.armAll(ctx, core) }
-                        }.onSuccess { nav.back() }.onFailure { chrome.say(friendly(ctx, it)) }
-                    }
-                }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
-                    Text(stringResource(R.string.folder_remove_confirm))
-                }
-            },
-            dismissButton = { TextButton(onClick = { removing = false }) { Text(stringResource(R.string.cancel)) } },
+        ConfirmDialog(
+            stringResource(R.string.folder_remove_title),
+            stringResource(R.string.folder_remove_text),
+            stringResource(R.string.folder_remove_confirm),
+            onConfirm = { chrome.act(then = { nav.leave(screen) }) { core.api("DELETE", "/folders/$id") } },
+            onDismiss = { removing = false },
         )
     }
 }
@@ -456,26 +440,37 @@ private fun Legend(color: Color, text: String) {
     }
 }
 
-/** A conflict copy and the file it conflicts with, and the three choices. */
+/**
+ * A conflict copy and the file it conflicts with, and the choices. [onKeep]
+ * gets the one made and the message that says what came of it.
+ */
 @Composable
-private fun ConflictCard(c: JSONObject, onKeep: (String) -> Unit) {
+private fun ConflictCard(c: JSONObject, onKeep: (keep: String, said: Int) -> Unit) {
     val unknown = stringResource(R.string.unknown_device)
+    val here = c.optBoolean("originalExists")
+    // Deleted since: the copy is the only version left, nothing to choose. If
+    // not, a file that is not here is still to come from another device.
+    val gone = c.optBoolean("originalGone")
     Group {
         Item(
             c.optString("original"),
-            stringResource(R.string.conflict_text),
+            stringResource(
+                when {
+                    here -> R.string.conflict_text
+                    gone -> R.string.conflict_text_alone
+                    else -> R.string.conflict_text_to_come
+                }
+            ),
             icon = { Badge(Glyphs.Warning, Tone.BAD) },
         )
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                if (c.optBoolean("originalExists")) {
+            if (here) {
+                Text(
                     stringResource(R.string.conflict_original, size(c.optLong("originalSize")),
-                        date(c.optString("originalModified")), c.optString("originalBy").ifEmpty { unknown })
-                } else {
-                    stringResource(R.string.conflict_original_gone)
-                },
-                style = MaterialTheme.typography.bodyMedium,
-            )
+                        date(c.optString("originalModified")), c.optString("originalBy").ifEmpty { unknown }),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
             Text(
                 stringResource(R.string.conflict_copy, size(c.optLong("size")), date(c.optString("modified")),
                     c.optString("by").ifEmpty { unknown }),
@@ -483,14 +478,28 @@ private fun ConflictCard(c: JSONObject, onKeep: (String) -> Unit) {
             )
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.End) {
-            TextButton(onClick = { onKeep("original") }) { Text(stringResource(R.string.keep_original)) }
-            TextButton(onClick = { onKeep("conflict") }) { Text(stringResource(R.string.keep_conflict)) }
-            TextButton(onClick = { onKeep("both") }) { Text(stringResource(R.string.keep_both)) }
+            if (here) {
+                TextButton(onClick = { onKeep("original", R.string.kept_original) }) { Text(stringResource(R.string.keep_original)) }
+                TextButton(onClick = { onKeep("conflict", R.string.kept_conflict) }) { Text(stringResource(R.string.keep_conflict)) }
+            }
+            if (gone) {
+                TextButton(onClick = { onKeep("conflict", R.string.kept_alone) }) { Text(stringResource(R.string.keep_alone)) }
+            } else {
+                TextButton(onClick = { onKeep("both", R.string.kept_both) }) { Text(stringResource(R.string.keep_both)) }
+            }
         }
     }
 }
 
-/** A file with « sauvegardée sur N appareils », untrusted nodes apart (SPEC.md §10). */
+/** A titled list of files, laid out in pieces as they come on the screen; [onMore] asks for more of them. */
+private fun LazyListScope.files(title: Int, list: Listing?, onMore: () -> Unit) {
+    if (list == null || list.files.isEmpty()) return
+    item { SectionTitle(stringResource(title)) }
+    items(list.files.chunked(50)) { part -> Group { part.forEach { FileItem(it) } } }
+    if (list.more) item { TextButton(onClick = onMore, Modifier.fillMaxWidth()) { Text(stringResource(R.string.more)) } }
+}
+
+/** A file with « sauvegardée sur N appareils », untrusted nodes apart (SPEC.md §10), and its date. */
 @Composable
 private fun FileItem(file: JSONObject) {
     val trusted = file.optJSONArray("trusted")?.length() ?: 0
@@ -504,7 +513,7 @@ private fun FileItem(file: JSONObject) {
     }
     Item(
         file.optString("name"),
-        text,
+        listOfNotNull(text, ago(file.optString("modified"))).joinToString(" · "),
         supportingColor = if (total == 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
     )
 }

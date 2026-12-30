@@ -1,4 +1,5 @@
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -12,116 +13,21 @@
 #include <QQuickWindow>
 #include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QtTest>
 
+#include <memory>
+
 #include "app.h"
+#include "fake_daemon.h"
+#include "suites.h"
 
-// A daemon that answers what a test tells it to, on a local socket like the
-// real one, and remembers what it was asked.
-class FakeDaemon : public QObject {
-public:
-    struct Hit {
-        QByteArray method, path, body;
-    };
-
-    explicit FakeDaemon(const QString &path) {
-        connect(&m_server, &QLocalServer::newConnection, this, [this] {
-            while (QLocalSocket *socket = m_server.nextPendingConnection()) {
-                connect(socket, &QLocalSocket::readyRead, this, [this, socket] { read(socket); });
-                connect(socket, &QLocalSocket::disconnected, this, [this, socket] {
-                    m_followers.removeAll(socket);
-                    m_buffers.remove(socket);
-                    socket->deleteLater();
-                });
-            }
-        });
-        m_server.listen(path);
-    }
-
-    bool listening() const { return m_server.isListening(); }
-    bool followed() const { return !m_followers.isEmpty(); }
-
-    // route is "GET /status".
-    void reply(const QByteArray &route, const QByteArray &json, int status = 200) { m_replies[route] = {status, json}; }
-
-    int count(const QByteArray &route) const {
-        int n = 0;
-        for (const Hit &hit : hits)
-            if (hit.method + ' ' + hit.path == route)
-                n++;
-        return n;
-    }
-
-    // publish sends an event to whoever follows them.
-    void publish(const QByteArray &event) {
-        for (QLocalSocket *socket : std::as_const(m_followers)) {
-            socket->write(event + "\n");
-            socket->flush();
-        }
-    }
-
-    QList<Hit> hits;
-
-private:
-    void read(QLocalSocket *socket) {
-        QByteArray &buffer = m_buffers[socket];
-        buffer += socket->readAll();
-        const qsizetype end = buffer.indexOf("\r\n\r\n");
-        if (end < 0)
-            return;
-        const QList<QByteArray> lines = buffer.left(end).split('\n');
-        qsizetype length = 0;
-        for (const QByteArray &line : lines)
-            if (line.toLower().startsWith("content-length:"))
-                length = line.mid(15).trimmed().toLongLong();
-        if (buffer.size() < end + 4 + length)
-            return;
-        const QList<QByteArray> first = lines.value(0).trimmed().split(' ');
-        const Hit hit{first.value(0), first.value(1), buffer.mid(end + 4, length)};
-        hits.append(hit);
-        buffer.clear();
-
-        if (hit.path.startsWith("/events")) {
-            socket->write("HTTP/1.0 200 OK\r\nContent-Type: application/x-ndjson\r\n\r\n");
-            socket->flush();
-            m_followers.append(socket);
-            return;
-        }
-        const auto answer = m_replies.value(hit.method + ' ' + hit.path, {404, "{\"error\":\"introuvable\"}"});
-        socket->write("HTTP/1.0 " + QByteArray::number(answer.first) + " -\r\nContent-Type: application/json\r\n\r\n"
-                      + answer.second);
-        socket->disconnectFromServer();
-    }
-
-    QHash<QByteArray, QPair<int, QByteArray>> m_replies;
-    QHash<QLocalSocket *, QByteArray> m_buffers;
-    QList<QLocalSocket *> m_followers;
-    // Last, so that it goes first: closing its connections still reaches the
-    // lists above.
-    QLocalServer m_server;
-};
-
-// Made-up devices and folders (fixtures/): a computer, its phone, a hub and a
-// node that is not trusted. They are files rather than text in here: moc
-// loses the test class behind raw strings.
-static const char PHONE[] = "PHON-E2AA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH-IIII-JJJJ-KKKK-LLLL";
-
-static QByteArray json(const QJsonObject &object) {
-    return QJsonDocument(object).toJson(QJsonDocument::Compact);
-}
-
-// world gives the fake daemon something to tell. Without a set, the made-up
-// group has its troubles (a conflict, altered data, deletions to confirm, an
-// offered folder, a paused folder, an absent node): what the tests look at.
-// The "healthy/" set is the same group when all is well: what the
-// documentation shows.
-static void world(FakeDaemon &fake, const char *set = "") {
-    for (const char *part : {"status", "folders", "devices"}) {
-        QFile file(QStringLiteral(":/fixtures/%1%2.json").arg(QLatin1String(set), QLatin1String(part)));
-        const bool opened = file.open(QIODevice::ReadOnly);
-        Q_ASSERT(opened);
-        fake.reply(QByteArray("GET /") + part, file.readAll());
-    }
+// speak gives the client the words that a test can recognize.
+static void speak(Daemon &daemon) {
+    daemon.setUnreachableText("injoignable");
+    daemon.setSilentText("sans réponse");
+    daemon.setFailureText("%1 : %2");
+    daemon.setCodeNames("Afficher le code", "Annuler le code");
 }
 
 // What the window sees of a Mac (mac.h), on any system.
@@ -198,17 +104,17 @@ private slots:
         fake.reply("DELETE /devices/INCONNU", json({{"error", "appareil inconnu"}}), 404);
 
         Daemon daemon(dir.filePath("api.sock"));
-        daemon.setUnreachableText("injoignable");
+        speak(daemon);
         QTRY_VERIFY(daemon.online());
 
-        daemon.run("POST", "/folders/documents-k3x9a/pause", QJsonValue(), "Fait");
+        daemon.run("POST", "/folders/documents-k3x9a/pause", {}, {{"name", "Suspendre"}, {"done", "Fait"}});
         QVERIFY(daemon.busy());
         QTRY_COMPARE(daemon.notice(), QString("Fait"));
         QVERIFY(daemon.error().isEmpty());
         QTRY_VERIFY(!daemon.busy());
 
-        daemon.run("DELETE", "/devices/INCONNU", QJsonValue(), "Fait");
-        QTRY_COMPARE(daemon.error(), QString("appareil inconnu"));
+        daemon.run("DELETE", "/devices/INCONNU", {}, {{"name", "Retirer"}, {"done", "Fait"}});
+        QTRY_COMPARE(daemon.error(), QString("Retirer : appareil inconnu"));
         daemon.clearError();
         QVERIFY(daemon.error().isEmpty());
     }
@@ -216,9 +122,36 @@ private slots:
     void runSaysWhenTheDaemonIsAway() {
         QTemporaryDir dir;
         Daemon daemon(dir.filePath("absent.sock"));
-        daemon.setUnreachableText("injoignable");
-        daemon.run("POST", "/folders/x/pause");
-        QTRY_COMPARE(daemon.error(), QString("injoignable"));
+        speak(daemon);
+        daemon.run("POST", "/folders/x/pause", {}, {{"name", "Suspendre"}});
+        QTRY_COMPARE(daemon.error(), QString("Suspendre : injoignable"));
+    }
+
+    // That an action was not done is only said when it is certain: when the
+    // daemon was not there. Otherwise the action is named, since its view may
+    // be gone, with the reason there is.
+    void failureSaysWhatIsCertain() {
+        QTemporaryDir dir;
+        const QString socket = dir.filePath("api.sock");
+        auto fake = std::make_unique<FakeDaemon>(socket);
+        world(*fake);
+        Daemon daemon(socket);
+        speak(daemon);
+        QTRY_VERIFY(daemon.online());
+        const auto remove = [&daemon] {
+            daemon.run("DELETE", "/devices/x", {}, {{"name", "Retirer · %2"}, {"undone", "%2 n'a pas été retiré"}});
+        };
+        fake->reply("DELETE /devices/x", json({{"error", "removed, but a restart would undo that"}}), 500);
+        remove();
+        QTRY_COMPARE(daemon.error(), QString::fromUtf8("Retirer · %2 : removed, but a restart would undo that"));
+        // It stops in the middle.
+        fake->reply("DELETE /devices/x", {}, 0);
+        remove();
+        QTRY_COMPARE(daemon.error(), QString::fromUtf8("Retirer · %2 : sans réponse"));
+        fake.reset();
+        QFile::remove(socket);
+        remove();
+        QTRY_COMPARE(daemon.error(), QString::fromUtf8("%2 n'a pas été retiré : injoignable"));
     }
 
     void callSendsTheBodyAndGivesTheReply() {
@@ -241,6 +174,266 @@ private slots:
             if (hit.path == "/pairing")
                 sent = hit.body;
         QCOMPARE(QJsonDocument::fromJson(sent).object().value("trust").toString(), QString("untrusted"));
+    }
+
+    // A program ends when it wants: a request given up in the middle of its
+    // reply has nobody left to tell, and nothing left to read.
+    void requestGivenUpDuringItsReply() {
+        QTemporaryDir dir;
+        QLocalServer server;
+        QVERIFY(server.listen(dir.filePath("api.sock")));
+        int finished = 0;
+        auto *request = new Request(dir.filePath("api.sock"), "GET", "/status", {}, 60000, false, nullptr);
+        connect(request, &Request::finished, this, [&finished] { finished++; });
+        QTRY_VERIFY(server.hasPendingConnections());
+        QLocalSocket *socket = server.nextPendingConnection();
+        QTRY_VERIFY(socket->bytesAvailable() > 0);
+        socket->write("HTTP/1.0 200 OK\r\n\r\n{\"state\":");
+        QTRY_COMPARE(socket->bytesToWrite(), 0);
+        QTest::qWait(50);
+        delete request;
+        QCOMPARE(finished, 0);
+    }
+
+    // The same for the whole client, as when the window closes during a
+    // refresh.
+    void clientGivenUpDuringAReply() {
+        QTemporaryDir dir;
+        QLocalServer server;
+        QVERIFY(server.listen(dir.filePath("api.sock")));
+        auto daemon = std::make_unique<Daemon>(dir.filePath("api.sock"));
+        for (int i = 0; i < 3; i++) {
+            QTRY_VERIFY(server.hasPendingConnections());
+            QLocalSocket *socket = server.nextPendingConnection();
+            QTRY_VERIFY(socket->bytesAvailable() > 0);
+            socket->write("HTTP/1.0 200 OK\r\n\r\n{\"state\":" + QByteArray(4000, ' '));
+            QTRY_COMPARE(socket->bytesToWrite(), 0);
+        }
+        QTest::qWait(50);
+        daemon.reset();
+    }
+
+    // An action that gets no answer is reported as such: it may have been
+    // done all the same.
+    void actionWithoutAnAnswer() {
+        QTemporaryDir dir;
+        FakeDaemon fake(dir.filePath("api.sock"));
+        world(fake);
+        fake.hold("POST /folders/documents-k3x9a/rescan");
+        Daemon daemon(dir.filePath("api.sock"));
+        speak(daemon);
+        QTRY_VERIFY(daemon.online());
+        daemon.setPatience(60000, 300);
+        daemon.run("POST", "/folders/documents-k3x9a/rescan", {}, {{"name", "Rescanner"}});
+        QVERIFY(daemon.busy());
+        QTRY_COMPARE(daemon.error(), QString("Rescanner : sans réponse"));
+        QTRY_VERIFY(!daemon.busy());
+        QVERIFY(daemon.online());
+    }
+
+    // What failed is said until someone has read it or asks for something
+    // else, whatever becomes of the daemon: it was not done, and nothing else
+    // tells.
+    void errorOutlivesTheOutage() {
+        QTemporaryDir dir;
+        const QString socket = dir.filePath("api.sock");
+        const QByteArray route = "POST /folders/documents-k3x9a/rescan";
+        auto fake = std::make_unique<FakeDaemon>(socket);
+        world(*fake);
+        Daemon daemon(socket);
+        speak(daemon);
+        QTRY_VERIFY(daemon.online());
+        const auto rescan = [&daemon] { daemon.run("POST", "/folders/documents-k3x9a/rescan", {}, {{"name", "Rescanner"}}); };
+        fake.reset();
+        QFile::remove(socket);
+        rescan();
+        QTRY_COMPARE(daemon.error(), QString("Rescanner : injoignable"));
+        QTRY_VERIFY(!daemon.online());
+        fake = std::make_unique<FakeDaemon>(socket);
+        world(*fake);
+        daemon.refresh();
+        QTRY_VERIFY(daemon.online());
+        QCOMPARE(daemon.error(), QString("Rescanner : injoignable"));
+
+        // The same for a refusal, when the daemon is then too busy to answer.
+        fake->reply(route, json({{"error", "dossier suspendu"}}), 409);
+        rescan();
+        QTRY_COMPARE(daemon.error(), QString("Rescanner : dossier suspendu"));
+        QTRY_VERIFY(!daemon.busy());
+        daemon.setPatience(300, 60000);
+        fake->hold("GET /status");
+        daemon.refresh();
+        QTRY_VERIFY(daemon.silent());
+        QTRY_COMPARE(fake->waiting(), 0);
+        daemon.setPatience(60000, 60000);
+        fake->release("GET /status");
+        daemon.refresh();
+        QTRY_VERIFY(daemon.online());
+        QCOMPARE(daemon.error(), QString("Rescanner : dossier suspendu"));
+        fake->reply(route, "{}");
+        rescan();
+        QCOMPARE(daemon.error(), QString());
+    }
+
+    // A code is cancelled when its view goes, which is not what someone asks
+    // for: that hides nothing of what had failed. A daemon that is not there
+    // any more has no code to cancel, since it only keeps them in its memory.
+    void cancellingACodeIsNoAction() {
+        QTemporaryDir dir;
+        const QString socket = dir.filePath("api.sock");
+        auto fake = std::make_unique<FakeDaemon>(socket);
+        world(*fake);
+        fake->reply("POST /pairing", json({{"payload", "x://pair?abc"},
+            {"expires", QDateTime::currentDateTimeUtc().addSecs(300).toString(Qt::ISODate)}}));
+        fake->reply("DELETE /pairing", "{}");
+        fake->reply("DELETE /folders/x", json({{"error", "dossier inconnu"}}), 404);
+        Daemon daemon(socket);
+        speak(daemon);
+        QTRY_VERIFY(daemon.online());
+        daemon.showCode({});
+        QTRY_VERIFY(!daemon.code().isEmpty());
+        daemon.run("DELETE", "/folders/x", {}, {{"name", "Arrêter"}});
+        QTRY_COMPARE(daemon.error(), QString::fromUtf8("Arrêter : dossier inconnu"));
+        daemon.dropCode();
+        QTRY_COMPARE(fake->count("DELETE /pairing"), 1);
+        QTRY_VERIFY(!daemon.busy());
+        QCOMPARE(daemon.error(), QString::fromUtf8("Arrêter : dossier inconnu"));
+
+        daemon.showCode({});
+        QCOMPARE(daemon.error(), QString());
+        QTRY_VERIFY(!daemon.code().isEmpty());
+        fake.reset();
+        QFile::remove(socket);
+        daemon.dropCode();
+        QTRY_VERIFY(!daemon.busy());
+        QCOMPARE(daemon.error(), QString());
+        daemon.showCode({});
+        QTRY_COMPARE(daemon.error(), QString("Afficher le code : injoignable"));
+    }
+
+    // The daemon cancels every code at once, those of another program too:
+    // an expired one is left alone, and one that could not be cancelled is
+    // again before the next is asked for.
+    void codeIsCancelledWhenItMust() {
+        QTemporaryDir dir;
+        FakeDaemon fake(dir.filePath("api.sock"));
+        world(fake);
+        const auto code = [](int seconds) {
+            return json({{"payload", "x://pair?abc"}, {"expires", QDateTime::currentDateTimeUtc().addSecs(seconds).toString(Qt::ISODate)}});
+        };
+        const auto asked = [&fake] {
+            QByteArrayList methods;
+            for (const FakeDaemon::Hit &hit : std::as_const(fake.hits))
+                if (hit.path == "/pairing")
+                    methods << hit.method;
+            return methods;
+        };
+        Daemon daemon(dir.filePath("api.sock"));
+        speak(daemon);
+        QTRY_VERIFY(daemon.online());
+        fake.reply("POST /pairing", code(-1));
+        daemon.showCode({});
+        QTRY_VERIFY(!daemon.code().isEmpty());
+        daemon.dropCode();
+        QVERIFY(daemon.code().isEmpty());
+        QTRY_VERIFY(!daemon.busy());
+        QCOMPARE(asked(), QByteArrayList({"POST"}));
+
+        fake.reply("POST /pairing", code(300));
+        fake.reply("DELETE /pairing", json({{"error", "disque plein"}}), 500);
+        daemon.showCode({});
+        QTRY_VERIFY(!daemon.code().isEmpty());
+        daemon.dropCode();
+        QVERIFY(daemon.code().isEmpty());
+        QTRY_COMPARE(daemon.error(), QString("Annuler le code : disque plein"));
+        fake.reply("DELETE /pairing", "{}");
+        daemon.showCode({});
+        QTRY_VERIFY(!daemon.code().isEmpty());
+        QCOMPARE(asked(), QByteArrayList({"POST", "POST", "DELETE", "DELETE", "POST"}));
+
+        // The end of the program waits for the cancellation, not for ever.
+        daemon.finish(30000);
+        QCOMPARE(asked().last(), QByteArray("DELETE"));
+        daemon.showCode({});
+        QTRY_VERIFY(!daemon.code().isEmpty());
+        fake.hold("DELETE /pairing");
+        QElapsedTimer waited;
+        waited.start();
+        daemon.finish(300);
+        QVERIFY(waited.elapsed() < 30000);
+    }
+
+    // The daemon only keeps its codes in its memory: one that it gave before
+    // it started again opens nothing any more, and goes without a
+    // cancellation, which would reach the codes of other programs.
+    void codeIsForgottenWithItsDaemon() {
+        QTemporaryDir dir;
+        FakeDaemon fake(dir.filePath("api.sock"));
+        world(fake);
+        // The clock was set back since: that is no reason to forget a code.
+        fake.startedAt(QDateTime::currentDateTime().addSecs(3600));
+        fake.reply("DELETE /pairing", "{}");
+        fake.reply("POST /pairing", json({{"payload", "x://pair?abc"},
+            {"expires", QDateTime::currentDateTimeUtc().addSecs(300).toString(Qt::ISODate)}}));
+        Daemon daemon(dir.filePath("api.sock"));
+        QSignalSpy lost(&daemon, &Daemon::codeLost);
+        const auto read = [&] {
+            const int before = fake.count("GET /devices");
+            daemon.refresh();
+            QTRY_VERIFY(fake.count("GET /devices") > before);
+            QTRY_COMPARE(daemon.overview()["status"].toObject()["started"].toString(),
+                         QJsonDocument::fromJson(fake.said("GET /status")).object()["started"].toString());
+            QTRY_VERIFY(!daemon.busy());
+        };
+        const auto show = [&] {
+            daemon.showCode({});
+            QTRY_VERIFY(!daemon.code().isEmpty());
+        };
+        QTRY_VERIFY(daemon.online());
+        QTRY_VERIFY(fake.followed());
+        show();
+        read();
+        // Its events may end while it goes on: a code that is still good does
+        // not go out of sight.
+        fake.hangUp();
+        QTRY_VERIFY(!fake.followed());
+        read();
+        QTRY_VERIFY(fake.followed());
+        QVERIFY(!daemon.code().isEmpty());
+
+        fake.startedAt(QDateTime::currentDateTime().addMSecs(1));
+        read();
+        QVERIFY(daemon.code().isEmpty());
+        QCOMPARE(lost.size(), 1);
+
+        // This one comes from a daemon that had started again before.
+        fake.startedAt(QDateTime::currentDateTime());
+        QTest::qSleep(2);
+        show();
+        QCOMPARE(fake.count("DELETE /pairing"), 0);
+        read();
+        QVERIFY(!daemon.code().isEmpty());
+        QCOMPARE(lost.size(), 1);
+        daemon.dropCode();
+        QTRY_COMPARE(fake.count("DELETE /pairing"), 1);
+    }
+
+    // A long transfer sends events without a pause: the overview follows it
+    // all the same.
+    void eventsWithoutAPause() {
+        QTemporaryDir dir;
+        FakeDaemon fake(dir.filePath("api.sock"));
+        world(fake);
+        Daemon daemon(dir.filePath("api.sock"));
+        QTRY_VERIFY(daemon.online());
+        QTRY_VERIFY(fake.followed());
+        const int before = fake.count("GET /status");
+        QTimer flow;
+        connect(&flow, &QTimer::timeout, this, [&fake] {
+            fake.publish(json({{"id", 1}, {"type", "file-received"}, {"time", "2026-01-01T10:00:00Z"}}));
+        });
+        flow.start(50);
+        QTRY_VERIFY_WITH_TIMEOUT(fake.count("GET /status") >= before + 2, 20000);
     }
 
     void eventsRefreshTheOverview() {
@@ -452,7 +645,7 @@ private slots:
         QTRY_COMPARE(fake.count("DELETE /pairing"), 1);
 
         // The recovery sheet: created only when asked, then shown to be
-        // printed; leaving the view forgets it.
+        // printed; once it was, leaving the view forgets it.
         QFile sheetFile(":/fixtures/sheet.json");
         QVERIFY(sheetFile.open(QIODevice::ReadOnly));
         const QByteArray sheetJson = sheetFile.readAll();
@@ -472,6 +665,7 @@ private slots:
         QTest::qWait(100);
         if (!grabs.isEmpty())
             QVERIFY(window->grabWindow().save(grabs + "/sheet-shown.png"));
+        window->setProperty("sheetAtRisk", false);
         show("", "", "overview");
         QVERIFY(!window->findChild<QObject *>("sheetText"));
 
@@ -558,12 +752,31 @@ private slots:
         QVERIFY(!mac.running.isEmpty());
         QVERIFY(mac.notices.isEmpty());
         QTRY_VERIFY_WITH_TIMEOUT(!mac.notices.isEmpty(), 8000);
-        const int problems = daemon.overview().value("status").toObject().value("problems").toArray().size();
-        QCOMPARE(mac.notices.size(), problems > 3 ? 1 : problems);
+        QSet<QString> kinds;
+        for (const QJsonValue &problem : daemon.overview().value("status").toObject().value("problems").toArray())
+            kinds << problem["kind"].toString() + "|" + problem["source"].toString();
+        QCOMPARE(mac.notices.size(), kinds.size() > 3 ? 1 : kinds.size());
         QVERIFY2(!mac.notices.join("").contains("%1"), qPrintable(mac.notices.join("\n")));
+
+        // It is stuck: there is nothing to turn on, but an agent to start
+        // again, by the name of the one that the application carries.
+        mac.background = "on";
+        emit mac.backgroundChanged();
+        daemon.setPatience(300, 60000);
+        for (const char *part : {"GET /status", "GET /folders", "GET /devices"})
+            fake.hold(part);
+        daemon.refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(mac.shown, QString("silent"), 30000);
+        QVERIFY(!start->property("visible").toBool());
+#if defined(Q_OS_MACOS)
+        QVERIFY(help->property("text").toString().endsWith("/fr.rvier." BRAND_NAME ".daemon"));
+#endif
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
     }
 };
 
-QTEST_MAIN(DesktopTests)
+QObject *desktopTests() {
+    return new DesktopTests;
+}
+
 #include "desktop_tests.moc"

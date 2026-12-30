@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  launchd user agent of the daemon that the application carries (D69). It
+  launchd user agent of the daemon that the application carries (D241). It
   stays inside the application, which registers it with the system: nothing
   to install, and it goes with the application. launchd expands neither "~"
   nor variables: the daemon opens its log itself.

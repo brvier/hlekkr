@@ -1,18 +1,16 @@
 package engine
 
 import (
+	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
-	"os"
+	"maps"
 	"path"
 	"slices"
 	"strings"
-	"sync"
+	"syscall"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -32,6 +30,8 @@ type PullStats struct {
 	// Held: waiting for another network, because of their size (ErrHeld);
 	// neither an error nor a lack of progress.
 	Held int
+	// Interrupted: the pull stopped before its end (Interrupt).
+	Interrupted bool
 }
 
 // errDeferred means the name must be retried later; not a user-visible error.
@@ -50,85 +50,208 @@ func (f *Folder) Pull(ctx context.Context, src BlockSource) (PullStats, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var stats PullStats
-	if f.cfg.Type == SendOnly {
-		return stats, nil
-	}
 	if err := f.checkRoot(); err != nil {
+		return stats, err
+	}
+	if err := f.settleMoves(); err != nil {
 		return stats, err
 	}
 	if err := f.refreshNeedsLocked(); err != nil {
 		return stats, err
 	}
-	needs, err := f.db.Needs()
-	if err != nil || len(needs) == 0 {
+	if err := f.settleUnheld(); err != nil {
 		return stats, err
 	}
-	f.setState(StateSyncing)
-	defer f.setState(StateIdle)
-
-	p := &puller{f: f, ctx: ctx, src: src, stamp: f.now().UTC().Format("20060102-150405"),
-		dirs: map[string]map[string]string{}, doneNames: map[string]bool{}, syncDirs: map[string]bool{},
-		ctimes: map[string]int64{}, doneCtimes: map[string]int64{}}
-	p.foldCase = foldsCase(f.fs)
+	if f.cfg.Type == SendOnly {
+		return stats, nil
+	}
+	needs, err := f.db.Needs()
+	if err != nil {
+		return stats, err
+	}
+	f.forgetUnwanted(needs)
 	allowDeletes, err := f.deletionGuard(needs)
 	if err != nil {
 		return stats, err
 	}
+	if len(needs) == 0 {
+		f.tried = tried{}
+		f.dropUnused(nil, nil)
+		return stats, nil
+	}
+	f.setState(StateSyncing)
+	defer f.setState(StateIdle)
 
-	var updates, deletions []index.Need
+	pctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	f.stopPull.Store(&cancel)
+	defer f.stopPull.Store(nil)
+	defer f.interrupted.Store(false)
+
+	p, err := f.newPuller(pctx, src)
+	if err != nil {
+		return stats, err
+	}
+	defer p.disk.release()
+	if p.mounts, err = f.nestedMounts(); err != nil {
+		return stats, err
+	}
+
+	// stays counts a name that this pull leaves as it is.
+	stays := func(name string, o outcome) {
+		switch o {
+		case isHeld:
+			stats.Held++
+		case hasFailed:
+			stats.Failed++
+		default:
+			stats.Deferred++
+			p.waiting[name] = true
+		}
+	}
+	var connected []identity.DeviceID
+	if src != nil {
+		connected = src.SharingPeers(f.cfg.ID)
+	}
+	f.tried.begin(connected, f.now(), f.db.Sequence())
+	var updates, absent, deletions []index.Need
+	// A directory that a file replaces, or whose own deletion does not show
+	// yet as one, is only empty once the deletions are applied: it is tried
+	// again after them, and is an error only then.
+	var kept []index.Need
 	for _, n := range needs {
-		if n.Deletion {
+		switch o := f.tried.outcome(n); {
+		case o == isKept:
+			kept = append(kept, n)
+		case o != 0:
+			stays(n.Name, o)
+		case n.Deletion:
 			deletions = append(deletions, n)
-		} else {
+		case f.tried.given(n):
 			updates = append(updates, n)
+		default:
+			absent = append(absent, n)
 		}
 	}
 	// Parents before children; renames show up as a creation plus a
-	// deletion, so creations go first and can reuse the old file's blocks.
-	slices.SortFunc(updates, func(a, b index.Need) int {
-		if da, db := depth(a.Name), depth(b.Name); da != db {
-			return da - db
-		}
-		return strings.Compare(a.Name, b.Name)
-	})
-	slices.SortFunc(deletions, func(a, b index.Need) int {
-		if da, db := depth(a.Name), depth(b.Name); da != db {
-			return db - da
-		}
-		return strings.Compare(a.Name, b.Name)
-	})
-	if !allowDeletes {
-		stats.Deferred += len(deletions)
-		deletions = nil
-	}
+	// deletion, so creations go first and can reuse the old file's blocks,
+	// even those that no connected device has.
+	sortNeeds(updates, shallowFirst)
+	sortNeeds(absent, shallowFirst)
+	sortNeeds(deletions, deepFirst)
 
-	for _, n := range append(updates, deletions...) {
-		if ctx.Err() != nil {
-			break
-		}
-		err := p.handle(n.Name)
-		switch {
-		case err == nil:
-			stats.Applied++
-			f.progressed()
-		case errors.Is(err, ErrHeld):
-			stats.Held++
-		case errors.Is(err, errDeferred), errors.Is(err, ErrNoSource), errors.Is(err, context.Canceled):
-			stats.Deferred++
-		default:
-			stats.Failed++
-			f.fileError(n.Name, err)
-		}
-		if len(p.done) >= 100 {
-			if err := p.flush(); err != nil {
-				return stats, err
+	last, handled := false, false
+	run := func(needs []index.Need) error {
+		for _, n := range needs {
+			name := n.Name
+			if stats.Interrupted = p.givesWay(handled); stats.Interrupted || pctx.Err() != nil {
+				return nil
+			}
+			handled = true
+			if p.batchIsDue() || n.Bytes > 8<<20 && len(p.done) > 0 { // that one takes a while
+				if err := p.flush(); err != nil {
+					return err
+				}
+			}
+			// A disk unmounted meanwhile leaves its mount point, where
+			// nothing must be written.
+			if err := p.disk.check(); err != nil {
+				return err
+			}
+			begun := f.now()
+			err := p.handle(name)
+			took := f.now().Sub(begun)
+			f.tried.looked(took)
+			o := itWaits
+			var notEmpty notEmptyError
+			waits := !allowDeletes || p.still[name]
+			if last && !waits && errors.As(err, &notEmpty) {
+				err = p.keepDirectory(name, err)
+			}
+			switch {
+			case err == nil:
+				stats.Applied++
+				f.progressed()
+				continue
+			case errors.As(err, &notEmpty) && !last:
+				kept = append(kept, n)
+				f.tried.note(n, isKept, took)
+				continue
+			case errors.As(err, &notEmpty) && waits:
+				stats.Deferred++
+				f.tried.note(n, itWaits, took)
+				continue
+			case errors.Is(err, errInterrupted):
+				stats.Interrupted = true
+				return nil
+			case errors.Is(err, ErrHeld):
+				o = isHeld
+			case errors.Is(err, ErrNoSource) && !f.tried.given(n):
+				o = nobodyHas
+			case errors.Is(err, errDeferred), errors.Is(err, ErrNoSource), errors.Is(err, context.Canceled):
+			default:
+				// A disk that has gone is no problem of this file.
+				if err := p.disk.check(); err != nil {
+					return err
+				}
+				o = hasFailed
+				if storageError(err) {
+					if err := p.missed(name); err != nil {
+						return err
+					}
+				}
+				if errors.Is(err, syscall.EXDEV) {
+					err = fmt.Errorf("on another disk than the rest of the folder, where nothing can be received: %w", err)
+				}
+				f.pullError(name, err)
+			}
+			stays(name, o)
+			// A deletion that waits says so to the directories above it.
+			if pctx.Err() == nil && (!n.Deletion || o == hasFailed) {
+				if moved := f.LastProgress().Sub(begun); moved > 0 {
+					took -= moved // not in vain
+				}
+				f.tried.note(n, o, took)
 			}
 		}
+		return nil
 	}
-	if err := p.flush(); err != nil {
+	for _, names := range [][]index.Need{updates, absent} {
+		if err == nil {
+			err = run(names)
+		}
+		if err == nil {
+			err = p.flush()
+		}
+	}
+	var due []index.Need
+	if err == nil && !stats.Interrupted {
+		if allowDeletes {
+			begun := time.Now()
+			due, err = p.due(deletions)
+			p.start = p.start.Add(time.Since(begun)) // not taken from their slice
+		}
+		stats.Deferred += len(deletions) - len(due)
+	}
+	if err == nil {
+		err = run(due)
+	}
+	if err == nil {
+		last = true
+		sortNeeds(kept, deepFirst)
+		err = run(kept)
+	}
+	err = cmp.Or(err, p.finish())
+	stats.Applied, stats.Failed = stats.Applied-p.refused, stats.Failed+p.refused
+	if err != nil {
 		return stats, err
 	}
-	if stats.Failed == 0 && stats.Deferred == 0 && stats.Held == 0 {
+	stats.Interrupted = stats.Interrupted || pctx.Err() != nil && ctx.Err() == nil
+	if pctx.Err() == nil && !stats.Interrupted {
+		f.tried.end(f.now())
+		f.dropUnused(needs, p.copies)
+	}
+	if stats.Failed == 0 && stats.Deferred == 0 && stats.Held == 0 && !stats.Interrupted {
 		f.stMu.Lock()
 		f.lastSync = f.now()
 		f.stMu.Unlock()
@@ -136,49 +259,103 @@ func (f *Folder) Pull(ctx context.Context, src BlockSource) (PullStats, error) {
 	return stats, ctx.Err()
 }
 
-// deletionGuard decides whether this pull may apply deletions (SPEC.md §8).
-func (f *Folder) deletionGuard(needs []index.Need) (bool, error) {
-	dels := 0
-	for _, n := range needs {
-		if !n.Deletion {
+// due leaves out of the names to delete those whose content the disk, full or
+// failing, did not take under another name. A file that was moved arrives as one
+// to create and one to delete: without the first, its old place is all that this
+// device has of it. The others have nothing to do with it, and go.
+func (p *puller) due(deletions []index.Need) ([]index.Need, error) {
+	unplaced := p.f.tried.unplaced
+	if len(unplaced) == 0 {
+		return deletions, nil
+	}
+	for name := range p.waiting { // for a directory that could not be made, maybe
+		if err := p.missed(name); err != nil {
+			return nil, err
+		}
+	}
+	var due []index.Need
+	for _, n := range deletions {
+		local, err := p.f.db.Local(n.Name)
+		if err != nil {
+			return nil, err
+		}
+		if local.GetType() == pb.FileType_DIRECTORY || !unplaced[string(ContentDigest(local))] {
+			due = append(due, n) // a directory only goes once it is empty
 			continue
 		}
-		local, err := f.db.Local(n.Name)
-		if err != nil {
-			return false, err
-		}
-		if local != nil && !local.Deleted && local.Type != pb.FileType_DIRECTORY {
-			dels++
+		for dir := parentOf(n.Name); dir != "."; dir = parentOf(dir) {
+			p.still[dir] = true
 		}
 	}
-	massive := dels > f.cfg.MassDeleteMax
-	if !massive && dels >= f.cfg.MassDeleteRatioMin {
-		// The share of the folder they are: counted only when it matters,
-		// the whole index is read for it.
-		counts, err := f.db.LocalCounts()
-		if err != nil {
-			return false, err
-		}
-		massive = float64(dels) > f.cfg.MassDeleteRatio*float64(counts.Files+counts.Symlinks)
+	return due, nil
+}
+
+// missed notes what the disk did not take under name.
+func (p *puller) missed(name string) error {
+	local, err := p.f.db.Local(name)
+	if err != nil {
+		return err
 	}
-	f.stMu.Lock()
-	defer f.stMu.Unlock()
-	if !massive {
-		f.pendingDeletions = 0
-		return true, nil
+	remotes, err := p.f.db.Remotes(name)
+	if err != nil {
+		return err
 	}
-	if f.confirmDeletions {
-		f.confirmDeletions = false
-		f.pendingDeletions = 0
-		return true, nil
+	d := p.f.decide(name, local, remotes)
+	p.lacks(d.winner.fi)
+	for _, l := range d.losers {
+		p.lacks(l.fi)
 	}
-	if f.pendingDeletions != dels {
-		f.pendingDeletions = dels
-		f.stMu.Unlock()
-		f.event(EventMassDeletion, "", fmt.Sprintf("%d files would be deleted", dels), dels)
-		f.stMu.Lock()
+	return nil
+}
+
+func (p *puller) lacks(fi *pb.FileInfo) {
+	if digest := ContentDigest(fi); digest != nil {
+		p.f.tried.lacks(digest)
 	}
-	return false, nil
+}
+
+// indexOnItsWay reports whether the index of a connected device is still being
+// received: what it says of a file may be missing here.
+func (f *Folder) indexOnItsWay() bool {
+	pending := f.indexPending.Load()
+	return pending != nil && (*pending)()
+}
+
+func shallowFirst(a, b string) int {
+	return cmp.Or(cmp.Compare(depth(a), depth(b)), strings.Compare(a, b))
+}
+
+func deepFirst(a, b string) int {
+	return cmp.Or(cmp.Compare(depth(b), depth(a)), strings.Compare(a, b))
+}
+
+func sortNeeds(needs []index.Need, order func(a, b string) int) {
+	slices.SortFunc(needs, func(a, b index.Need) int { return order(a.Name, b.Name) })
+}
+
+// pullSlice is how long a pull goes on after it was asked to give way
+// (Interrupt), counted from its start: what changes here without a pause
+// must not keep the folder from receiving anything.
+var pullSlice = 10 * time.Second
+
+// givesWay reports whether the pull must stop at this point: at once for an
+// action of the user (lockNow), after its slice for a scan, and then only if
+// it has progressed.
+func (p *puller) givesWay(progressed bool) bool {
+	return p.f.urgent.Load() > 0 ||
+		progressed && p.f.interrupted.Load() && time.Since(p.start) >= pullSlice
+}
+
+// mustStop says why the pull goes no further in the file it is receiving, nil
+// if it does.
+func (p *puller) mustStop(progressed bool) error {
+	if err := p.ctx.Err(); err != nil {
+		return err
+	}
+	if p.givesWay(progressed) {
+		return errInterrupted
+	}
+	return nil
 }
 
 type puller struct {
@@ -186,18 +363,46 @@ type puller struct {
 	ctx   context.Context
 	src   BlockSource
 	stamp string
+	start time.Time
 	// done are entries applied on disk and not yet in the database;
-	// doneNames indexes them. They are written in batches: each write is a
-	// transaction with its own fsync, which costs more than a small file.
+	// doneNames indexes them. They are written in batches (batchIsDue): each
+	// write is a transaction with its own fsync, which costs more than a
+	// small file. since is when the first one was applied, size what they
+	// all hold.
 	done      []*pb.FileInfo
 	doneNames map[string]bool
+	since     time.Time
+	size      int64
 	// ctimes are the change times recorded with the local entries read by
 	// handle; doneCtimes those of the files of done, as they were left.
 	ctimes     map[string]int64
 	doneCtimes map[string]int64
 	// syncDirs are directories whose new entries must reach the disk before
-	// the batch is written to the database.
+	// the batch is written to the database, besides those of done. placed are
+	// the files of done that were synced before they took their name.
 	syncDirs map[string]bool
+	placed   map[string]bool
+	disk     heldDisk
+	// refused are how many entries the disk did not take.
+	refused int
+	// still are the directories that hold a file whose deletion waits.
+	still map[string]bool
+	// notes are the notes of replaceInTurn, of no use once syncDirs is done.
+	notes []string
+	// unlocked are the directories made writable by their owner for now, with
+	// the permissions to give them back (unlock, relock); late are the entries
+	// of those the pull received that stay so until its end, recorded once they
+	// are as they say. writable are the directories that need none of this.
+	unlocked map[string]fs.FileMode
+	late     []*pb.FileInfo
+	writable map[string]bool
+	// waiting are the names this pull could not bring in sync: what they
+	// should hold waits with them.
+	waiting map[string]bool
+	// copies are the temporary files of the conflict copies.
+	copies map[string]bool
+	mounts map[string][]byte // the directories on another disk (onAwayDisk)
+	left   map[string]bool   // those deleted elsewhere that stay here (leaves)
 	// foldCase is set when the folder's filesystem is case-insensitive;
 	// dirs then caches directory listings, lowercased name -> name on disk,
 	// to detect names that collide there.
@@ -205,33 +410,117 @@ type puller struct {
 	dirs     map[string]map[string]string
 }
 
-func (p *puller) flush() error {
-	if len(p.done) == 0 {
-		return nil
+// newPuller prepares a pull, or some of its work, and holds the disk for it.
+func (f *Folder) newPuller(ctx context.Context, src BlockSource) (*puller, error) {
+	disk, err := f.holdDisk()
+	if err != nil {
+		return nil, err
 	}
-	// The database must not record what the disk could still lose. A
-	// directory removed since then has nothing left to sync; its removal is
-	// synced in its parent.
-	for d := range p.syncDirs {
-		if err := p.f.fs.SyncDir(d); err != nil && !fsys.IsNotExist(err) {
+	folds, err := foldsCase(f.fs)
+	return &puller{
+		f: f, ctx: ctx, src: src, start: time.Now(), disk: disk,
+		stamp:      f.trashStamp(),
+		doneNames:  map[string]bool{},
+		ctimes:     map[string]int64{},
+		doneCtimes: map[string]int64{},
+		syncDirs:   map[string]bool{},
+		placed:     map[string]bool{},
+		unlocked:   map[string]fs.FileMode{},
+		writable:   map[string]bool{},
+		waiting:    map[string]bool{},
+		still:      map[string]bool{},
+		copies:     map[string]bool{},
+		left:       map[string]bool{},
+		foldCase:   folds || err != nil, // in doubt, two files must not become one
+		dirs:       map[string]map[string]string{},
+	}, nil
+}
+
+// finish writes what is left of the batch and gives their permissions back to
+// the directories still open, whatever stopped the pull.
+func (p *puller) finish() error {
+	err := p.flush() // while what these directories hold can still be opened
+	if len(p.unlocked) == 0 {
+		return err
+	}
+	if err := p.f.checkRoot(); err != nil { // even if the disk has come back meanwhile
+		return err
+	}
+	err = cmp.Or(err, p.relock(true))
+	for _, fi := range p.late {
+		if err == nil {
+			p.commit(fi)
+		}
+	}
+	p.late = nil
+	return cmp.Or(err, p.flush())
+}
+
+// batchIsDue reports whether what has been applied is to be recorded now.
+// Until then the other devices do not know that this one has it, and if it
+// stops there, the next scan takes it for changes made here.
+func (p *puller) batchIsDue() bool {
+	return len(p.done) >= 100 || p.size >= 64<<20 ||
+		len(p.done) > 0 && p.f.now().Sub(p.since) >= time.Second
+}
+
+// flush records what has been applied, and announces it.
+func (p *puller) flush() error {
+	// What is on the disk now is not what this pull wrote if the disk has
+	// been unmounted: nothing of the batch is recorded.
+	if err := p.disk.check(); err != nil {
+		return err
+	}
+	left, spoiled, err := p.f.durable(p.disk, p.done, p.placed, p.syncDirs)
+	if err != nil {
+		return err
+	}
+	clear(p.syncDirs)
+	clear(p.placed)
+	for _, note := range p.notes {
+		if err := p.f.fs.Remove(note); err != nil && !fsys.IsNotExist(err) {
 			return err
 		}
 	}
-	clear(p.syncDirs)
-	err := p.f.db.Update(func(tx *index.Tx) error {
+	p.notes = nil
+	if len(p.done) == 0 {
+		return nil
+	}
+	n := 0
+	var lost []lostBlock
+	err = p.f.db.Update(func(tx *index.Tx) (err error) {
 		for _, fi := range p.done {
+			if left[fi.Name] != nil {
+				continue
+			}
+			// A file that has gone since it was put in place is recorded:
+			// the next scan sees that the user deleted this version.
 			if err := tx.PutLocalCtime(fi, p.doneCtimes[fi.Name]); err != nil {
 				return err
 			}
+			n++
 		}
-		return nil
+		lost, err = p.f.spoil(tx, spoiled)
+		return err
 	})
-	n := len(p.done)
-	p.done = p.done[:0]
+	for _, fi := range p.done {
+		why := left[fi.Name]
+		if why != nil {
+			p.f.pullError(fi.Name, why)
+			p.refused++
+		}
+		if storageError(why) || spoiled[fi.Name] != nil {
+			p.lacks(fi)
+		}
+	}
+	p.done, p.size = p.done[:0], 0
 	clear(p.doneNames)
 	clear(p.doneCtimes)
 	if err != nil {
 		return err
+	}
+	for _, b := range lost {
+		p.f.tell(b)
 	}
 	if err := p.f.refreshNeedsLocked(); err != nil {
 		return err
@@ -241,8 +530,12 @@ func (p *puller) flush() error {
 }
 
 func (p *puller) commit(fi *pb.FileInfo) {
+	if len(p.done) == 0 {
+		p.since = p.f.now()
+	}
 	p.done = append(p.done, fi)
 	p.doneNames[fi.Name] = true
+	p.size += fi.Size
 	// The file as this pull leaves it is what the entry says: its change
 	// time is recorded with it, so that a scan does not read it again, and
 	// sees what would be put in its place.
@@ -251,7 +544,10 @@ func (p *puller) commit(fi *pb.FileInfo) {
 			p.doneCtimes[fi.Name] = fsys.ChangeTime(st)
 		}
 	}
-	p.f.clearFileError(fi.Name)
+	p.f.clearErrors(fi.Name)
+	if _, placed := p.placed[fi.Name]; placed {
+		p.f.replaced(fi.Name)
+	}
 	p.f.event(EventItemSynced, fi.Name, "", 0)
 }
 
@@ -260,10 +556,17 @@ func (p *puller) commit(fi *pb.FileInfo) {
 // holds this name. Block reuse may read stale locations; every block read
 // locally is verified against its hash.
 func (p *puller) handle(name string) error {
+	if p.f.onAwayDisk(name, p.mounts) {
+		return errDeferred
+	}
 	if p.doneNames[name] {
 		if err := p.flush(); err != nil {
 			return err
 		}
+	}
+	defer p.relock(false) // finish tries again, and tells
+	if err := p.unlock(parentOf(name), readable); err != nil {
+		return err
 	}
 	local, ctime, err := p.f.db.LocalCtime(name)
 	if err != nil {
@@ -277,38 +580,22 @@ func (p *puller) handle(name string) error {
 	d := p.f.decide(name, local, remotes)
 	switch d.kind {
 	case decideUpdate:
-		return p.applyGlobal(name, local, d.winner, d.winner.fi.Version)
+		if d.saveLocal {
+			return p.keepAndApply(name, local, d.winner, d.winner.fi.Version)
+		}
+		return p.applyGlobal(name, local, d.winner, d.winner.fi.Version, copyPlace{})
 	case decideConflict:
 		return p.resolveConflict(name, d)
 	}
-	return nil
+	// Needed when it was noted, by a folder of another type or an earlier
+	// version of these rules. Another version may have come since it was read.
+	if err := p.f.db.Update(func(tx *index.Tx) error { return tx.MarkDirty(name) }); err != nil {
+		return err
+	}
+	return p.f.refreshNeedsLocked()
 }
 
 // ---------------------------------------------------------------- disk state
-
-type diskState struct {
-	exists bool
-	st     fs.FileInfo
-	target string
-}
-
-func (p *puller) lstat(name string) (diskState, error) {
-	st, err := p.f.fs.Lstat(name)
-	if fsys.IsNotExist(err) {
-		return diskState{}, nil
-	}
-	if err != nil {
-		return diskState{}, err
-	}
-	ds := diskState{exists: true, st: st}
-	if st.Mode()&fs.ModeSymlink != 0 {
-		ds.target, err = p.f.fs.Readlink(name)
-		if err != nil {
-			return diskState{}, err
-		}
-	}
-	return ds, nil
-}
 
 // matchesIndex reports whether what is on disk is what the index says,
 // i.e. nothing changed since the last scan.
@@ -329,139 +616,256 @@ func (p *puller) matchesIndex(ds diskState, local *pb.FileInfo) bool {
 		// size and the same date, which a scan has to read first.
 		seen, now := p.ctimes[local.Name], fsys.ChangeTime(ds.st)
 		return local.Type == pb.FileType_FILE && local.Size == ds.st.Size() &&
-			sameMtime(local.ModifiedNs, ds.st.ModTime().UnixNano(), p.f.cfg.ModTimeWindow) &&
-			(seen == 0 || now == 0 || seen == now)
+			p.f.sameDate(local.ModifiedNs, modified(ds.st)) &&
+			(seen == 0 || now == 0 || seen == now) || p.f.cutShort(local, seen, ds.st)
 	}
 	return false
 }
 
-// diskHasContent reports whether the data on disk equals fi's.
-func (p *puller) diskHasContent(name string, ds diskState, fi *pb.FileInfo) bool {
+// diskHasContent reports whether the data on disk equals fi's. It is an error
+// only if the pull stops before a file has been read.
+func (p *puller) diskHasContent(name string, ds diskState, fi *pb.FileInfo) (bool, error) {
 	switch {
 	case !ds.exists:
-		return fi.Deleted
+		return fi.Deleted, nil
 	case fi.Deleted:
-		return false
+		return false, nil
 	case ds.st.IsDir():
-		return fi.Type == pb.FileType_DIRECTORY
+		return fi.Type == pb.FileType_DIRECTORY, nil
 	case ds.st.Mode()&fs.ModeSymlink != 0:
-		return fi.Type == pb.FileType_SYMLINK && fi.SymlinkTarget == ds.target
-	case ds.st.Mode().IsRegular():
-		return fi.Type == pb.FileType_FILE && ds.st.Size() == fi.Size && p.f.fileMatchesBlocks(name, fi.Size, fi.Blocks)
+		return fi.Type == pb.FileType_SYMLINK && fi.SymlinkTarget == ds.target, nil
+	case ds.st.Mode().IsRegular() && fi.Type == pb.FileType_FILE && ds.st.Size() == fi.Size:
+		same := p.f.fileMatchesBlocks(p.ctx, name, fi.Size, fi.Blocks) &&
+			p.f.stateOf(name) == stateOf(ds.st) // not written while it was read
+		return same, p.ctx.Err()
 	}
-	return false
+	return false, nil
+}
+
+// stillHas reports whether the file name, whose change time is ctime, has the
+// content of fi.
+func (p *puller) stillHas(name string, ctime int64, fi *pb.FileInfo) bool {
+	st, err := p.f.fs.Lstat(name)
+	if err != nil || !st.Mode().IsRegular() || fsys.ChangeTime(st) != ctime {
+		return false
+	}
+	blocks, err := p.f.hashSteady(p.ctx, name, st, p.f.progressed)
+	return err == nil && sameBlocks(blocks, fi.Blocks)
+}
+
+// whole reports whether the disk still has the content of local, which is also
+// that of fi: otherwise it is received again. Nobody may know yet that some of
+// it is lost. Once the date or the permissions of a file have changed, a scan
+// reads it, and would take what is left of it for a change of its user's: it
+// is read before they do. Without change times, as on a phone, no scan does.
+func (p *puller) whole(local *pb.FileInfo, ds diskState, fi *pb.FileInfo) (bool, error) {
+	if local.Deleted || local.Type != pb.FileType_FILE {
+		return true, nil
+	}
+	f, ctime := p.f, p.ctimes[local.Name]
+	if f.isLost(local, ctime) || local.Size != ds.st.Size() {
+		return false, nil
+	}
+	perm := f.permToGive(fi, false)
+	if fsys.ChangeTime(ds.st) == 0 ||
+		(perm == 0 || perm == ds.st.Mode().Perm()) && f.sameDate(fi.ModifiedNs, modified(ds.st)) {
+		return true, nil
+	}
+	blocks, err := f.hashSteady(p.ctx, local.Name, ds.st, f.progressed)
+	switch {
+	case errors.Is(err, errBusy):
+		return false, f.scanFirst(local.Name)
+	case p.ctx.Err() != nil:
+		return false, p.ctx.Err()
+	case errors.Is(err, fs.ErrPermission), err == nil && sameBlocks(blocks, fi.Blocks):
+		return true, nil
+	case err != nil:
+		err = notRead(err)
+	default:
+		err = errLost
+	}
+	f.unreadable(local, ctime, anyBlock, err)
+	return false, nil
 }
 
 // ---------------------------------------------------------------- apply
 
 // applyGlobal brings name to the state of the winning version g and records
-// it locally with the given version.
-func (p *puller) applyGlobal(name string, local *pb.FileInfo, g candidate, version *pb.Vector) error {
-	fi := g.fi
-	ds, err := p.lstat(name)
+// it locally with the given version. What name holds goes to keepAs, the place
+// of a conflict copy, or to the trash if keepAs is empty.
+func (p *puller) applyGlobal(name string, local *pb.FileInfo, g candidate, version *pb.Vector, keepAs copyPlace) error {
+	f, fi := p.f, g.fi
+	if local.GetInvalid() && index.VectorEqual(local.GetVersion(), fi.Version) {
+		// A change of a receive-only folder that is undone: the permissions
+		// given here stay, they may keep it from the other users of this
+		// device.
+		fi = proto.Clone(fi).(*pb.FileInfo)
+		fi.Permissions = 0
+	}
+	record := func() {
+		rec := proto.Clone(g.fi).(*pb.FileInfo)
+		rec.Version = index.Clone(version)
+		rec.Invalid = false
+		if _, open := p.unlocked[name]; open {
+			p.late = append(p.late, rec)
+			return
+		}
+		p.commit(rec)
+	}
+	ds, err := f.diskState(name)
+	if fi.Deleted && !ds.exists && f.inPlaceOf(parentOf(name)) != "" {
+		record() // a file or a link has taken the place of its directory
+		return nil
+	}
 	if err != nil {
 		return err
 	}
 	if err := p.checkCase(name, ds.exists); err != nil {
 		return err
 	}
-	record := func() {
-		rec := proto.Clone(fi).(*pb.FileInfo)
-		rec.Version = index.Clone(version)
-		rec.Invalid = false
-		p.commit(rec)
+	// asItIs records fi for a name that already holds its content: only its
+	// date and its permissions may have to change.
+	asItIs := func() error {
+		if err := p.setMetadata(name, fi, ds.st); err != nil {
+			return err
+		}
+		record()
+		if ds.exists && ds.st.Mode().IsRegular() {
+			// What the user writes at that very moment gets this date too: it
+			// is looked at once more. Recorded with the change time it had
+			// before, a file is read again by the next scan.
+			was, is := fsys.ChangeTime(ds.st), p.doneCtimes[name]
+			if is != was && !p.stillHas(name, is, fi) {
+				p.doneCtimes[name] = was
+			}
+		}
+		return nil
 	}
 
 	if !p.matchesIndex(ds, local) {
 		// Something on disk that the index does not know about (new or
 		// modified since the last scan). Adopt it only if it already is the
 		// wanted content; otherwise let a scan record it first.
-		if p.diskHasContent(name, ds, fi) {
-			if err := p.setMetadata(name, fi); err != nil {
-				return err
-			}
-			record()
-			return nil
+		if same, err := p.diskHasContent(name, ds, fi); err != nil {
+			return err
+		} else if same {
+			return asItIs()
 		}
-		p.f.requestRescan()
-		return errDeferred
+		if local.GetDeleted() && ds.exists && ds.st.IsDir() {
+			switch kept, err := f.keptForExcluded(name, p.left); {
+			case err != nil || !kept:
+			case fi.Deleted:
+				record()
+				return nil
+			default:
+				return errors.New("a directory stays here under this name, for the excluded files it holds")
+			}
+		}
+		return f.scanFirst(name)
 	}
 
 	// The local content already is the wanted one (e.g. conflict between
 	// identical contents): only metadata and version change.
 	if local != nil && sameContent(local, fi) && (ds.exists || fi.Deleted) {
+		whole, err := p.whole(local, ds, fi)
+		if err != nil {
+			return err
+		}
+		if whole || len(g.devices) == 0 {
+			return asItIs()
+		}
+	}
+
+	if fi.Deleted {
 		if ds.exists {
-			if err := p.setMetadata(name, fi); err != nil {
+			if err := p.takeAway(name, ds, keepAs.name); err != nil {
 				return err
 			}
 		}
 		record()
 		return nil
 	}
-
-	if !fi.Deleted && !ds.exists {
+	if !ds.exists {
 		if err := refusedName(name); err != nil {
 			return err
 		}
+		if err := p.blocked(name); err != nil {
+			return err
+		}
 	}
+	tmp := ""
+	if fi.Type != pb.FileType_DIRECTORY || ds.exists || !f.noPerm() {
+		if tmp, err = p.prepare(name, fi, g.devices); err != nil {
+			return err
+		}
+		// Receiving a file may take hours: what was true before it is
+		// looked at again.
+		if err := p.disk.check(); err != nil {
+			return err
+		}
+		if ds, err = f.diskState(name); err != nil {
+			return err
+		}
+		if !p.matchesIndex(ds, local) {
+			return f.scanFirst(name)
+		}
+	}
+	if err := p.unlock(parentOf(name), writable); err != nil {
+		return err
+	}
+	asSynced := true // the file is still as download left it
 	switch {
-	case fi.Deleted:
-		if ds.exists {
-			if err := p.remove(name, ds); err != nil {
-				return err
-			}
-		}
-	case fi.Type == pb.FileType_DIRECTORY:
-		if ds.exists && !ds.st.IsDir() {
-			if err := p.trash(name); err != nil {
-				return err
-			}
-			ds.exists = false
-		}
-		if !ds.exists {
-			if err := p.f.fs.MkdirAll(name, 0o755); err != nil {
-				return err
-			}
-		}
-		if err := p.setMetadata(name, fi); err != nil {
-			return err
-		}
-	case fi.Type == pb.FileType_SYMLINK:
-		if ds.exists {
-			if err := p.remove(name, ds); err != nil {
-				return err
-			}
-		}
-		if err := p.ensureParent(name); err != nil {
-			return err
-		}
-		if err := p.f.fs.Symlink(fi.SymlinkTarget, name); err != nil {
-			return fmt.Errorf("cannot create symlink: %w", err)
-		}
-		if err := p.syncDir(parentOf(name), ds.exists); err != nil {
-			return err
-		}
+	case !ds.exists:
+		err = p.place(tmp, name)
+	case ds.st.IsDir():
+		err = p.replaceDir(tmp, name)
 	default:
-		tmp, err := p.download(name, fi, g.devices)
+		if f.permToGive(fi, false) == 0 && fi.Type == pb.FileType_FILE && ds.st.Mode().IsRegular() {
+			// The permissions of a file are this device's own, or known to
+			// it only: they outlive its content. Some storages refuse: they
+			// have none.
+			f.fs.Chmod(tmp, ds.st.Mode().Perm())
+			asSynced = false
+		}
+		dst := keepAs.name
+		if dst == "" {
+			dst, err = f.trashPath(name, p.stamp)
+		} else {
+			err = p.vacate(keepAs)
+		}
 		if err != nil {
 			return err
 		}
-		if ds.exists {
-			if err := p.remove(name, ds); err != nil {
-				return err
-			}
-		}
-		if err := p.ensureParent(name); err != nil {
-			return err
-		}
-		if err := p.f.fs.Rename(tmp, name); err != nil {
-			return fmt.Errorf("cannot create file: %w", err)
-		}
-		if err := p.syncDir(parentOf(name), ds.exists); err != nil {
+		err = p.replace(tmp, name, dst, ds)
+	}
+	if err != nil {
+		return err
+	}
+	delete(f.partials, tmp)
+	if fi.Type == pb.FileType_DIRECTORY {
+		if err := p.setMetadata(name, fi, nil); err != nil {
 			return err
 		}
 	}
+	p.placed[name] = asSynced
 	record()
+	return nil
+}
+
+// keepAndApply applies g to a file changed here in a receive-only folder:
+// what the file holds, which no other device has, becomes a conflict copy.
+func (p *puller) keepAndApply(name string, local *pb.FileInfo, g candidate, version *pb.Vector) error {
+	var keepAs copyPlace
+	if !local.Deleted && local.Type != pb.FileType_DIRECTORY && !sameContent(local, g.fi) {
+		var err error
+		if keepAs, err = p.conflictCopy(name, local, g.fi); err != nil {
+			return err
+		}
+	}
+	if err := p.applyGlobal(name, local, g, version, keepAs); err != nil {
+		return err
+	}
+	p.announceCopy(keepAs.name, name)
 	return nil
 }
 
@@ -470,150 +874,436 @@ func (p *puller) applyGlobal(name string, local *pb.FileInfo, g candidate, versi
 func (p *puller) resolveConflict(name string, d decision) error {
 	w := d.winner.fi
 	local := d.local
-	saved := []*pb.FileInfo{w}
-	localMoved := false
 	for _, l := range d.losers {
-		fi := l.fi
-		if fi.Deleted || fi.Type == pb.FileType_DIRECTORY {
+		if l.fi.Deleted {
 			continue
 		}
-		dup := false
-		for _, s := range saved {
-			if sameContent(s, fi) {
-				dup = true
-				break
-			}
+		p.copies[tmpName(conflictNameAlt(name, l.fi))] = true
+		// Its copy would go where the other name is.
+		ds, err := p.f.diskState(name)
+		if err == nil {
+			err = p.checkCase(name, ds.exists)
 		}
-		if dup {
-			continue
-		}
-		cname := ConflictName(name, fi)
-		if l.local && !localMoved {
-			if err := p.moveLocalToConflict(name, local, cname); err != nil {
-				return err
-			}
-			localMoved = true
-		} else if err := p.materialize(cname, fi, l.devices); err != nil {
+		if err != nil {
 			return err
 		}
+	}
+	// Nothing is touched before the winner is here: a file that left its
+	// name for a version nobody connected has would be missing, and the next
+	// scan would spread its deletion.
+	if !d.winner.local && !w.Deleted && w.Type == pb.FileType_FILE && (local == nil || !sameContent(local, w)) {
+		if _, err := p.download(name, w, d.winner.devices); err != nil {
+			return err
+		}
+	}
+	saved := []*pb.FileInfo{w}
+	var keepAs copyPlace // of the copy that keeps the local version
+	var there []string   // the copies that keep a version already
+	for _, l := range d.losers {
+		fi := l.fi
+		if fi.Deleted || fi.Type == pb.FileType_DIRECTORY ||
+			slices.ContainsFunc(saved, func(s *pb.FileInfo) bool { return sameContent(s, fi) }) {
+			continue
+		}
 		saved = append(saved, fi)
-		// The copy is a new local file: index it right away rather than at
-		// the next notification or periodic rescan.
-		p.f.requestRescan()
-		p.f.event(EventConflict, cname, "conflict with "+name, 0)
+		place, err := p.conflictCopy(name, fi, w)
+		switch {
+		case err != nil:
+			return err
+		case place.name == "":
+			there = append(there, place.there)
+		case l.local && (len(l.devices) == 0 || !p.f.isLost(local, p.ctimes[name])):
+			keepAs = place
+		default: // or what is left of a damaged file would pass for that version
+			if err := p.materialize(place, fi, l.devices); err != nil {
+				return err
+			}
+			p.announceCopy(place.name, name)
+		}
 	}
-	if localMoved {
-		local = nil
-	} else if d.winner.local && index.VectorEqual(local.Version, d.merged) {
-		// The local entry wins against entries with the same version: the
-		// other devices adopt it, nothing changes here.
-		return nil
+	version := d.merged
+	if d.renew {
+		version = p.f.nextVersion(version)
 	}
-	return p.applyGlobal(name, local, d.winner, d.merged)
+	if err := p.applyGlobal(name, local, d.winner, version, keepAs); err != nil {
+		return err
+	}
+	p.announceCopy(keepAs.name, name)
+	for _, cname := range there {
+		if err := p.keepCopy(cname); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-// moveLocalToConflict renames the local losing version to its conflict name.
-func (p *puller) moveLocalToConflict(name string, local *pb.FileInfo, cname string) error {
-	ds, err := p.lstat(name)
-	if err != nil {
-		return err
+// keepCopy gives a version of its own to a conflict copy that was there already
+// and that now keeps a version again. Whoever settled the first conflict may
+// have deleted it: that deletion, known here or still to come, was decided
+// before this conflict, and no longer takes the copy away, as if its user had
+// put it back (putBack).
+func (p *puller) keepCopy(cname string) error {
+	f := p.f
+	if f.cfg.Type == ReceiveOnly {
+		return nil // it says nothing to the others
 	}
-	if !p.matchesIndex(ds, local) || !ds.exists {
-		p.f.requestRescan()
-		return errDeferred
-	}
-	cs, err := p.lstat(cname)
-	if err != nil {
-		return err
-	}
-	if cs.exists {
-		if !p.diskHasContent(cname, cs, local) {
-			return fmt.Errorf("conflict copy name %s is already taken", cname)
+	if p.doneNames[cname] {
+		if err := p.flush(); err != nil {
+			return err
 		}
-		// Another device already produced this exact conflict copy.
-		return p.trash(name)
 	}
-	if err := p.f.fs.Rename(name, cname); err != nil {
+	local, ctime, err := f.db.LocalCtime(cname)
+	if err != nil || local == nil || local.Deleted || local.Invalid {
+		return err // new for the next scan
+	}
+	p.ctimes[cname] = ctime
+	if ds, err := f.diskState(cname); err != nil || !p.matchesIndex(ds, local) {
+		return err // the next scan says what became of it
+	}
+	remotes, err := f.db.Remotes(cname)
+	if err != nil {
 		return err
 	}
-	return p.f.fs.SyncDir(parentOf(name))
+	before := []*pb.Vector{local.Version}
+	for _, r := range remotes {
+		if r.File.Deleted && !r.File.Invalid {
+			before = append(before, r.File.Version)
+		}
+	}
+	rec := proto.Clone(local).(*pb.FileInfo)
+	rec.Version = f.nextVersion(index.Merge(before...))
+	rec.Ancestors = withAncestor(rec.Ancestors, ContentDigest(local))
+	p.commit(rec)
+	return nil
+}
+
+// announceCopy tells that cname, unless empty, now keeps a version of name.
+// It does not when the user had just removed that version himself.
+func (p *puller) announceCopy(cname, name string) {
+	if cname == "" {
+		return
+	}
+	if _, err := p.f.fs.Lstat(cname); fsys.IsNotExist(err) {
+		return
+	}
+	// The copy is a new local file: index it right away rather than at the
+	// next notification or periodic rescan.
+	p.f.requestRescan()
+	p.f.event(EventConflict, cname, "conflict with "+name, 0)
+}
+
+// copyPlace is the name that a conflict copy is to take, empty when a copy
+// exists already: there is its name. was is what has the place until then, if
+// anything: the winner, which waits there since a crash (replace), here or on
+// the device that sent it, and is about to have its own name.
+type copyPlace struct {
+	name  string
+	was   diskState
+	there string
+}
+
+// conflictCopy chooses the place of the conflict copy of loser, empty when a
+// copy holds it already: another device made it, or this one before it was
+// interrupted. A name taken by something else, such as a copy the user has
+// edited since, is left alone.
+func (p *puller) conflictCopy(name string, loser, winner *pb.FileInfo) (copyPlace, error) {
+	for i := range maxCopyNames {
+		cname := conflictNameN(name, loser, i)
+		cs, err := p.f.diskState(cname)
+		if err != nil {
+			return copyPlace{}, err
+		}
+		if !cs.exists {
+			return copyPlace{name: cname}, nil
+		}
+		if kept, err := p.diskHasContent(cname, cs, loser); err != nil || kept {
+			return copyPlace{there: cname}, err
+		}
+		if cs.st.IsDir() {
+			continue
+		}
+		if waits, err := p.diskHasContent(cname, cs, winner); err != nil {
+			return copyPlace{}, err
+		} else if waits {
+			return copyPlace{name: cname, was: cs}, nil
+		}
+	}
+	return copyPlace{}, fmt.Errorf("no free name for a conflict copy of %s", name)
+}
+
+// vacate frees the place of a conflict copy that is ready to take it, and not
+// before: if the copy does not come, the next scan would spread the deletion of
+// what was there.
+func (p *puller) vacate(c copyPlace) error {
+	if !c.was.exists {
+		return nil
+	}
+	return p.trash(c.name, c.was)
 }
 
 // materialize writes version fi of a file under another name (conflict copy
 // of a remote losing version).
-func (p *puller) materialize(cname string, fi *pb.FileInfo, devices []identity.DeviceID) error {
-	cs, err := p.lstat(cname)
+func (p *puller) materialize(c copyPlace, fi *pb.FileInfo, devices []identity.DeviceID) error {
+	// Not received where the winner is, nor under c.name, which another
+	// attempt may choose differently.
+	tmp, err := p.prepare(conflictNameAlt(fi.Name, fi), fi, devices)
 	if err != nil {
 		return err
 	}
-	if cs.exists {
-		if p.diskHasContent(cname, cs, fi) {
-			return nil
-		}
-		return fmt.Errorf("conflict copy name %s is already taken", cname)
-	}
-	if err := p.ensureParent(cname); err != nil {
+	if err := p.disk.check(); err != nil {
 		return err
 	}
-	if fi.Type == pb.FileType_SYMLINK {
-		if err := p.f.fs.Symlink(fi.SymlinkTarget, cname); err != nil {
-			return err
-		}
-		return p.f.fs.SyncDir(parentOf(cname))
-	}
-	tmp, err := p.download(fi.Name, fi, devices)
-	if err != nil {
+	if err := p.vacate(c); err != nil {
 		return err
 	}
-	if err := p.f.fs.Rename(tmp, cname); err != nil {
+	if err := p.place(tmp, c.name); err != nil {
 		return err
 	}
-	return p.f.fs.SyncDir(parentOf(cname))
+	delete(p.f.partials, tmp)
+	return nil
 }
 
-func (p *puller) setMetadata(name string, fi *pb.FileInfo) error {
-	if fi.Type == pb.FileType_SYMLINK {
+// prepare makes what name must hold under a temporary name, complete and on
+// the disk: nothing of the folder moves before that.
+func (p *puller) prepare(name string, fi *pb.FileInfo, devices []identity.DeviceID) (string, error) {
+	if fi.Type == pb.FileType_FILE {
+		return p.download(name, fi, devices)
+	}
+	tmp := strings.TrimSuffix(tmpName(name), ".tmp") + ".new"
+	if err := p.f.makeReserved(tmpDir); err != nil {
+		return "", err
+	}
+	if err := p.f.fs.Remove(tmp); err != nil && !fsys.IsNotExist(err) {
+		return "", err
+	}
+	if fi.Type == pb.FileType_DIRECTORY {
+		if err := p.f.fs.Mkdir(tmp, 0o755); err != nil {
+			return "", err
+		}
+		// It has its permissions when it takes its name: any others, if this
+		// stops in between, would be taken for a change made here.
+		if perm := p.f.permToGive(fi, true); perm != 0 {
+			return tmp, p.f.fs.Chmod(tmp, perm|0o700)
+		}
+		return tmp, nil
+	}
+	if err := p.f.fs.Symlink(fi.SymlinkTarget, tmp); err != nil {
+		return "", fmt.Errorf("cannot create symlink: %w", err)
+	}
+	return tmp, nil
+}
+
+// place gives name, which nothing holds, to the entry made at tmp, or to a
+// new directory if tmp is empty.
+func (p *puller) place(tmp, name string) error {
+	if err := p.ensureParent(name); err != nil {
+		return err
+	}
+	if err := p.unlock(parentOf(name), writable); err != nil {
+		return err
+	}
+	p.syncDirs[parentOf(name)] = true
+	var err error
+	if tmp == "" {
+		err = p.f.fs.Mkdir(name, 0o755)
+	} else {
+		err = p.f.fs.RenameNoReplace(tmp, name)
+	}
+	if fsys.IsExist(err) {
+		p.f.requestRescan() // the user has just made it
+		return errDeferred
+	}
+	if err != nil {
+		return fmt.Errorf("cannot create file: %w", err)
+	}
+	return nil
+}
+
+// setMetadata gives name the permissions and the date of fi. was is the entry
+// as it was looked at, whose own are left alone if they are the same, or nil
+// for one that this pull has just made.
+func (p *puller) setMetadata(name string, fi *pb.FileInfo, was fs.FileInfo) error {
+	if fi.Deleted || fi.Type == pb.FileType_SYMLINK {
 		return nil
 	}
-	if p.f.cfg.SyncPermissions && fi.Permissions != 0 {
-		if err := p.f.fs.Chmod(name, fs.FileMode(fi.Permissions)); err != nil {
-			return err
+	if perm := p.f.permToGive(fi, was == nil); perm != 0 {
+		_, open := p.unlocked[name]
+		delete(p.unlocked, name)
+		delete(p.writable, name)
+		if fi.Type == pb.FileType_DIRECTORY && perm&readable != readable {
+			// What it holds comes after it: these permissions come last.
+			p.unlocked[name] = perm
+			perm |= writable
+		}
+		if was == nil || open || was.Mode().Perm() != perm {
+			if err := p.f.fs.Chmod(name, perm); err != nil {
+				return err
+			}
 		}
 	}
-	if fi.Type == pb.FileType_FILE {
+	if fi.Type == pb.FileType_FILE && (was == nil || !p.f.sameDate(fi.ModifiedNs, modified(was))) {
 		return p.f.fs.Chtimes(name, time.Unix(0, fi.ModifiedNs))
 	}
 	return nil
 }
 
-func (p *puller) ensureParent(name string) error {
-	dir := parentOf(name)
-	if dir == "." {
+// What the owner of a directory needs to look at what it holds, and to change
+// it.
+const (
+	readable = 0o500
+	writable = 0o700
+)
+
+// unlock gives the owner of a directory these permissions when its own say
+// otherwise: what it holds still has to follow the other devices. That is seen
+// by those who watch the directory, and by a scan if the computer stops there:
+// it is done right before what needs it, and undone right after (relock).
+func (p *puller) unlock(dir string, need fs.FileMode) error {
+	if dir == "." || p.writable[dir] {
+		return nil
+	}
+	if err := p.unlock(parentOf(dir), readable); err != nil {
+		return err
+	}
+	if _, open := p.unlocked[dir]; open {
 		return nil
 	}
 	st, err := p.f.fs.Lstat(dir)
-	if err == nil {
-		if !st.IsDir() {
-			return fmt.Errorf("parent %s is not a directory", dir)
-		}
+	if err != nil || !st.IsDir() {
+		return nil // about to be made, or reported by what needs it
+	}
+	mode := st.Mode().Perm()
+	if mode&writable == writable {
+		p.writable[dir] = true
 		return nil
 	}
-	if !fsys.IsNotExist(err) {
+	if mode&need == need {
+		return nil
+	}
+	switch err := p.f.fs.Chmod(dir, mode|writable); {
+	case errors.Is(err, fs.ErrPermission):
+		return nil // it is someone else's, who may have let us in
+	case err != nil:
 		return err
 	}
-	return p.f.fs.MkdirAll(dir, 0o755)
+	p.unlocked[dir] = mode
+	return nil
 }
 
-// foldsCase reports whether fsys finds an entry under a name that differs
+// relock gives their permissions back to the directories that were opened. One
+// that even its owner cannot look into stays open until the last, at the end
+// of the pull: what the batch holds of it is still to be synced.
+func (p *puller) relock(last bool) (err error) {
+	for _, dir := range slices.SortedFunc(maps.Keys(p.unlocked), deepFirst) {
+		mode := p.unlocked[dir]
+		if !last && mode&readable != readable {
+			continue
+		}
+		if cerr := p.f.fs.Chmod(dir, mode); cerr != nil && !fsys.IsNotExist(cerr) {
+			err = cmp.Or(err, cerr)
+			continue
+		}
+		p.syncDirs[dir] = true
+		delete(p.unlocked, dir)
+	}
+	return err
+}
+
+func (p *puller) ensureParent(name string) error {
+	if err := p.blocked(name); err != nil {
+		return err
+	}
+	dir := parentOf(name)
+	if _, err := p.f.fs.Lstat(dir); !fsys.IsNotExist(err) {
+		return err
+	}
+	return p.makeParent(dir)
+}
+
+// blocked returns an error when what is above name is not a directory here:
+// nothing can be put there.
+func (p *puller) blocked(name string) error {
+	waits := false
+	for dir := parentOf(name); dir != "."; dir = parentOf(dir) {
+		waits = waits || p.waiting[dir]
+		st, err := p.f.fs.Lstat(dir)
+		switch {
+		case err != nil:
+			continue // nothing there
+		case st.IsDir():
+			return nil
+		case waits:
+			return errDeferred // what replaces it by a directory waits too
+		}
+		return fmt.Errorf("parent %s is not a directory here: rename it, for what the others have in the directory to come", dir)
+	}
+	return nil
+}
+
+// foldsCase reports whether root finds an entry under a name that differs
 // from its own only by case: the mount marker, which every folder holds, is
-// looked up in capitals.
-func foldsCase(root fsys.FS) bool {
+// looked up in capitals. An error says that the disk does not tell.
+func foldsCase(root fsys.FS) (bool, error) {
 	upper := strings.ToUpper(brand.MountMarker)
 	if upper == brand.MountMarker {
-		return false
+		return false, nil
 	}
 	_, err := root.Lstat(upper)
-	return err == nil
+	if fsys.IsNotExist(err) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// makeParent makes dir, which something received is about to be put in, as
+// its own entry says. Its permissions may be there to keep the others out: a
+// directory open to all would show them what it holds, and the next scan would
+// open it on every device.
+func (p *puller) makeParent(dir string) error {
+	f := p.f
+	local, err := f.db.Local(dir)
+	if err != nil {
+		return err
+	}
+	remotes, err := f.db.Remotes(dir)
+	if err != nil {
+		return err
+	}
+	d := f.decide(dir, local, remotes)
+	if d.kind != decideNone && !d.winner.fi.Deleted {
+		return errDeferred // it is to be received too: it comes first
+	}
+	fi := local
+	switch {
+	case fi != nil && !fi.Deleted && fi.Type != pb.FileType_DIRECTORY:
+		f.requestRescan() // the user has just removed what had this name
+		return errDeferred
+	case fi == nil || fi.Deleted:
+		// Deleted by someone who did not know that it was to hold more: the
+		// others say what it was.
+		fi = nil
+		for _, r := range remotes {
+			if g := r.File; !g.Deleted && g.Type == pb.FileType_DIRECTORY && (fi == nil || openness(g) < openness(fi)) {
+				fi = g
+			}
+		}
+	}
+	if fi == nil {
+		if f.indexOnItsWay() {
+			return errDeferred // its entry may still come
+		}
+		fi = &pb.FileInfo{Type: pb.FileType_DIRECTORY}
+	}
+	tmp := ""
+	if !f.noPerm() {
+		if tmp, err = p.prepare(dir, fi, nil); err != nil {
+			return err
+		}
+	}
+	if err := p.place(tmp, dir); err != nil {
+		return err
+	}
+	return p.setMetadata(dir, fi, nil)
 }
 
 // checkCase refuses name when, on a case-insensitive filesystem, one of its
@@ -655,7 +1345,7 @@ func (p *puller) diskName(dir, base string) (string, error) {
 		return base, nil
 	}
 	entries, err := p.f.fs.ReadDir(dir)
-	if err != nil && !fsys.IsNotExist(err) {
+	if err != nil && !isAbsent(err) { // a file in place of dir holds nothing
 		return "", err
 	}
 	m := make(map[string]string, len(entries))
@@ -670,25 +1360,108 @@ func (p *puller) diskName(dir, base string) (string, error) {
 	return base, nil
 }
 
-// remove takes the current disk entry out of the way: files and symlinks go
-// to the trash, directories are removed only when empty, or when macOS alone
-// left something in them.
-func (p *puller) remove(name string, ds diskState) error {
-	if ds.st.IsDir() {
-		err := p.f.fs.Remove(name)
-		if err != nil && p.trashMacMetadata(name) {
-			err = p.f.fs.Remove(name)
+// takeAway empties a name: a directory goes when nothing is left in it, a
+// file or a symlink goes to keepAs or, if that is empty, to the trash.
+func (p *puller) takeAway(name string, ds diskState, keepAs string) error {
+	if !ds.st.IsDir() && keepAs == "" && !p.f.allowDeletion(name) {
+		for dir := parentOf(name); dir != "."; dir = parentOf(dir) {
+			p.still[dir] = true
 		}
-		if err != nil {
-			entries, lerr := p.f.fs.ReadDir(name)
-			if lerr == nil && len(entries) > 0 {
-				return fmt.Errorf("directory not empty, kept: contains %s", entries[0].Name())
-			}
+		return errDeferred
+	}
+	if err := p.unlock(parentOf(name), writable); err != nil {
+		return err
+	}
+	switch {
+	case ds.st.IsDir():
+		if err := p.removeDir(name); !p.leaves(name, err) {
 			return err
 		}
-		return p.syncDir(parentOf(name), false)
+		return nil
+	case keepAs != "":
+		p.syncDirs[parentOf(name)] = true
+		return p.f.moveAway(name, keepAs, ds)
 	}
-	return p.trash(name)
+	if err := p.trash(name, ds); err != nil {
+		return err
+	}
+	p.doneCtimes[name] = p.f.deletionDone(name)
+	return nil
+}
+
+// trash moves a file or symlink, which holds what was describes, to the
+// trash. The move reaches the disk with the batch.
+func (p *puller) trash(name string, was diskState) error {
+	dst, err := p.f.trashPath(name, p.stamp)
+	if err != nil {
+		return err
+	}
+	if err := p.unlock(parentOf(name), writable); err != nil {
+		return err
+	}
+	p.syncDirs[parentOf(name)], p.syncDirs[parentOf(dst)] = true, true
+	return p.f.moveAway(name, dst, was)
+}
+
+// notEmptyError is why a directory that is to go stays: first is one of the
+// names it still holds.
+type notEmptyError struct{ first string }
+
+func (e notEmptyError) Error() string { return "directory not empty, kept: contains " + e.first }
+
+// replaceDir puts the entry made at tmp in place of a directory that holds
+// nothing any more.
+func (p *puller) replaceDir(tmp, name string) error {
+	f := p.f
+	entries, err := f.fs.ReadDir(name)
+	if err != nil {
+		return err
+	}
+	if len(entries) > 0 && !p.trashMacMetadata(name) {
+		return notEmptyError{entries[0].Name()}
+	}
+	made, err := f.diskState(tmp)
+	if err != nil {
+		return err
+	}
+	if f.fs.Exchange(tmp, name) != nil {
+		// One after the other. A crash in between makes the scan see the
+		// directory deleted: it held nothing, and a file wins over that.
+		if err := p.removeDir(name); err != nil {
+			return err
+		}
+		return p.place(tmp, name)
+	}
+	p.syncDirs[parentOf(name)] = true
+	if err := f.fs.Rmdir(tmp); err != nil {
+		f.requestRescan() // the user has just put something in it
+		if err := f.fs.Exchange(tmp, name); err != nil {
+			return err
+		}
+		return p.takeBack(tmp, tmp, name, made)
+	}
+	delete(p.unlocked, name)
+	delete(p.writable, name)
+	return nil
+}
+
+// removeDir removes a directory that holds nothing any more, or only what
+// macOS left in it.
+func (p *puller) removeDir(name string) error {
+	p.syncDirs[parentOf(name)] = true
+	err := p.f.fs.Rmdir(name)
+	if err != nil && p.trashMacMetadata(name) {
+		err = p.f.fs.Rmdir(name)
+	}
+	if err == nil || fsys.IsNotExist(err) {
+		delete(p.unlocked, name)
+		delete(p.writable, name)
+		return nil
+	}
+	if entries, _ := p.f.fs.ReadDir(name); len(entries) > 0 {
+		return notEmptyError{entries[0].Name()}
+	}
+	return err
 }
 
 // trashMacMetadata moves to the trash what macOS left in dir, when there is
@@ -705,221 +1478,10 @@ func (p *puller) trashMacMetadata(dir string) bool {
 		}
 	}
 	for _, e := range entries {
-		if err := p.trash(path.Join(dir, e.Name())); err != nil {
+		name := path.Join(dir, e.Name())
+		if ds, err := p.f.diskState(name); err != nil || !ds.exists || p.trash(name, ds) != nil {
 			return false
 		}
 	}
 	return true
-}
-
-// syncDir makes the entries of a directory durable: at once when an entry
-// was replaced (until then, a crash would leave the name missing and the
-// next scan would see a deletion), otherwise before the batch is written.
-func (p *puller) syncDir(dir string, replaced bool) error {
-	if replaced {
-		return p.f.fs.SyncDir(dir)
-	}
-	p.syncDirs[dir] = true
-	return nil
-}
-
-// trash moves a file or symlink to .hlekkr/trash/<timestamp>/<name>.
-func (p *puller) trash(name string) error { return p.f.moveToTrash(name, p.stamp) }
-
-func (f *Folder) moveToTrash(name, stamp string) error {
-	dst := trashDir + "/" + stamp + "/" + name
-	for i := 1; ; i++ {
-		if _, err := f.fs.Lstat(dst); fsys.IsNotExist(err) {
-			break
-		}
-		dst = fmt.Sprintf("%s/%s/%s~%d", trashDir, stamp, name, i)
-	}
-	if err := f.fs.MkdirAll(parentOf(dst), 0o755); err != nil {
-		return err
-	}
-	if err := f.fs.Rename(name, dst); err != nil {
-		return err
-	}
-	return f.fs.SyncDir(parentOf(name))
-}
-
-// ---------------------------------------------------------------- download
-
-func tmpName(name string, fi *pb.FileInfo) string {
-	hn := sha256.Sum256([]byte(name))
-	hc := sha256.New()
-	fmt.Fprintf(hc, "%d", fi.Size)
-	for _, b := range fi.Blocks {
-		hc.Write(b.Hash)
-	}
-	return tmpDir + "/" + hex.EncodeToString(hn[:8]) + "-" + hex.EncodeToString(hc.Sum(nil)[:8]) + ".tmp"
-}
-
-// download assembles version fi in a temporary file, reusing blocks already
-// present (in a previous partial download or in local files), verifies every
-// block and the whole file, syncs it and returns its name.
-func (p *puller) download(name string, fi *pb.FileInfo, devices []identity.DeviceID) (string, error) {
-	tmp := tmpName(name, fi)
-	if err := p.f.fs.MkdirAll(tmpDir, 0o755); err != nil {
-		return "", err
-	}
-	fh, err := p.f.fs.OpenFile(tmp, os.O_RDWR|os.O_CREATE, 0o644)
-	if err != nil {
-		return "", err
-	}
-	defer func() {
-		if fh != nil {
-			fh.Close()
-		}
-	}()
-	st, err := fh.Stat()
-	if err != nil {
-		return "", err
-	}
-	existing := st.Size()
-
-	type job struct {
-		i   int
-		off int64
-		b   *pb.BlockInfo
-	}
-	var jobs []job
-	buf := make([]byte, index.BlockSize)
-	for i, b := range fi.Blocks {
-		off := int64(i) * index.BlockSize
-		if off+int64(b.Size) <= existing {
-			n, err := fh.ReadAt(buf[:b.Size], off)
-			if n == int(b.Size) && (err == nil || err == io.EOF) {
-				if h := sha256.Sum256(buf[:n]); string(h[:]) == string(b.Hash) {
-					continue // already there from an interrupted download
-				}
-			}
-		}
-		jobs = append(jobs, job{i, off, b})
-	}
-
-	// Devices that have this version but exchange nothing that large for
-	// now (or this device does not) are not asked; if that leaves none, the
-	// file waits for another network rather than for a device.
-	allowed := p.f.allowedSources(devices, fi.Size)
-	held := len(allowed) == 0 && len(devices) > 0
-	fetchOne := func(j job) error {
-		data, err := p.blockData(fi.Name, j.off, j.b, allowed)
-		if errors.Is(err, ErrNoSource) && held {
-			return ErrHeld
-		}
-		if err != nil {
-			return err
-		}
-		if _, err = fh.WriteAt(data, j.off); err != nil {
-			return err
-		}
-		// A file of many gigabytes takes longer than any stall delay: each
-		// block it gains counts, not only the file once applied. Blocks
-		// found in a partial download are not gained again: a download that
-		// fails over and over at the same block does stall.
-		p.f.progressed()
-		return nil
-	}
-	par := p.f.cfg.MaxBlockParallelism
-	if par <= 1 || len(jobs) <= 1 {
-		for _, j := range jobs {
-			if err := p.ctx.Err(); err != nil {
-				return "", err
-			}
-			if err := fetchOne(j); err != nil {
-				fh.Sync() // keep what was fetched for the next attempt
-				return "", err
-			}
-		}
-	} else {
-		var wg sync.WaitGroup
-		var mu sync.Mutex
-		var firstErr error
-		ch := make(chan job)
-		for range min(par, len(jobs)) {
-			wg.Go(func() {
-				for j := range ch {
-					if err := fetchOne(j); err != nil {
-						mu.Lock()
-						if firstErr == nil {
-							firstErr = err
-						}
-						mu.Unlock()
-					}
-				}
-			})
-		}
-	feed:
-		for _, j := range jobs {
-			mu.Lock()
-			stop := firstErr != nil
-			mu.Unlock()
-			if stop || p.ctx.Err() != nil {
-				break feed
-			}
-			ch <- j
-		}
-		close(ch)
-		wg.Wait()
-		if firstErr == nil {
-			firstErr = p.ctx.Err()
-		}
-		if firstErr != nil {
-			fh.Sync()
-			return "", firstErr
-		}
-	}
-	if err := fh.Truncate(fi.Size); err != nil {
-		return "", err
-	}
-	if err := fh.Sync(); err != nil {
-		return "", err
-	}
-	// Verify the whole file as it is on disk.
-	got, n, err := hashBlocks(p.ctx, io.NewSectionReader(fh, 0, fi.Size+1))
-	if err != nil {
-		return "", err
-	}
-	if n != fi.Size || !sameBlocks(got, fi.Blocks) {
-		fh.Close()
-		fh = nil
-		p.f.fs.Remove(tmp)
-		return "", errors.New("downloaded file does not match its block list")
-	}
-	if err := fh.Close(); err != nil {
-		fh = nil
-		return "", err
-	}
-	fh = nil
-	if err := p.setMetadata(tmp, fi); err != nil {
-		return "", err
-	}
-	// The data is durable; the temporary name need not be: the rename and
-	// its directory sync follow.
-	return tmp, nil
-}
-
-// blockData returns a verified block, from a local file if possible.
-func (p *puller) blockData(name string, off int64, b *pb.BlockInfo, devices []identity.DeviceID) ([]byte, error) {
-	locs, err := p.f.db.BlockLocations(b.Hash)
-	if err != nil {
-		return nil, err
-	}
-	for _, l := range locs {
-		if data, err := p.f.readVerified(l.Name, int64(l.Index)*index.BlockSize, b.Size, b.Hash); err == nil {
-			return data, nil
-		}
-	}
-	if p.src == nil || len(devices) == 0 {
-		return nil, ErrNoSource
-	}
-	data, err := p.src.Fetch(devices, p.f.cfg.ID, name, off, b.Size, b.Hash)
-	if err != nil {
-		return nil, err
-	}
-	if h := sha256.Sum256(data); len(data) != int(b.Size) || string(h[:]) != string(b.Hash) {
-		return nil, errors.New("block received from a peer failed verification")
-	}
-	return data, nil
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -15,14 +16,12 @@ import (
 	"hlekkr/core/protocol/pb"
 )
 
-// MessageConn is an authenticated message stream (transport.Conn).
-type MessageConn interface {
-	ReadMessage() (*pb.Message, error)
-	WriteMessage(*pb.Message) error
+// Stream is an authenticated connection (transport.Conn).
+type Stream interface {
+	io.ReadWriteCloser
 	SetReadDeadline(time.Time) error
 	SetWriteDeadline(time.Time) error
 	RemoteAddr() net.Addr
-	Close() error
 }
 
 // Handler receives what a session reads.
@@ -43,8 +42,13 @@ type SessionOptions struct {
 	// IdleTimeout: the session is closed when nothing was received for
 	// this long (several missed pings).
 	IdleTimeout time.Duration
-	// WriteTimeout bounds one message write.
+	// WriteTimeout: the session is closed when the connection takes nothing
+	// more of a message for this long. Like IdleTimeout, it does not bound a
+	// whole message: a large one on a slow link takes the time it needs.
 	WriteTimeout time.Duration
+	// RequestTimeout: a block request is given up when the connection
+	// brought or took nothing but pings for this long.
+	RequestTimeout time.Duration
 	// MaxPendingRequests bounds the block requests served concurrently
 	// for the peer; beyond it requests are answered "busy" at once so the
 	// reader never blocks.
@@ -61,6 +65,9 @@ func (o *SessionOptions) defaults() {
 	if o.WriteTimeout == 0 {
 		o.WriteTimeout = 2 * time.Minute
 	}
+	if o.RequestTimeout == 0 {
+		o.RequestTimeout = 2 * time.Minute
+	}
 	if o.MaxPendingRequests == 0 {
 		o.MaxPendingRequests = 64
 	}
@@ -71,6 +78,25 @@ var (
 	ErrSessionClosed = errors.New("session closed")
 	// ErrBusy is a block error code: too many concurrent requests.
 	ErrBusy = errors.New("peer busy")
+	// ErrNoAnswer: the peer did not answer a block request.
+	ErrNoAnswer = errors.New("no answer to a block request")
+)
+
+const (
+	// maxRefused is how many refusals of block requests wait to be sent. A
+	// device asks for a few blocks per folder at a time: one that goes
+	// further does not read what it is answered.
+	maxRefused = 4096
+	// maxReason bounds the reason a peer gives when it closes the session.
+	maxReason = 512
+	// writePiece is how much of a message is written at once, with
+	// WriteTimeout for each: enough not to add records to the stream.
+	writePiece = 64 << 10
+	// requestProgress is more than the pings bring during RequestTimeout, and
+	// requestBehind more than what a peer may send ahead of an answer: every
+	// block it serves at a time, and the index of a few folders.
+	requestProgress = 1 << 10
+	requestBehind   = 256 << 20
 )
 
 // PeerClosedError carries the reason a peer gave in its Close message.
@@ -81,17 +107,25 @@ func (e *PeerClosedError) Error() string { return "closed by peer: " + e.Reason 
 // Session runs the message exchange with one authenticated peer. It
 // implements model.PeerConn.
 type Session struct {
-	conn MessageConn
+	conn Stream
 	peer identity.DeviceID
 	opts SessionOptions
 
 	writeMu  sync.Mutex
 	lastSent atomic.Int64
+	// begun is closed once the cluster configuration was sent (Send).
+	begun     chan struct{}
+	beginOnce sync.Once
+	// moved counts the bytes carried so far in both directions, those of an
+	// incomplete message included.
+	moved atomic.Int64
 
 	nextID  atomic.Uint64
 	mu      sync.Mutex
 	pending map[uint64]chan *pb.BlockResponse
 	serving int
+	// refused are the block requests to answer "busy" (refuse).
+	refused chan uint64
 
 	closeOnce sync.Once
 	closed    chan struct{}
@@ -99,13 +133,15 @@ type Session struct {
 }
 
 // NewSession wraps an authenticated connection with peer.
-func NewSession(conn MessageConn, peer identity.DeviceID, opts SessionOptions) *Session {
+func NewSession(conn Stream, peer identity.DeviceID, opts SessionOptions) *Session {
 	opts.defaults()
 	return &Session{
 		conn:    conn,
 		peer:    peer,
 		opts:    opts,
 		pending: map[uint64]chan *pb.BlockResponse{},
+		refused: make(chan uint64, maxRefused),
+		begun:   make(chan struct{}),
 		closed:  make(chan struct{}),
 	}
 }
@@ -129,9 +165,48 @@ func (s *Session) Err() error {
 	}
 }
 
+// incoming reads the connection; each piece of a message has the idle time
+// to come.
+type incoming struct{ s *Session }
+
+func (in incoming) Read(b []byte) (int, error) {
+	in.s.conn.SetReadDeadline(time.Now().Add(in.s.opts.IdleTimeout))
+	n, err := in.s.conn.Read(b)
+	in.s.moved.Add(int64(n))
+	return n, err
+}
+
+// outgoing writes the connection; each piece of a message has timeout to go.
+type outgoing struct {
+	s       *Session
+	timeout time.Duration
+}
+
+func (out outgoing) Write(b []byte) (n int, err error) {
+	for n < len(b) && err == nil {
+		out.s.conn.SetWriteDeadline(time.Now().Add(out.timeout))
+		var k int
+		k, err = out.s.conn.Write(b[n:min(len(b), n+writePiece)])
+		out.s.moved.Add(int64(k))
+		n += k
+	}
+	return n, err
+}
+
 // Send writes one message. Safe for concurrent use; blocks for
-// backpressure up to the write timeout.
+// backpressure, as long as the connection takes something. A message that
+// cannot be built (ErrNotSent) is the caller's business: the session goes on.
+//
+// The first message of a session is the cluster configuration, whoever is
+// ready before: a device that is being paired takes it for the answer
+// "already paired" (docs/CRYPTO.md §5). Any other one waits for it.
 func (s *Session) Send(m *pb.Message) error {
+	if m.GetClusterConfig() == nil {
+		select {
+		case <-s.begun:
+		case <-s.closed:
+		}
+	}
 	select {
 	case <-s.closed:
 		return ErrSessionClosed
@@ -139,16 +214,25 @@ func (s *Session) Send(m *pb.Message) error {
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	s.conn.SetWriteDeadline(time.Now().Add(s.opts.WriteTimeout))
-	if err := s.conn.WriteMessage(m); err != nil {
-		s.fail(fmt.Errorf("write: %w", err))
+	if err := WriteMessage(outgoing{s, s.opts.WriteTimeout}, m); err != nil {
+		if !errors.Is(err, ErrNotSent) {
+			s.fail(fmt.Errorf("write: %w", err))
+		}
 		return err
 	}
 	s.lastSent.Store(time.Now().UnixNano())
+	if m.GetClusterConfig() != nil {
+		s.begin()
+	}
 	return nil
 }
 
-// RequestBlock sends a block request and waits for the matching response.
+func (s *Session) begin() { s.beginOnce.Do(func() { close(s.begun) }) }
+
+// RequestBlock sends a block request and waits for the matching response: a
+// slow link may first have to carry everything that was asked before. It is
+// given up when the connection moves nothing any more, or when it brought a
+// lot since and still not the answer.
 func (s *Session) RequestBlock(ctx context.Context, req *pb.BlockRequest) (*pb.BlockResponse, error) {
 	id := s.nextID.Add(1)
 	ch := make(chan *pb.BlockResponse, 1)
@@ -165,13 +249,25 @@ func (s *Session) RequestBlock(ctx context.Context, req *pb.BlockRequest) (*pb.B
 	if err := s.Send(&pb.Message{Body: &pb.Message_BlockRequest{BlockRequest: r}}); err != nil {
 		return nil, err
 	}
-	select {
-	case resp := <-ch:
-		return resp, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-s.closed:
-		return nil, ErrSessionClosed
+	t := time.NewTicker(s.opts.RequestTimeout)
+	defer t.Stop()
+	asked := s.moved.Load()
+	last := asked
+	for {
+		select {
+		case resp := <-ch:
+			return resp, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-s.closed:
+			return nil, ErrSessionClosed
+		case <-t.C:
+			now := s.moved.Load()
+			if now-last < requestProgress || now-asked > requestBehind {
+				return nil, ErrNoAnswer
+			}
+			last = now
+		}
 	}
 }
 
@@ -183,8 +279,7 @@ func (s *Session) Close(reason string) {
 	default:
 	}
 	if s.writeMu.TryLock() {
-		s.conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
-		s.conn.WriteMessage(&pb.Message{Body: &pb.Message_Close{Close: &pb.Close{Reason: reason}}})
+		WriteMessage(outgoing{s, 2 * time.Second}, &pb.Message{Body: &pb.Message_Close{Close: &pb.Close{Reason: reason}}})
 		s.writeMu.Unlock()
 	}
 	s.fail(fmt.Errorf("closed locally: %s", reason))
@@ -201,15 +296,16 @@ func (s *Session) fail(err error) {
 // Run reads messages until the session ends and returns the reason.
 func (s *Session) Run(h Handler) error {
 	go s.pinger()
+	go s.refuse()
 	for {
-		s.conn.SetReadDeadline(time.Now().Add(s.opts.IdleTimeout))
-		m, err := s.conn.ReadMessage()
+		m, err := ReadMessage(incoming{s}, MaxMessageSize)
+		if cause := s.Err(); cause != nil {
+			// Closed meanwhile, for another session perhaps: what had
+			// already been received is not handled any more.
+			return cause
+		}
 		if err != nil {
-			select {
-			case <-s.closed:
-			default:
-				s.fail(fmt.Errorf("read: %w", err))
-			}
+			s.fail(fmt.Errorf("read: %w", err))
 			return s.closeErr
 		}
 		if err := s.dispatch(h, m); err != nil {
@@ -224,7 +320,7 @@ func (s *Session) dispatch(h Handler, m *pb.Message) error {
 	case *pb.Message_Ping:
 		return nil
 	case *pb.Message_Close:
-		s.fail(&PeerClosedError{Reason: b.Close.Reason})
+		s.fail(&PeerClosedError{Reason: Printable(b.Close.Reason, maxReason)})
 		return nil
 	case *pb.Message_Auth:
 		return errors.New("unexpected Auth")
@@ -248,9 +344,12 @@ func (s *Session) dispatch(h Handler, m *pb.Message) error {
 		}
 		s.mu.Unlock()
 		if busy {
-			go s.Send(&pb.Message{Body: &pb.Message_BlockResponse{BlockResponse: &pb.BlockResponse{
-				Id: req.Id, Error: pb.BlockError_BLOCK_BUSY}}})
-			return nil
+			select {
+			case s.refused <- req.Id:
+				return nil
+			default:
+				return errors.New("too many block requests")
+			}
 		}
 		go func() {
 			defer func() {
@@ -265,6 +364,20 @@ func (s *Session) dispatch(h Handler, m *pb.Message) error {
 		return nil
 	default:
 		return h.OnMessage(s, m)
+	}
+}
+
+// refuse answers "busy" to the block requests beyond MaxPendingRequests, one
+// at a time: a peer that asks without reading costs one goroutine.
+func (s *Session) refuse() {
+	for {
+		select {
+		case <-s.closed:
+			return
+		case id := <-s.refused:
+			s.Send(&pb.Message{Body: &pb.Message_BlockResponse{BlockResponse: &pb.BlockResponse{
+				Id: id, Error: pb.BlockError_BLOCK_BUSY}}})
+		}
 	}
 }
 

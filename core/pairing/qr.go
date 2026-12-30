@@ -18,9 +18,13 @@ type QR struct {
 	Rows []string `json:"rows"`
 }
 
-// EncodeQR encodes text with medium error correction.
+// EncodeQR encodes text with medium error correction, or low when it does not
+// fit otherwise.
 func EncodeQR(text string) (QR, error) {
 	c, err := qr.Encode(text, qr.M)
+	if err != nil {
+		c, err = qr.Encode(text, qr.L)
+	}
 	if err != nil {
 		return QR{}, fmt.Errorf("QR code: %w", err)
 	}

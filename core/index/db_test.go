@@ -1,17 +1,24 @@
 package index
 
 import (
+	"errors"
+	"fmt"
 	"path/filepath"
+	"slices"
 	"testing"
+	"time"
 
 	"hlekkr/core/identity"
 	"hlekkr/core/protocol/pb"
 )
 
+// fromOne: at this clock, sequence numbers follow each other from 1.
+func fromOne() time.Time { return time.Unix(0, 0) }
+
 func openTest(t *testing.T) (*DB, string) {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "f.db")
-	d, err := Open(p, Options{Synchronous: "OFF"})
+	d, err := Open(p, Options{Synchronous: "OFF", Now: fromOne})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,6 +77,39 @@ func TestLocalSequenceAndReopen(t *testing.T) {
 	}
 }
 
+// TestStartingWith: the files that begin with a block, however many blocks are
+// asked for, and not those that hold it further on or that are about to change.
+func TestStartingWith(t *testing.T) {
+	d, _ := openTest(t)
+	block := func(hash string) *pb.BlockInfo { return &pb.BlockInfo{Hash: []byte(hash), Size: 1} }
+	var hashes, want []string
+	err := d.Update(func(tx *Tx) error {
+		for i := range 1200 {
+			name, hash := fmt.Sprintf("file %04d", i), fmt.Sprint("hash ", i)
+			hashes, want = append(hashes, hash), append(want, name)
+			if err := tx.PutLocal(&pb.FileInfo{Name: name, Size: 1, Blocks: []*pb.BlockInfo{block(hash)}}); err != nil {
+				return err
+			}
+		}
+		return errors.Join(
+			tx.PutLocal(&pb.FileInfo{Name: "copy", Size: 2, Blocks: []*pb.BlockInfo{block("hash 700"), block("end")}}),
+			tx.PutLocal(&pb.FileInfo{Name: "further on", Size: 2, Blocks: []*pb.BlockInfo{block("start"), block("hash 700")}}),
+			tx.PutLocal(&pb.FileInfo{Name: "gone", Deleted: true}),
+			tx.PutLocal(&pb.FileInfo{Name: "to change", Size: 1, Blocks: []*pb.BlockInfo{block("hash 700")}}),
+			tx.SetNeed("to change", &Need{Name: "to change"}))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = append([]string{"copy"}, want...)
+	if names, err := d.StartingWith(append(hashes, "hash 700", "nowhere")); err != nil || !slices.Equal(names, want) {
+		t.Fatalf("%d names, want %d, %v", len(names), len(want), err)
+	}
+	if names, err := d.StartingWith(nil); err != nil || len(names) != 0 {
+		t.Fatalf("%v, %v", names, err)
+	}
+}
+
 type testErr string
 
 func (e testErr) Error() string { return string(e) }
@@ -82,7 +122,10 @@ func TestRemoteIndexReset(t *testing.T) {
 	dev[0] = 1
 	put := func(indexID string, files ...*pb.FileInfo) {
 		t.Helper()
-		if err := d.Update(func(tx *Tx) error { return tx.PutRemote(dev, []byte(indexID), files) }); err != nil {
+		if err := d.Update(func(tx *Tx) error {
+			_, err := tx.PutRemote(dev, NewBatch([]byte(indexID), nil, files))
+			return err
+		}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -133,44 +176,74 @@ func TestNeedTotals(t *testing.T) {
 	}
 }
 
-func TestNeededFrom(t *testing.T) {
+// TestNeedSources: a need tells the devices that it can come from.
+func TestNeedSources(t *testing.T) {
 	d, _ := openTest(t)
-	var a, b, c identity.DeviceID
-	a[0], b[0], c[0] = 1, 2, 3
+	a, b, c := identity.DeviceID{1}, identity.DeviceID{2}, identity.DeviceID{3}
+	want := map[string]Sources{"nobody": SourcesOf(), "one": SourcesOf(a), "same": SourcesOf(a), "two": SourcesOf(b, a)}
 	err := d.Update(func(tx *Tx) error {
-		if err := tx.PutLocal(&pb.FileInfo{Name: "x", Size: 1}); err != nil {
-			return err
-		}
-		for _, dev := range []identity.DeviceID{a, b} {
-			if err := tx.PutRemote(dev, []byte("idx"), []*pb.FileInfo{{Name: "x", Size: 2}, {Name: "y", Size: 3}, {Name: "z", Size: 4}}); err != nil {
+		for name, s := range want {
+			if err := tx.SetNeed(name, &Need{Bytes: 1, Sources: s}); err != nil {
 				return err
 			}
 		}
-		if err := tx.SetNeed("x", &Need{Bytes: 2}); err != nil {
-			return err
-		}
-		return tx.SetNeed("y", &Need{Bytes: 3})
+		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := d.NeededFrom([]identity.DeviceID{b, c})
+	needs, err := d.Needs()
+	if err != nil || len(needs) != len(want) {
+		t.Fatalf("%v, %v", needs, err)
+	}
+	for _, n := range needs {
+		if n.Sources != want[n.Name] || n.Sources.Has(a) != (n.Name != "nobody") || n.Sources.Has(b) != (n.Name == "two") || n.Sources.Has(c) {
+			t.Errorf("%s: from %x", n.Name, n.Sources)
+		}
+	}
+}
+
+// TestNeedsFrom: what a device is a source of is counted, by size, and again
+// from nothing in a database made by an earlier version, which did not say.
+func TestNeedsFrom(t *testing.T) {
+	d, path := openTest(t)
+	a, b, c := identity.DeviceID{1}, identity.DeviceID{2}, identity.DeviceID{3}
+	set := func(name string, need *Need) {
+		t.Helper()
+		if err := d.Update(func(tx *Tx) error { return tx.SetNeed(name, need) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(dev identity.DeviceID, limit int64, within, beyond int) {
+		t.Helper()
+		if w, o, err := d.NeedsFrom(dev, limit); err != nil || w != within || o != beyond {
+			t.Errorf("from %x up to %d bytes: %d, larger %d, %v; want %d and %d", dev[0], limit, w, o, err, within, beyond)
+		}
+	}
+	set("x", &Need{Bytes: 10, Sources: SourcesOf(a, b)})
+	set("y", &Need{Bytes: 20, Sources: SourcesOf(b)})
+	set("z", &Need{Deletion: true, Sources: SourcesOf(b)})
+	check(a, 0, 1, 0)
+	check(b, 0, 3, 0)
+	check(b, 10, 2, 1)
+	check(c, 0, 0, 0)
+	set("x", &Need{Bytes: 30, Sources: SourcesOf(b)})
+	set("z", nil)
+	check(a, 0, 0, 0)
+	check(b, 25, 1, 1)
+
+	if _, err := d.db.Exec(`ALTER TABLE need DROP COLUMN sources`); err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	d, err := Open(path, Options{Synchronous: "OFF"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 2 || got[0].Name != "x" || got[1].Name != "y" {
-		t.Fatalf("names: %+v", got)
-	}
-	if got[0].Local == nil || got[0].Local.Size != 1 || got[1].Local != nil {
-		t.Fatalf("local entries: %+v %+v", got[0].Local, got[1].Local)
-	}
-	for _, e := range got {
-		if len(e.Remotes) != 1 || e.Remotes[0].Device != b {
-			t.Fatalf("%s: remotes %+v", e.Name, e.Remotes)
-		}
-	}
-	if got, _ := d.NeededFrom(nil); got != nil {
-		t.Fatal("no device, entries returned")
+	defer d.Close()
+	check(b, 0, 0, 0)
+	if names, err := d.DirtyNames(10); err != nil || !slices.Equal(names, []string{"x", "y"}) {
+		t.Fatalf("to look at again: %v, %v", names, err)
 	}
 }
 
@@ -222,7 +295,7 @@ func TestOpenAddsColumns(t *testing.T) {
 	if err := d.Update(func(tx *Tx) error { return tx.PutLocal(&pb.FileInfo{Name: "a", Size: 1}) }); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.db.Exec(`ALTER TABLE local DROP COLUMN ctime`); err != nil {
+	if _, err := d.db.Exec(`DROP INDEX local_deletions; ALTER TABLE local DROP COLUMN ctime`); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := d.LocalCtime("a"); err == nil {

@@ -2,6 +2,7 @@
   "state": "ok",
   "name": "bureau",
   "version": "0.0.0",
+  "api": 1,
   "deviceId": "BURE-AU1A-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH-IIII-JJJJ-KKKK-LLLL",
   "folders": 3,
   "devices": 3,

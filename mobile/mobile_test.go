@@ -47,15 +47,18 @@ func (e *events) OnEvent(j string) {
 	e.seen = append(e.seen, j)
 }
 
-func (e *events) has(typ string) bool {
+func (e *events) has(typ string) bool { return e.count(typ) > 0 }
+
+func (e *events) count(typ string) int {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	n := 0
 	for _, j := range e.seen {
 		if strings.Contains(j, `"type":"`+typ+`"`) {
-			return true
+			n++
 		}
 	}
-	return false
+	return n
 }
 
 // start runs a core listening on a free port (the default one would
@@ -63,17 +66,31 @@ func (e *events) has(typ string) bool {
 func start(t *testing.T, name, listen string, ev EventListener) (*Core, string) {
 	t.Helper()
 	dir := t.TempDir()
-	off := false
-	cfg := &config.Config{Device: config.Device{Name: name, Listen: []string{listen}, LocalDiscovery: &off}}
-	if err := cfg.Save(filepath.Join(dir, "config", "config.toml")); err != nil {
-		t.Fatal(err)
+	return startIn(t, dir, name, listen, nil, ev), dir
+}
+
+// secretsOf keeps the secrets of the devices of the tests, by directory.
+var secretsOf sync.Map
+
+// startIn is start in a given directory, with the access to the storage. A
+// second call there starts the same device again.
+func startIn(t *testing.T, dir, name, listen string, access StorageAccess, ev EventListener) *Core {
+	t.Helper()
+	file := filepath.Join(dir, "config", "config.toml")
+	if _, err := os.Stat(file); err != nil {
+		off := false
+		cfg := &config.Config{Device: config.Device{Name: name, Listen: []string{listen}, LocalDiscovery: &off}}
+		if err := cfg.Save(file); err != nil {
+			t.Fatal(err)
+		}
 	}
-	c, err := Start(filepath.Join(dir, "config"), filepath.Join(dir, "state"), name, &memStore{m: map[string][]byte{}}, ev)
+	store, _ := secretsOf.LoadOrStore(dir, &memStore{m: map[string][]byte{}})
+	c, err := Start(filepath.Join(dir, "config"), filepath.Join(dir, "state"), name, store.(*memStore), access, ev)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(c.Stop)
-	return c, dir
+	return c
 }
 
 func call(t *testing.T, c *Core, method, path string, body any, out any) {
@@ -124,16 +141,14 @@ func TestCore(t *testing.T) {
 	}
 
 	// The phone reports Wi-Fi and its address: a pairing code carries it.
-	if err := phone.SetNetwork("unmetered", `["192.168.1.23","::1"]`); err != nil {
-		t.Fatal(err)
-	}
+	onNetwork(t, phone, "unmetered", "192.168.1.23", "::1")
 	var offer struct{ Payload string }
 	call(t, phone, "POST", "/pairing", map[string]any{"kind": "pair"}, &offer)
 	if !strings.Contains(offer.Payload, "192.168.1.23") || strings.Contains(offer.Payload, "%3A%3A1") {
 		t.Fatalf("pairing payload %s", offer.Payload)
 	}
 	call(t, phone, "DELETE", "/pairing", nil, nil)
-	if err := phone.SetNetwork("unmetered", `["not an address"]`); err == nil {
+	if err := phone.SetNetworks(`{"networks": [{"default": true, "internet": true, "addresses": ["not an address"]}]}`); err == nil {
 		t.Fatal("invalid address accepted")
 	}
 
@@ -155,8 +170,7 @@ func TestCore(t *testing.T) {
 		"type": "receiveonly", "devices": []string{st.DeviceID}}, nil)
 	os.WriteFile(filepath.Join(camera, "IMG_0001.jpg"), []byte("a photo"), 0o644)
 
-	var res syncResult
-	json.Unmarshal([]byte(phone.SyncOnce(60)), &res)
+	res := syncNow(t, phone)
 	if !res.Done || res.Connected != 1 {
 		t.Fatalf("sync %+v", res)
 	}
@@ -174,13 +188,12 @@ func TestCore(t *testing.T) {
 		t.Fatalf("copies %+v", page)
 	}
 
-	// On mobile data the Wi-Fi only folder waits: SyncOnce ends at once.
-	if err := phone.SetNetwork("metered", ""); err != nil {
-		t.Fatal(err)
-	}
+	// On mobile data the Wi-Fi only folder waits: the synchronization ends
+	// at once.
+	onNetwork(t, phone, "metered")
 	os.WriteFile(filepath.Join(camera, "IMG_0002.jpg"), []byte("another photo"), 0o644)
 	t0 := time.Now()
-	json.Unmarshal([]byte(phone.SyncOnce(60)), &res)
+	res = syncNow(t, phone)
 	if !res.Done || time.Since(t0) > 20*time.Second {
 		t.Fatalf("sync on mobile data %+v after %s", res, time.Since(t0))
 	}
@@ -231,6 +244,7 @@ func TestSyncOnceEndsWithoutProgress(t *testing.T) {
 	call(t, desktop, "POST", "/folders/docs/pause", nil, nil)
 	os.WriteFile(filepath.Join(docs, "note.txt"), []byte("never taken"), 0o644)
 
+	run := phone.NewSync()
 	var seen sync.WaitGroup
 	stop := make(chan struct{})
 	var transfer atomic.Bool
@@ -240,22 +254,21 @@ func TestSyncOnceEndsWithoutProgress(t *testing.T) {
 			case <-stop:
 				return
 			case <-time.After(100 * time.Millisecond):
-				if phone.Transferring() {
+				if run.Transferring() {
 					transfer.Store(true)
 				}
 			}
 		}
 	})
 	t0 := time.Now()
-	var res syncResult
-	json.Unmarshal([]byte(phone.SyncOnce(60)), &res)
+	res := runSync(t, run)
 	close(stop)
 	seen.Wait()
 	if res.Done || !strings.HasPrefix(res.Reason, "no progress") || time.Since(t0) > 20*time.Second {
 		t.Fatalf("sync %+v after %s", res, time.Since(t0))
 	}
-	if !transfer.Load() || phone.Transferring() {
-		t.Fatalf("transfer seen %v, after the run %v", transfer.Load(), phone.Transferring())
+	if !transfer.Load() || run.Transferring() {
+		t.Fatalf("transfer seen %v, after the run %v", transfer.Load(), run.Transferring())
 	}
 }
 
@@ -263,9 +276,7 @@ func TestSyncOnceEndsWithoutProgress(t *testing.T) {
 // the API, the policy left unchanged.
 func TestMobileSettings(t *testing.T) {
 	phone, dir := start(t, "phone", ":0", nil)
-	if err := phone.SetNetwork("metered", ""); err != nil {
-		t.Fatal(err)
-	}
+	onNetwork(t, phone, "metered")
 	var md struct {
 		Cap  int64
 		Used int64

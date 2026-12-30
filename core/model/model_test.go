@@ -43,6 +43,8 @@ type side struct {
 	conn  *memConn // this side's connection to the other
 	inbox []envelope
 	now   time.Time
+	// dbPath is the file of its index.
+	dbPath string
 }
 
 func newSide(t *testing.T, name string) *side {
@@ -53,13 +55,15 @@ func newSide(t *testing.T, name string) *side {
 }
 
 func (s *side) addFolder(peer identity.DeviceID) {
-	db, err := index.Open(filepath.Join(s.t.TempDir(), "f.db"), index.Options{Synchronous: "OFF"})
+	now := func() time.Time { return s.now }
+	s.dbPath = filepath.Join(s.t.TempDir(), "f.db")
+	db, err := index.Open(s.dbPath, index.Options{Synchronous: "OFF", Now: now})
 	if err != nil {
 		s.t.Fatal(err)
 	}
 	s.t.Cleanup(func() { db.Close() })
 	cfg := engine.Config{ID: "f", MaxBlockParallelism: 1}.WithDefaults()
-	s.eng = engine.New(cfg, s.fs, db, s.id, func() time.Time { return s.now }, s.m.EngineEvent)
+	s.eng = engine.New(cfg, s.fs, db, s.id, now, s.m.EngineEvent)
 	if err := s.eng.Init(); err != nil {
 		s.t.Fatal(err)
 	}

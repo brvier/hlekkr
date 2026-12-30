@@ -2,6 +2,7 @@
   "state": "warning",
   "name": "bureau",
   "version": "0.0.0",
+  "api": 1,
   "deviceId": "BURE-AU1A-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH-IIII-JJJJ-KKKK-LLLL",
   "folders": 2,
   "devices": 3,

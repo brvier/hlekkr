@@ -79,9 +79,9 @@ func TestPresenceThroughAnotherDevice(t *testing.T) {
 		p := staleAbout(laptop, phone)
 		return p != nil && p.Source == "" && strings.HasSuffix(p.Message, ", through hub") && !p.Since.IsZero()
 	})
-	if staleAbout(laptop, hub) != nil {
-		t.Fatal("the hub absent on the laptop")
-	}
+	// Each dials the other: while one connection replaces the other, they are
+	// apart for an instant, which may be the one when the clock moved.
+	waitFor(t, "the hub present on the laptop", 30*time.Second, func() bool { return staleAbout(laptop, hub) == nil })
 }
 
 // TestReportContacts: the contacts of a trusted device's list make a device
@@ -145,5 +145,78 @@ func TestReportContacts(t *testing.T) {
 	p := staleAbout(a, phone)
 	if p == nil || p.Source != "" || !strings.HasSuffix(p.Message, ", through beta") || !p.Since.Equal(at.Add(-2*time.Hour)) {
 		t.Fatalf("absence %+v", p)
+	}
+}
+
+// TestContactNotedWithAClockAhead: the clock of a laptop is more than a year
+// ahead while a phone is there, then it is set right, and the phone is lost. It
+// is absent a week later, not in more than a year, for this laptop and for the
+// hub that it tells: a contact of the future counts from the moment when the
+// clock was set, even if the laptop is started again since. The same goes for a
+// tablet that was declared then and never came.
+func TestContactNotedWithAClockAhead(t *testing.T) {
+	const day = 24 * time.Hour
+	var ahead atomic.Int64
+	set := func(d time.Duration) { ahead.Store(int64(d)) }
+	set(400 * day)
+	laptop, phone, tablet := newTestNodeWith(t, "laptop", clockOf(&ahead)), newTestNode(t, "phone"), newTestNode(t, "tablet")
+	both(t, laptop, phone)
+	knows(t, laptop, tablet, "", false)
+	awaitLink(t, laptop, phone)
+	phone.Stop()
+	waitFor(t, "the phone gone", 20*time.Second, func() bool { return !laptop.Model().Connected(phone.ID()) })
+
+	set(0)
+	right := time.Now()
+	if laptop.Status(); staleAbout(laptop, phone) != nil {
+		t.Error("absent although it was there a moment ago")
+	}
+	for _, d := range []time.Duration{3 * day, 6 * day} {
+		set(d)
+		laptop = startAgain(t, laptop)
+		if staleAbout(laptop, phone) != nil || staleAbout(laptop, tablet) != nil {
+			t.Errorf("absent after %v", d)
+		}
+	}
+	set(8 * day)
+	limit := right.Add(time.Hour)
+	for _, d := range []*tnode{phone, tablet} {
+		if staleAbout(laptop, d) == nil {
+			t.Errorf("the %s is not absent after 8 days", d.Name())
+		}
+	}
+	if seen := deviceStatus(t, laptop, phone).LastSeen; seen.Before(right.Add(-time.Minute)) || seen.After(limit) {
+		t.Errorf("last contact %v, the clock was set right at %v", seen, right)
+	}
+	for _, c := range laptop.ownContacts() {
+		if at := time.Unix(0, c.Last); at.After(limit) {
+			t.Errorf("the others are told of a contact at %v", at)
+		}
+	}
+}
+
+// TestContactsKeptWithALateClock: a small server without a battery clock starts
+// in the past, until the network gives it the time. It does not take the devices
+// that it saw the day before for absent since then.
+func TestContactsKeptWithALateClock(t *testing.T) {
+	const day = 24 * time.Hour
+	var ahead atomic.Int64
+	hub, phone := newTestNodeWith(t, "hub", clockOf(&ahead)), newTestNode(t, "phone")
+	both(t, hub, phone)
+	awaitLink(t, hub, phone)
+	phone.Stop()
+	waitFor(t, "the phone gone", 20*time.Second, func() bool { return !hub.Model().Connected(phone.ID()) })
+	seen := deviceStatus(t, hub, phone).LastSeen
+
+	hub.Stop()
+	ahead.Store(int64(-10_000 * day))
+	hub = startAgain(t, hub)
+	if d := deviceStatus(t, hub, phone); d.LastSeen.After(hub.now()) || staleAbout(hub, phone) != nil {
+		t.Errorf("with a late clock: %+v, absent %v", d, staleAbout(hub, phone))
+	}
+	hub.saveState()
+	ahead.Store(int64(day))
+	if d := deviceStatus(t, hub, phone); !d.LastSeen.Equal(seen) || staleAbout(hub, phone) != nil {
+		t.Errorf("once it has the time: seen %v, %v before; absent %v", d.LastSeen, seen, staleAbout(hub, phone))
 	}
 }

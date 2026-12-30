@@ -36,7 +36,8 @@ var ACTIONS = {
   conflict: "copy",
   both: "add",
   dismiss: "close",
-  sheet: "print"
+  sheet: "print",
+  giveUp: "offline"
 }
 
 // The icon and the tone of each state Model.barState gives.
@@ -44,7 +45,8 @@ var STATES = {
   ok: "check",
   syncing: "sync",
   problem: "warning",
-  offline: "offline"
+  offline: "offline",
+  silent: "offline"
 }
 
 if (typeof module !== "undefined") {

@@ -4,13 +4,16 @@ package config
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,6 +23,8 @@ import (
 	"hlekkr/core/engine"
 	"hlekkr/core/identity"
 	"hlekkr/core/model"
+	"hlekkr/core/pairing"
+	"hlekkr/core/protocol"
 )
 
 // Duration is a time.Duration written as "1h30m" in TOML.
@@ -45,6 +50,13 @@ type Config struct {
 	// IgnoredFolders are folders peers propose that are not proposed here
 	// any more; adding one accepts it all the same.
 	IgnoredFolders []IgnoredFolder `toml:"ignored_folders,omitempty"`
+
+	// Warnings tell, one message each, which settings of the file cannot be
+	// used as they are written, and what stands for them (Load).
+	Warnings []string `toml:"-"`
+	// file is the digest of the file this configuration was read from or
+	// last written to, zero if there was none.
+	file [sha256.Size]byte
 }
 
 // IgnoredFolder is a folder proposed by a peer and ignored here: its label
@@ -97,6 +109,10 @@ type Peer struct {
 	Hub       bool     `toml:"hub,omitempty"`
 	// IntroducedBy is the device that announced this one (phase 2).
 	IntroducedBy string `toml:"introduced_by,omitempty"`
+	// Restored: on an untrusted node, a device known through a recovery
+	// sheet alone (docs/CRYPTO.md §6.7). Kept here too, so that it does not
+	// become an ordinary trusted device when the state file is lost.
+	Restored bool `toml:"restored,omitempty"`
 }
 
 // Folder is a synchronized folder. A folder of type "vault" is kept by an
@@ -109,7 +125,8 @@ type Folder struct {
 	Type    string   `toml:"type"`
 	Devices []string `toml:"devices"`
 	Ignore  []string `toml:"ignore,omitempty"`
-	// SyncPermissions defaults to true on Linux.
+	// SyncPermissions: unset is true. A disk that keeps no permissions has
+	// none to synchronize either way (SPEC.md §8).
 	SyncPermissions *bool    `toml:"sync_permissions,omitempty"`
 	RescanInterval  Duration `toml:"rescan_interval,omitempty"`
 	// MassDeleteMax overrides the mass deletion threshold.
@@ -145,7 +162,8 @@ func hostName(h string) string {
 	return h
 }
 
-// Defaults fills unset options.
+// Defaults fills unset options, and writes device IDs and addresses the one
+// way the rest of the program compares and uses them.
 func (c *Config) Defaults() {
 	if c.Device.Listen == nil {
 		// Listening on every interface is needed to be paired and found on
@@ -168,9 +186,19 @@ func (c *Config) Defaults() {
 	if c.Options.TrashRetentionDays == 0 {
 		c.Options.TrashRetentionDays = 365
 	}
+	if a, err := Address(c.Device.PublicAddress); err == nil {
+		c.Device.PublicAddress = a
+	}
 	for i := range c.Peers {
-		if c.Peers[i].Trust == "" {
-			c.Peers[i].Trust = model.Trusted.String()
+		p := &c.Peers[i]
+		p.ID, p.IntroducedBy = canonicalID(p.ID), canonicalID(p.IntroducedBy)
+		if p.Trust == "" {
+			p.Trust = model.Trusted.String()
+		}
+		for j := range p.Addresses {
+			if a, err := Address(p.Addresses[j]); err == nil {
+				p.Addresses[j] = a
+			}
 		}
 	}
 	for i := range c.Folders {
@@ -181,20 +209,59 @@ func (c *Config) Defaults() {
 		if f.Label == "" {
 			f.Label = f.ID
 		}
+		devices := f.Devices[:0:0]
+		for _, d := range f.Devices {
+			if d = canonicalID(d); !slices.Contains(devices, d) {
+				devices = append(devices, d)
+			}
+		}
+		f.Devices = devices
+	}
+	for i := range c.IgnoredFolders {
+		c.IgnoredFolders[i].Device = canonicalID(c.IgnoredFolders[i].Device)
 	}
 }
 
-var folderIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+// canonicalID writes a device ID as this program does: the file and the API
+// accept it in lower case and without dashes, and a share or a revocation
+// has to find it whatever its form. What is no ID is left to Validate.
+func canonicalID(id string) string {
+	if d, err := identity.ParseDeviceID(id); err == nil {
+		return d.String()
+	}
+	return id
+}
+
+// Address checks an address where a device is called and completes one written
+// without its port ("192.168.1.5", "home.example.net", "2001:db8::5") with the
+// usual one. A port given by the name of its service ("home.example.net:https")
+// is replaced by its number: the devices that this address is announced to may
+// not know that name.
+func Address(a string) (string, error) {
+	host := strings.TrimSuffix(strings.TrimPrefix(a, "["), "]")
+	if _, err := netip.ParseAddr(host); err == nil || a != "" && !strings.ContainsAny(a, ":/[]") {
+		a = net.JoinHostPort(host, strconv.Itoa(brand.DefaultPort))
+	}
+	if err := pairing.ValidAddress(a); err != nil {
+		return a, err
+	}
+	host, service, _ := net.SplitHostPort(a) // valid
+	port, err := net.LookupPort("tcp", service)
+	if err != nil {
+		return a, fmt.Errorf("address %q: unknown port", a)
+	}
+	return net.JoinHostPort(host, strconv.Itoa(port)), nil
+}
 
 // ValidFolderID reports whether id can name a folder (and its database).
-func ValidFolderID(id string) bool { return folderIDPattern.MatchString(id) }
+func ValidFolderID(id string) bool { return protocol.ValidFolderID(id) }
 
 // Validate checks the configuration and returns every problem found.
 func (c *Config) Validate() error {
 	var errs []error
-	if c.Device.MobileDataCap < 0 {
-		errs = append(errs, errors.New("device: mobile_data_cap must not be negative"))
-	}
+	c.Clone().limits(func(setting string, was, _ any) {
+		errs = append(errs, fmt.Errorf("%s: %v is out of range", setting, was))
+	})
 	peers := map[identity.DeviceID]bool{}
 	untrusted := map[identity.DeviceID]bool{}
 	for _, p := range c.Peers {
@@ -230,9 +297,6 @@ func (c *Config) Validate() error {
 		vault := err == nil && ft == engine.Vault
 		if f.Network != "" && f.Network != NetworkAny && f.Network != NetworkWiFiOnly {
 			errs = append(errs, fmt.Errorf("folder %s: network %q: expected %s or %s", f.ID, f.Network, NetworkAny, NetworkWiFiOnly))
-		}
-		if f.MobileMaxFileSize < 0 {
-			errs = append(errs, fmt.Errorf("folder %s: mobile_max_file_size must not be negative", f.ID))
 		}
 		switch {
 		case vault && f.Path != "":
@@ -283,7 +347,9 @@ func ExpandPath(p string) (string, error) {
 	return filepath.Clean(p), nil
 }
 
-// Load reads a configuration file. A missing file gives the defaults.
+// Load reads a configuration file. A missing file gives the defaults. A
+// setting out of its limits is replaced and reported in Warnings: a daemon
+// that does not start for one number synchronizes nothing at all.
 func Load(path string) (*Config, error) {
 	c := &Config{}
 	b, err := os.ReadFile(path)
@@ -299,18 +365,36 @@ func Load(path string) (*Config, error) {
 		if und := md.Undecoded(); len(und) > 0 {
 			return nil, fmt.Errorf("%s: unknown keys %v", path, und)
 		}
+		c.file = sha256.Sum256(b)
 	}
 	c.Defaults()
+	c.adjust()
 	if err := c.Validate(); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return c, nil
 }
 
-const header = "# " + brand.DisplayName + " configuration. Rewritten by " + brand.DaemonName +
-	" when changed through the API:\n# comments are not kept.\n\n"
+const header = "# " + brand.DisplayName + " configuration, read when " + brand.DaemonName + " starts: restart it after an edit.\n" +
+	"# Rewritten when changed through the API: comments are not kept.\n\n"
 
-// Save writes the configuration atomically with mode 0600.
+// ErrChanged: the file is not the one this configuration comes from. Someone
+// edited it since, and writing over it would lose that.
+var ErrChanged = errors.New("the configuration file was edited while the daemon runs: restart the daemon to apply the edit, then try again")
+
+// Edited reports whether the file is no longer the one this configuration was
+// read from or last written to. A file that is gone holds nothing to lose.
+func (c *Config) Edited(path string) bool {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return !errors.Is(err, os.ErrNotExist)
+	}
+	return sha256.Sum256(b) != c.file
+}
+
+// Save writes the configuration atomically with mode 0600. It refuses to
+// replace a file edited by someone else (ErrChanged). A file reached through
+// a symbolic link is replaced where it is: the link stays.
 func (c *Config) Save(path string) error {
 	var buf bytes.Buffer
 	buf.WriteString(header)
@@ -318,6 +402,10 @@ func (c *Config) Save(path string) error {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	path, err := followLinks(path)
+	if err != nil {
 		return err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".config-*.tmp")
@@ -340,7 +428,40 @@ func (c *Config) Save(path string) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	// Last, to leave an editor no time between the check and the replacement.
+	if c.Edited(path) {
+		return ErrChanged
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return err
+	}
+	c.file = sha256.Sum256(buf.Bytes())
+	if d, err := os.Open(filepath.Dir(path)); err == nil {
+		d.Sync()
+		d.Close()
+	}
+	return nil
+}
+
+// followLinks returns the file that a path leads to through symbolic links,
+// whether it exists or not.
+func followLinks(path string) (string, error) {
+	for range 40 {
+		dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+		if err != nil {
+			return "", err
+		}
+		path = filepath.Join(dir, filepath.Base(path))
+		target, err := os.Readlink(path)
+		if err != nil {
+			return path, nil // the file itself, or none yet
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(dir, target)
+		}
+		path = target
+	}
+	return "", fmt.Errorf("%s: too many symbolic links", path)
 }
 
 // Clone returns a deep copy.
@@ -418,16 +539,12 @@ func DefaultPaths() Paths {
 }
 
 // socketDir is where the local API socket goes: the session's runtime
-// directory. Without one, a directory of the user's own among the temporary
-// files; except on macOS, which has no runtime directory and clears old
-// files out of the temporary ones, the socket of a running daemon included:
-// the state directory there.
-func socketDir(goos, runtimeDir, state string) string {
-	switch {
-	case runtimeDir != "":
+// directory. Without one, the state directory is used on every system. A
+// shared temporary directory is deliberately avoided: another local user
+// could pre-create it and substitute a socket there.
+func socketDir(_ string, runtimeDir, state string) string {
+	if runtimeDir != "" {
 		return runtimeDir
-	case goos == "darwin":
-		return state
 	}
-	return filepath.Join(os.TempDir(), fmt.Sprintf("%s-%d", brand.Name, os.Getuid()))
+	return state
 }

@@ -170,7 +170,7 @@ QIcon Mac::menuBarIcon(const QString &state) {
         pixmap.fill(Qt::transparent);
         QPainter painter(&pixmap);
         painter.setRenderHint(QPainter::Antialiasing);
-        const QColor color(0, 0, 0, state == "offline" ? 100 : 255);
+        const QColor color(0, 0, 0, state == "offline" || state == "silent" ? 100 : 255);
         // Each link passes over the one before it, with a gap around it.
         for (const double x : {5.4, 11.0, 16.6}) {
             painter.setCompositionMode(QPainter::CompositionMode_Clear);

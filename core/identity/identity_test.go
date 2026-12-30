@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"hlekkr/core/brand"
@@ -112,8 +113,91 @@ func TestFileStore(t *testing.T) {
 	if st.Mode().Perm() != 0o600 {
 		t.Fatalf("key file mode %v, want 0600", st.Mode().Perm())
 	}
+	if err := os.Chmod(filepath.Join(dir, IdentityFile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Load(IdentityFile); err == nil {
+		t.Fatal("secret with group/other permissions loaded")
+	}
+	if err := os.Chmod(filepath.Join(dir, IdentityFile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(IdentityFile, filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Load("link"); err == nil {
+		t.Fatal("secret symlink loaded")
+	}
 	if _, err := store.Load("../escape"); err == nil {
 		t.Fatal("path traversal accepted")
+	}
+}
+
+func TestLoadOrCreateRepairsLegacySecretPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix permission migration test")
+	}
+	store := FileStore{Dir: filepath.Join(t.TempDir(), "state")}
+	id, err := Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(IdentityFile, id.Marshal()); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(store.Dir, IdentityFile)
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	again, created, err := LoadOrCreate(store)
+	if err != nil || created || again.ID != id.ID {
+		t.Fatalf("LoadOrCreate after legacy chmod: created=%v err=%v", created, err)
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != 0o600 {
+		t.Fatalf("repaired secret mode = %o", st.Mode().Perm())
+	}
+}
+
+func TestFileStoreRejectsUnsafeDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix directory permission test")
+	}
+	parent := t.TempDir()
+	real := filepath.Join(parent, "real")
+	if err := os.Mkdir(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(parent, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	store := FileStore{Dir: link}
+	if _, err := store.Load(IdentityFile); err == nil {
+		t.Fatal("secret loaded through a symlinked directory")
+	}
+	if err := store.Save(IdentityFile, []byte("secret")); err == nil {
+		t.Fatal("secret saved through a symlinked directory")
+	}
+	if err := os.Chmod(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	store = FileStore{Dir: real}
+	if err := store.Save(IdentityFile, []byte("secret")); err != nil {
+		t.Fatalf("could not repair an owned legacy directory: %v", err)
+	}
+	st, err := os.Stat(real)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm()&0o077 != 0 {
+		t.Fatalf("legacy directory permissions were not repaired: %v", st.Mode())
+	}
+	if got, err := store.Load(IdentityFile); err != nil || string(got) != "secret" {
+		t.Fatalf("secret after directory repair = %q, %v", got, err)
 	}
 }
 

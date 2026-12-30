@@ -14,7 +14,7 @@ sees only encrypted data: `docs/UNTRUSTED-NODE.md`).
 On a development machine:
 
 ```sh
-make build-arm64          # bin/linux-arm64/hlekkrd et hlekkrctl, sans cgo
+make build-arm64          # bin/linux-arm64/hlekkrd and hlekkrctl, without cgo
 scp bin/linux-arm64/* packaging/hlekkrd.service pi@pi.local:
 ```
 
@@ -22,6 +22,7 @@ On the Pi:
 
 ```sh
 sudo install -m755 hlekkrd hlekkrctl /usr/local/bin/
+mkdir -p ~/.config/systemd/user
 sed 's|/usr/bin/hlekkrd|/usr/local/bin/hlekkrd|' hlekkrd.service > ~/.config/systemd/user/hlekkrd.service
 sudo loginctl enable-linger "$USER"     # the service runs without an open session
 systemctl --user daemon-reload
@@ -30,6 +31,10 @@ systemctl --user enable --now hlekkrd
 
 On Arch Linux ARM, `packaging/arch/PKGBUILD` also accepts `aarch64` (Go is then needed on the
 Pi).
+
+The Pi has no clock that runs without power: it starts with a wrong date, and gets the right one from
+the network (`timedatectl` must say `System clock synchronized: yes`). A date that stays wrong shows on
+the other devices as the `clock-skew` problem; it harms no file.
 
 ## Configuration
 
@@ -41,7 +46,7 @@ name = "pivot"
 listen = [":22100"]                       # IPv6 and IPv4, all interfaces
 hub = true
 public_address = "maison.example.net:22100"
-ddns_command = "/home/pi/bin/maj-dns"     # facultatif, voir plus bas
+ddns_command = "/home/pi/bin/maj-dns"     # optional, see below
 ddns_interval = "10m"
 ```
 
@@ -50,11 +55,13 @@ ddns_interval = "10m"
   pairing QR codes (`hub=`). A device first tries the local addresses, then those found on the
   local network, then the public address; a local address that does not answer (phone away from
   home) does not delay the public address by more than 300 ms.
-- Changing the configuration requires restarting the service.
+- Changing the file by hand: stop the service, edit, start it again (`docs/CONFIGURATION.md`, which
+  lists every setting).
 
 Pairing the Pi: it has neither screen nor camera. From an SSH session, `hlekkrctl join` displays
 a QR code in the terminal and a `hlekkr://join?…` string; a member of the group adopts it
-(panel, or `hlekkrctl adopt <string>`).
+(panel, or `hlekkrctl adopt`, which asks for the string: given as an argument, it could be read by
+the other accounts of that machine).
 
 ## Open the port
 
@@ -98,7 +105,7 @@ Pi) for the same name. Devices try both families.
 URL of your DNS provider. Rules:
 
 - exit code 0 on success; the command must be safe to run again;
-- 1 min at most; beyond that, it is stopped;
+- 1 min at most; beyond that, it is stopped, with every program it started, and counts as a failure;
 - on failure, the last line of its output is shown in `hlekkrctl status`; two failures in a row
   produce the problem "mise à jour du DNS dynamique en échec" (dynamic DNS update failing).
 
@@ -134,11 +141,12 @@ DNS dynamique : mis à jour (2026-12-03 22:09:58)
   the connection to its own address does not cross the firewall of the home router; in IPv4, it
   depends on the ability of the home router to send back inside a connection to its own
   address. **Only a connection coming from outside proves that the port is open**: "dernière
-  connexion depuis l'extérieur" (last connection from outside) shows the last session opened by
-  a known device from a non-local address.
+  connexion depuis l'extérieur" (last connection from outside) shows when a known device was last
+  connected from a non-local address, now if one is. An IPv6 address of the same /64 network as
+  the hub is local.
 - The problem "pivot injoignable à son adresse publique" (hub unreachable at its public address)
-  appears after two failed self-tests in a row, unless a device connected from outside within
-  the hour.
+  appears after two failed self-tests in a row, unless a device is connected from outside, or was
+  within the hour.
 - To test by hand from outside (phone on 4G with an SSH client, a relative's machine):
   `nc -vz maison.example.net 22100` must answer that the port is open.
 

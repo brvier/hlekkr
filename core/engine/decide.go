@@ -17,6 +17,9 @@ const (
 	decideNone decisionKind = iota
 	decideUpdate
 	decideConflict
+	// decideDeleted: the others have deleted what this device has no entry
+	// for. Nothing is needed, it is only to be recorded (settleUnheld).
+	decideDeleted
 )
 
 // candidate is one distinct version of a file and the devices holding it.
@@ -33,18 +36,43 @@ type decision struct {
 	winner candidate
 	losers []candidate // conflict: every other maximal version
 	merged *pb.Vector  // conflict: version recorded once resolved
+	// renew: the result needs a version later than merged, which an entry
+	// that did not win already has.
+	renew bool
+	// saveLocal: in a receive-only folder, the winner was not made from what
+	// the file holds, which is kept as a conflict copy, on this device only,
+	// and never sent.
+	saveLocal bool
 }
 
 // wins reports whether a beats b in a conflict (SPEC.md §8): a modification
-// beats a deletion, then the newest modification time, then the highest
-// author ID; the version encoding breaks the remaining ties so that every
-// device picks the same winner.
+// beats a deletion, a directory beats a file or a link, since what it holds
+// has no place in a conflict copy, the most closed of two directories beats
+// the other, then the newest modification time, then the one that says its
+// permissions, which not every device knows, then the highest author ID; the
+// version encoding breaks the remaining ties so that every device picks the
+// same winner.
 func wins(a, b *pb.FileInfo) bool {
 	if a.Deleted != b.Deleted {
 		return !a.Deleted
 	}
+	dir := a.Type == pb.FileType_DIRECTORY
+	if !a.Deleted && dir != (b.Type == pb.FileType_DIRECTORY) {
+		return dir
+	}
+	if dir && !a.Deleted {
+		// The date of a directory is that of the last name put in it, and
+		// says nothing of its permissions: what someone has closed is not
+		// opened by a device that did not know it yet.
+		if oa, ob := openness(a), openness(b); oa != ob {
+			return oa < ob
+		}
+	}
 	if a.ModifiedNs != b.ModifiedNs {
 		return a.ModifiedNs > b.ModifiedNs
+	}
+	if known := a.Permissions != 0; known != (b.Permissions != 0) {
+		return known
 	}
 	if a.ModifiedBy != b.ModifiedBy {
 		return a.ModifiedBy > b.ModifiedBy
@@ -53,6 +81,15 @@ func wins(a, b *pb.FileInfo) bool {
 		return c > 0
 	}
 	return bytes.Compare(entryKey(a), entryKey(b)) > 0
+}
+
+// openness ranks directories by what their permissions let the others do:
+// everybody first, then the group. Those that are not known come last.
+func openness(dir *pb.FileInfo) uint32 {
+	if dir.Permissions == 0 {
+		return 0o100
+	}
+	return dir.Permissions&7<<3 | dir.Permissions>>3&7
 }
 
 func vectorBytes(v *pb.Vector) []byte {
@@ -105,18 +142,26 @@ func sameContent(a, b *pb.FileInfo) bool {
 
 // decide compares the local entry with every remote entry of a name.
 func (f *Folder) decide(name string, local *pb.FileInfo, remotes []index.RemoteEntry) decision {
+	d := f.compare(name, local, remotes)
+	switch {
+	case d.kind == decideNone:
+	case local == nil && d.winner.fi.Deleted:
+		d.kind = decideDeleted
+	case f.cfg.Type == SendOnly:
+		return decision{local: local} // nothing is received
+	}
+	return d
+}
+
+func (f *Folder) compare(name string, local *pb.FileInfo, remotes []index.RemoteEntry) decision {
 	d := decision{local: local}
-	if f.ignored(name) {
+	if f.cfg.Type == SendOnly && local != nil || f.ignored(name) {
 		return d
 	}
 	var cands []candidate
 	add := func(fi *pb.FileInfo, dev *identity.DeviceID) {
 		for i := range cands {
-			// A local change in a receive-only folder keeps the global
-			// version and is flagged invalid: it is grouped by version only,
-			// so that it is neither overwritten nor sent.
-			if index.VectorEqual(cands[i].fi.Version, fi.Version) &&
-				(cands[i].fi.Invalid || sameEntry(cands[i].fi, fi)) {
+			if index.VectorEqual(cands[i].fi.Version, fi.Version) && sameEntry(cands[i].fi, fi) {
 				if dev != nil {
 					cands[i].devices = append(cands[i].devices, *dev)
 				} else {
@@ -133,8 +178,14 @@ func (f *Folder) decide(name string, local *pb.FileInfo, remotes []index.RemoteE
 		}
 		cands = append(cands, c)
 	}
-	if local != nil {
+	switch {
+	case local == nil:
+	case !local.Invalid:
 		add(local, nil)
+	case !local.Deleted && f.cfg.Type != ReceiveOnly:
+		// Changed while the folder was receive-only: nothing takes its
+		// place before the next scan has given it a version (ownVersion).
+		return d
 	}
 	for i := range remotes {
 		if remotes[i].File.Invalid {
@@ -158,12 +209,12 @@ func (f *Folder) decide(name string, local *pb.FileInfo, remotes []index.RemoteE
 			maximal = append(maximal, c)
 		}
 	}
+	if f.cfg.Type == ReceiveOnly {
+		return f.follow(d, maximal, remotes)
+	}
 	if len(maximal) == 1 {
 		g := maximal[0]
 		if g.local {
-			return d
-		}
-		if local == nil && g.fi.Deleted {
 			return d
 		}
 		d.kind = decideUpdate
@@ -178,8 +229,27 @@ func (f *Folder) decide(name string, local *pb.FileInfo, remotes []index.RemoteE
 	for _, c := range maximal {
 		vs = append(vs, c.fi.Version)
 	}
+	all := maximal
 	maximal = notSuperseded(maximal)
-	slices.SortFunc(maximal, func(a, b candidate) int {
+	sortWinnerFirst(maximal)
+	d.kind = decideConflict
+	d.winner = rememberReturn(maximal[0], all)
+	d.losers = maximal[1:]
+	if local != nil {
+		vs = append(vs, local.Version)
+	}
+	d.merged = index.Merge(vs...)
+	// A device would adopt the winner under the version it has; an untrusted
+	// node, which cannot tell them apart, or a device that decides by the
+	// rules of another version of this program, would keep its entry for ever.
+	d.renew = slices.ContainsFunc(all, func(c candidate) bool {
+		return index.VectorEqual(c.fi.Version, d.merged) && !sameEntry(c.fi, d.winner.fi)
+	})
+	return d
+}
+
+func sortWinnerFirst(cands []candidate) {
+	slices.SortFunc(cands, func(a, b candidate) int {
 		switch {
 		case wins(a.fi, b.fi):
 			return -1
@@ -188,14 +258,6 @@ func (f *Folder) decide(name string, local *pb.FileInfo, remotes []index.RemoteE
 		}
 		return 0
 	})
-	d.kind = decideConflict
-	d.winner = maximal[0]
-	d.losers = maximal[1:]
-	if local != nil {
-		vs = append(vs, local.Version)
-	}
-	d.merged = index.Merge(vs...)
-	return d
 }
 
 // needOf converts a decision to the stored need summary.
@@ -205,9 +267,25 @@ func needOf(d decision) *index.Need {
 		g := d.winner.fi
 		return &index.Need{Name: g.Name, Deletion: g.Deleted, Bytes: g.Size}
 	case decideConflict:
-		return &index.Need{Name: d.winner.fi.Name, Bytes: d.winner.fi.Size}
+		return &index.Need{Name: d.winner.fi.Name, Deletion: d.winner.fi.Deleted, Bytes: d.winner.fi.Size}
 	}
 	return nil
+}
+
+// sourcesOf lists the devices with a version that this one lacks.
+func sourcesOf(local *pb.FileInfo, remotes []index.RemoteEntry) (out []identity.DeviceID) {
+	for _, r := range remotes {
+		if r.File.Invalid {
+			continue // not for the others
+		}
+		if local != nil {
+			if c := index.Compare(r.File.Version, local.Version); c != index.Greater && c != index.Concurrent {
+				continue
+			}
+		}
+		out = append(out, r.Device)
+	}
+	return out
 }
 
 // RefreshNeeds recomputes the need status of every name whose local or
@@ -243,7 +321,17 @@ func (f *Folder) refreshNeedsLocked() error {
 				if err != nil {
 					return err
 				}
-				if err := tx.SetNeed(name, needOf(f.decide(name, local, remotes))); err != nil {
+				d := f.decide(name, local, remotes)
+				if d.kind == decideDeleted {
+					if err := tx.PutUnheld(name, f.now()); err != nil {
+						return err
+					}
+				}
+				need := needOf(d)
+				if need != nil {
+					need.Sources = index.SourcesOf(sourcesOf(local, remotes)...)
+				}
+				if err := tx.SetNeed(name, need); err != nil {
 					return err
 				}
 			}

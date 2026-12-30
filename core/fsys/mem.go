@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -28,6 +29,7 @@ type memNode struct {
 	data     []byte
 	synced   []byte
 	dirty    bool
+	written  time.Time // when data last changed, while dirty
 	target   string
 	children map[string]*memNode
 }
@@ -36,29 +38,35 @@ func (n *memNode) isDir() bool { return n.mode.IsDir() }
 
 // MemFS is an in-memory filesystem with crash simulation: data written to a
 // file is durable only after File.Sync; Crash reverts unsynced data.
-// Directory operations (create, rename, remove) are durable immediately.
+// Directory operations (create, rename, remove) are durable immediately,
+// unless PowerCuts says otherwise.
 type MemFS struct {
 	mu         sync.Mutex
 	root       *memNode
 	name       string
 	now        func() time.Time
-	faultAfter int // remaining mutating operations before a crash, 0 = never
-	changes    int64
-	fold       bool // names that differ only by case are the same entry
+	faultAfter int    // remaining mutating operations before a crash, 0 = never
+	changes    int64  // the last change time given
+	mounted    uint64 // changes each time the disk is mounted again (Device)
+	fold       bool   // names that differ only by case are the same entry
+	noExchange bool   // Exchange is refused
+
+	keep     func(n int) int // see PowerCuts, nil without it
+	unsynced []change        // from the oldest to the latest
 }
 
 // changed gives n a new change time, as a kernel does for an inode whose
-// content, name or attributes change: a count of changes, which no caller
-// can set (ChangeTime).
+// content, name or attributes change: the time it is, which no caller can set
+// (ChangeTime), and never one that something had before.
 func (m *MemFS) changed(n *memNode) *memNode {
-	m.changes++
+	m.changes = max(m.changes+1, m.now().UnixNano())
 	n.ctime = m.changes
 	return n
 }
 
 // NewMemFS returns an empty filesystem. now supplies modification times.
 func NewMemFS(name string, now func() time.Time) *MemFS {
-	m := &MemFS{name: name, now: now}
+	m := &MemFS{name: name, now: now, mounted: 1}
 	m.root = m.changed(&memNode{mode: fs.ModeDir | 0o755, mtime: now(), children: map[string]*memNode{}})
 	return m
 }
@@ -70,6 +78,14 @@ func (m *MemFS) FoldCase() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.fold = true
+}
+
+// NoExchange makes the filesystem refuse Exchange, as Android's shared
+// storage, FAT and network disks do.
+func (m *MemFS) NoExchange() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.noExchange = true
 }
 
 // key returns the name under which dir holds base: base itself or, on a
@@ -111,32 +127,6 @@ func (m *MemFS) mutate() {
 	}
 }
 
-// Crash reverts every file to its last synced content.
-func (m *MemFS) Crash() {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.faultAfter = 0
-	var walk func(n *memNode)
-	walk = func(n *memNode) {
-		if n.isDir() {
-			for _, c := range n.children {
-				walk(c)
-			}
-			return
-		}
-		if n.dirty {
-			if n.synced == nil {
-				n.data = bytes.Clone(CrashGarbage)
-			} else {
-				n.data = bytes.Clone(n.synced)
-			}
-			n.dirty = false
-			m.changed(n)
-		}
-	}
-	walk(m.root)
-}
-
 func (m *MemFS) lookup(name string, followLast bool) (*memNode, error) {
 	if !ValidName(name) {
 		return nil, &fs.PathError{Op: "lookup", Path: name, Err: ErrInvalidName}
@@ -156,8 +146,8 @@ func (m *MemFS) lookup(name string, followLast bool) (*memNode, error) {
 		}
 		c := n.children[k]
 		if c.mode&fs.ModeSymlink != 0 && (i < len(parts)-1 || followLast) {
-			// Symlinks are never followed: the engine must not either.
-			return nil, &fs.PathError{Op: "lookup", Path: name, Err: ErrInvalidName}
+			// Symlinks are never followed: nothing exists below one.
+			return nil, &fs.PathError{Op: "lookup", Path: name, Err: fs.ErrNotExist}
 		}
 		n = c
 	}
@@ -184,15 +174,17 @@ func (m *MemFS) parent(name string) (*memNode, string, error) {
 }
 
 type memInfo struct {
-	name  string
-	size  int64
-	mode  fs.FileMode
-	mtime time.Time
-	ctime int64
+	name   string
+	size   int64
+	mode   fs.FileMode
+	mtime  time.Time
+	ctime  int64
+	device uint64
 }
 
-// ChangeTime implements what fsys.ChangeTime reads.
+// ChangeTime and Device implement what the functions of these names read.
 func (i memInfo) ChangeTime() int64 { return i.ctime }
+func (i memInfo) Device() uint64    { return i.device }
 
 func (i memInfo) Name() string       { return i.name }
 func (i memInfo) Size() int64        { return i.size }
@@ -201,7 +193,8 @@ func (i memInfo) ModTime() time.Time { return i.mtime }
 func (i memInfo) IsDir() bool        { return i.mode.IsDir() }
 func (i memInfo) Sys() any           { return nil }
 
-func info(name string, n *memNode) memInfo {
+// info describes n, met under name on the disk that had this number.
+func info(name string, n *memNode, device uint64) memInfo {
 	size := int64(len(n.data))
 	if n.mode&fs.ModeSymlink != 0 {
 		size = int64(len(n.target))
@@ -209,7 +202,7 @@ func info(name string, n *memNode) memInfo {
 	if n.isDir() {
 		size = 0
 	}
-	return memInfo{name: path.Base(name), size: size, mode: n.mode, mtime: n.mtime, ctime: n.ctime}
+	return memInfo{name: path.Base(name), size: size, mode: n.mode, mtime: n.mtime, ctime: n.ctime, device: device}
 }
 
 func (m *MemFS) Lstat(name string) (fs.FileInfo, error) {
@@ -219,7 +212,7 @@ func (m *MemFS) Lstat(name string) (fs.FileInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	return info(name, n), nil
+	return info(name, n, m.mounted), nil
 }
 
 func (m *MemFS) ReadDir(name string) ([]fs.FileInfo, error) {
@@ -230,17 +223,20 @@ func (m *MemFS) ReadDir(name string) ([]fs.FileInfo, error) {
 		return nil, err
 	}
 	if !n.isDir() {
-		return nil, &fs.PathError{Op: "readdir", Path: name, Err: errors.New("not a directory")}
+		return nil, &fs.PathError{Op: "readdir", Path: name, Err: syscall.ENOTDIR}
 	}
 	out := make([]fs.FileInfo, 0, len(n.children))
 	for k, c := range n.children {
-		out = append(out, info(k, c))
+		out = append(out, info(k, c, m.mounted))
 	}
 	slices.SortFunc(out, func(a, b fs.FileInfo) int { return strings.Compare(a.Name(), b.Name()) })
 	return out, nil
 }
 
 func (m *MemFS) Open(name string) (File, error) {
+	if st, err := m.Lstat(name); err == nil && !st.Mode().IsRegular() {
+		return nil, &fs.PathError{Op: "open", Path: name, Err: ErrNotRegular}
+	}
 	return m.OpenFile(name, os.O_RDONLY, 0)
 }
 
@@ -261,9 +257,7 @@ func (m *MemFS) OpenFile(name string, flag int, perm fs.FileMode) (File, error) 
 		if flag&os.O_TRUNC != 0 {
 			m.mutate()
 			n.data = nil
-			n.dirty = true
-			n.mtime = m.now()
-			m.changed(n)
+			m.wrote(n)
 		}
 	case IsNotExist(err) && flag&os.O_CREATE != 0:
 		p, base, perr := m.parent(name)
@@ -271,12 +265,14 @@ func (m *MemFS) OpenFile(name string, flag int, perm fs.FileMode) (File, error) 
 			return nil, perr
 		}
 		m.mutate()
-		n = m.changed(&memNode{mode: perm & fs.ModePerm, mtime: m.now(), dirty: true})
+		n = &memNode{mode: perm & fs.ModePerm}
+		m.wrote(n)
 		p.children[base] = n
+		m.record(func() { delete(p.children, base) }, p)
 	default:
 		return nil, err
 	}
-	return &memFile{m: m, n: n, name: name, flag: flag}, nil
+	return &memFile{m: m, n: n, name: name, device: m.mounted, flag: flag}, nil
 }
 
 func (m *MemFS) Mkdir(name string, perm fs.FileMode) error {
@@ -290,7 +286,9 @@ func (m *MemFS) Mkdir(name string, perm fs.FileMode) error {
 		return &fs.PathError{Op: "mkdir", Path: name, Err: fs.ErrExist}
 	}
 	m.mutate()
-	p.children[base] = m.changed(&memNode{mode: fs.ModeDir | perm&fs.ModePerm, mtime: m.now(), children: map[string]*memNode{}})
+	n := m.changed(&memNode{mode: fs.ModeDir | perm&fs.ModePerm, mtime: m.now(), children: map[string]*memNode{}})
+	p.children[base] = n
+	m.record(func() { delete(p.children, base) }, p, n)
 	return nil
 }
 
@@ -329,7 +327,21 @@ func (m *MemFS) Remove(name string) error {
 	}
 	m.mutate()
 	delete(p.children, k)
+	m.record(func() { p.children[k] = n }, append(n.dirs(), p)...)
 	return nil
+}
+
+func (m *MemFS) Rmdir(name string) error {
+	m.mu.Lock()
+	n, err := m.lookup(name, false)
+	m.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if !n.isDir() {
+		return &fs.PathError{Op: "rmdir", Path: name, Err: errors.New("not a directory")}
+	}
+	return m.Remove(name)
 }
 
 func (m *MemFS) RemoveAll(name string) error {
@@ -346,13 +358,21 @@ func (m *MemFS) RemoveAll(name string) error {
 		return err
 	}
 	if k, ok := m.key(p, base); ok {
+		n := p.children[k]
 		m.mutate()
 		delete(p.children, k)
+		m.record(func() { p.children[k] = n }, append(n.dirs(), p)...)
 	}
 	return nil
 }
 
-func (m *MemFS) Rename(oldname, newname string) error {
+func (m *MemFS) Rename(oldname, newname string) error { return m.rename(oldname, newname, true) }
+
+func (m *MemFS) RenameNoReplace(oldname, newname string) error {
+	return m.rename(oldname, newname, false)
+}
+
+func (m *MemFS) rename(oldname, newname string, replace bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	op, ob, err := m.parent(oldname)
@@ -375,6 +395,9 @@ func (m *MemFS) Rename(oldname, newname string) error {
 	// another case: the entry is then only renamed.
 	ek, exists := m.key(np, nb)
 	if existing := np.children[ek]; exists && existing != n {
+		if !replace {
+			return &fs.PathError{Op: "rename", Path: newname, Err: fs.ErrExist}
+		}
 		if existing.isDir() != n.isDir() {
 			return &fs.PathError{Op: "rename", Path: newname, Err: fs.ErrExist}
 		}
@@ -383,11 +406,50 @@ func (m *MemFS) Rename(oldname, newname string) error {
 		}
 	}
 	m.mutate()
+	in, ctime, replaced := []*memNode{op, np}, n.ctime, np.children[ek]
 	delete(op.children, okey)
 	if exists {
 		delete(np.children, ek)
+		in = append(in, replaced.dirs()...)
 	}
 	np.children[nb] = m.changed(n)
+	m.record(func() {
+		delete(np.children, nb)
+		if exists {
+			np.children[ek] = replaced
+		}
+		op.children[okey], n.ctime = n, ctime
+	}, in...)
+	return nil
+}
+
+func (m *MemFS) Exchange(a, b string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.noExchange {
+		return &fs.PathError{Op: "exchange", Path: b, Err: errors.ErrUnsupported}
+	}
+	pa, ba, err := m.parent(a)
+	if err != nil {
+		return err
+	}
+	pb, bb, err := m.parent(b)
+	if err != nil {
+		return err
+	}
+	ka, oka := m.key(pa, ba)
+	kb, okb := m.key(pb, bb)
+	if !oka || !okb {
+		return &fs.PathError{Op: "exchange", Path: b, Err: fs.ErrNotExist}
+	}
+	m.mutate()
+	na, nb := pa.children[ka], pb.children[kb]
+	ca, cb := na.ctime, nb.ctime
+	pa.children[ka], pb.children[kb] = m.changed(nb), m.changed(na)
+	m.record(func() {
+		pa.children[ka], pb.children[kb] = na, nb
+		na.ctime, nb.ctime = ca, cb
+	}, pa, pb)
 	return nil
 }
 
@@ -403,6 +465,7 @@ func (m *MemFS) Symlink(target, name string) error {
 	}
 	m.mutate()
 	p.children[base] = m.changed(&memNode{mode: fs.ModeSymlink | 0o777, mtime: m.now(), target: target})
+	m.record(func() { delete(p.children, base) }, p)
 	return nil
 }
 
@@ -427,8 +490,8 @@ func (m *MemFS) Chtimes(name string, mtime time.Time) error {
 		return err
 	}
 	m.mutate()
+	m.attributes(n)
 	n.mtime = mtime
-	m.changed(n)
 	return nil
 }
 
@@ -440,22 +503,27 @@ func (m *MemFS) Chmod(name string, mode fs.FileMode) error {
 		return err
 	}
 	m.mutate()
+	m.attributes(n)
 	n.mode = n.mode&^fs.ModePerm | mode&fs.ModePerm
-	m.changed(n)
 	return nil
 }
 
 func (m *MemFS) SyncDir(name string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	_, err := m.lookup(name, false)
-	return err
+	n, err := m.lookup(name, false)
+	if err != nil {
+		return err
+	}
+	m.commit(n)
+	return nil
 }
 
 type memFile struct {
 	m      *MemFS
 	n      *memNode
 	name   string
+	device uint64 // of the disk it was opened on
 	flag   int
 	off    int64
 	closed bool
@@ -510,9 +578,7 @@ func (f *memFile) WriteAt(p []byte, off int64) (int, error) {
 		f.n.data = grown
 	}
 	copy(f.n.data[off:], p)
-	f.n.dirty = true
-	f.n.mtime = f.m.now()
-	f.m.changed(f.n)
+	f.m.wrote(f.n)
 	return len(p), nil
 }
 
@@ -540,9 +606,7 @@ func (f *memFile) Truncate(size int64) error {
 		copy(grown, f.n.data)
 		f.n.data = grown
 	}
-	f.n.dirty = true
-	f.n.mtime = f.m.now()
-	f.m.changed(f.n)
+	f.m.wrote(f.n)
 	return nil
 }
 
@@ -558,13 +622,14 @@ func (f *memFile) Sync() error {
 		f.n.synced = []byte{}
 	}
 	f.n.dirty = false
+	f.m.commit(f.n)
 	return nil
 }
 
 func (f *memFile) Stat() (fs.FileInfo, error) {
 	f.m.mu.Lock()
 	defer f.m.mu.Unlock()
-	return info(f.name, f.n), nil
+	return info(f.name, f.n, f.device), nil
 }
 
 func (f *memFile) Close() error {
@@ -579,7 +644,8 @@ func (f *memFile) Close() error {
 
 // ---------------------------------------------------------------- helpers
 // The helpers below act as "the user": their changes are immediately
-// durable and never count towards crash injection.
+// durable (unless PowerCuts says otherwise) and never count towards crash
+// injection.
 
 // WriteFile creates or replaces a regular file with the given content and
 // modification time, creating parent directories.
@@ -600,12 +666,22 @@ func (m *MemFS) WriteFile(name string, data []byte, mtime time.Time) error {
 	if c := p.children[k]; ok && (c.isDir() || c.mode&fs.ModeSymlink != 0) {
 		return &fs.PathError{Op: "writefile", Path: name, Err: fs.ErrExist}
 	}
-	// An existing entry keeps its case, as on a real filesystem.
-	base = k
-	p.children[base] = m.changed(&memNode{mode: 0o644, mtime: mtime, data: bytes.Clone(data), synced: bytes.Clone(data)})
-	if p.children[base].synced == nil {
-		p.children[base].synced = []byte{}
+	n := &memNode{mode: 0o644, data: bytes.Clone(data), synced: append([]byte{}, data...)}
+	if m.keep != nil {
+		// Nothing syncs it: its name may reach the disk before its content.
+		n.synced = []byte{}
+		m.wrote(n)
 	}
+	n.mtime = mtime
+	// An existing entry keeps its case, as on a real filesystem.
+	old := p.children[k]
+	p.children[k] = m.changed(n)
+	m.record(func() {
+		delete(p.children, k)
+		if ok {
+			p.children[k] = old
+		}
+	}, p)
 	return nil
 }
 

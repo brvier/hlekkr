@@ -1,6 +1,8 @@
 package node
 
 import (
+	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +12,7 @@ import (
 
 	"hlekkr/core/config"
 	"hlekkr/core/identity"
+	"hlekkr/core/pairing"
 	"hlekkr/core/protocol/pb"
 )
 
@@ -152,18 +155,71 @@ func TestProblemsUntrusted(t *testing.T) {
 	}
 }
 
-// TestReportOrder: an older or equal list does not replace a newer one.
+// TestUntrustedNodeKeepsNoReport: an untrusted node ignores the lists of the
+// others, which name files. It forgets its own warnings on demand.
+func TestUntrustedNodeKeepsNoReport(t *testing.T) {
+	trusted := newTestNode(t, "trusted")
+	node := newTestNode(t, "node")
+	knows(t, node, trusted, "", false)
+
+	// Record a signed announcement that marks this node as untrusted. The
+	// sender remains trusted in the node's own model.
+	st, err := pairing.Announce(trusted.id, pairing.AnnounceInfo{
+		Keys: pairing.KeysOf(node.id), Name: node.Name(), Trust: pb.TrustLevel_UNTRUSTED,
+	}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	node.group.Record(st)
+	if !node.selfUntrusted() {
+		t.Fatal("test node was not marked untrusted")
+	}
+
+	node.addNotice(Problem{Level: StateWarning, Kind: "vault-block-corrupt", Message: "own warning", Action: "dismiss"})
+	node.receiveReport(trusted.ID(), &pb.ProblemReport{
+		Device: idBytes(trusted), Generated: time.Now().UnixNano(),
+		Problems: []*pb.Problem{{Level: StateError, Kind: "folder-error", Name: "secret.doc", Message: "secret content marker"}},
+	})
+	node.mu.Lock()
+	remote := len(node.remote)
+	node.mu.Unlock()
+	if remote != 0 {
+		t.Fatalf("untrusted node kept %d incoming reports", remote)
+	}
+
+	node.receiveDismiss(trusted.ID(), &pb.DismissProblems{Kind: "vault-block-corrupt", Target: idBytes(node)})
+	if hasProblem(node, "vault-block-corrupt") {
+		t.Fatal("a trusted sender could not dismiss the untrusted node's own warning")
+	}
+}
+
+func TestDismissRejectsMalformedTarget(t *testing.T) {
+	a, b := newTestNode(t, "alpha"), newTestNode(t, "beta")
+	knows(t, a, b, "", false)
+	a.addNotice(Problem{Level: StateWarning, Kind: "vault-tampered", Message: "keep me"})
+	a.receiveDismiss(b.ID(), &pb.DismissProblems{Kind: "vault-tampered", Target: []byte("short")})
+	if !hasProblem(a, "vault-tampered") {
+		t.Fatal("malformed target dismissed a local notice")
+	}
+	a.receiveReport(b.ID(), nil)
+	a.receiveDismiss(b.ID(), nil)
+}
+
+// TestReportOrder: an older or equal list, relayed by another device, does not
+// replace a newer one.
 func TestReportOrder(t *testing.T) {
 	a := newTestNode(t, "alpha")
 	b := newTestNode(t, "beta")
+	c := newTestNode(t, "gamma")
 	knows(t, a, b, "", false)
+	knows(t, a, c, "", false)
 	list := func(at int64, msg string) *pb.ProblemReport {
 		return &pb.ProblemReport{Device: idBytes(b), Generated: at,
 			Problems: []*pb.Problem{{Level: StateWarning, Kind: "stalled", Folder: "f", Message: msg}}}
 	}
 	a.receiveReport(b.ID(), list(200, "new"))
-	a.receiveReport(b.ID(), list(100, "old"))
-	a.receiveReport(b.ID(), list(200, "same time"))
+	a.receiveReport(c.ID(), list(100, "old"))
+	a.receiveReport(c.ID(), list(200, "same time"))
 	if p := remoteProblem(a, b, "stalled"); p == nil || p.Message != "new" {
 		t.Fatalf("kept %+v", p)
 	}
@@ -179,6 +235,86 @@ func TestReportOrder(t *testing.T) {
 	}
 }
 
+func TestReportFutureGeneratedDoesNotFreeze(t *testing.T) {
+	a := newTestNode(t, "alpha")
+	b := newTestNode(t, "beta")
+	knows(t, a, b, "", false)
+	list := func(generated time.Time, message string) *pb.ProblemReport {
+		return &pb.ProblemReport{Device: idBytes(b), Generated: generated.UnixNano(),
+			Problems: []*pb.Problem{{Level: StateWarning, Kind: "stalled", Folder: "f", Message: message}}}
+	}
+
+	a.receiveReport(b.ID(), list(time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC), "future"))
+	if p := remoteProblem(a, b, "stalled"); p == nil || p.Message != "future" || p.Reported.After(time.Now()) {
+		t.Fatalf("far-future report was not brought back to now: %+v", p)
+	}
+	a.receiveReport(b.ID(), list(time.Now(), "current"))
+	if p := remoteProblem(a, b, "stalled"); p == nil || p.Message != "current" {
+		t.Fatalf("current report was blocked by a future one: %+v", p)
+	}
+
+	// A small clock skew is clamped at reception, not stored or relayed with
+	// its original future date.
+	a.receiveReport(b.ID(), list(time.Now().Add(time.Minute), "clamped"))
+	if p := remoteProblem(a, b, "stalled"); p == nil || p.Message != "clamped" || p.Reported.After(time.Now()) {
+		t.Fatalf("small future report was not clamped: %+v", p)
+	}
+	a.receiveReport(b.ID(), list(time.Now(), "after clamp"))
+	if p := remoteProblem(a, b, "stalled"); p == nil || p.Message != "after clamp" {
+		t.Fatalf("report after a clamped one was blocked: %+v", p)
+	}
+}
+
+func TestLoadStateBoundsRemoteReports(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	a := newTestNodeWith(t, "alpha", func(o *Options) { o.Now = func() time.Time { return now } })
+	b := newTestNode(t, "beta")
+	knows(t, a, b, "", false)
+	state := persisted{Remote: map[string]*remoteReport{
+		b.ID().String(): {Generated: time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC), Received: now},
+	}}
+	writeState := func() {
+		raw, err := json.Marshal(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(a.statePath(), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.remote = map[identity.DeviceID]*remoteReport{}
+	writeState()
+	a.loadState()
+	if r := a.remote[b.ID()]; r == nil || !r.Generated.Equal(now) {
+		t.Fatalf("far-future persisted report was not brought back to now: %+v", r)
+	}
+
+	state.Remote[b.ID().String()].Generated = now.Add(time.Minute)
+	writeState()
+	a.loadState()
+	r := a.remote[b.ID()]
+	if r == nil || !r.Generated.Equal(now) {
+		t.Fatalf("small future persisted report was not clamped: %+v", r)
+	}
+}
+
+func TestRefreshReportAfterFarFutureOwnGenerated(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	n := newTestNodeWith(t, "alpha", func(o *Options) { o.Now = func() time.Time { return now } })
+	future := time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC).UnixNano()
+	n.ownGenerated = future
+	n.own = nil
+	n.refreshReport()
+	n.mu.Lock()
+	generated, own := n.ownGenerated, n.own
+	n.mu.Unlock()
+	// Dated after the last one, for a version up to 0.14.4 that has it; the
+	// others are told the clock.
+	if generated != future+1 || own == nil || own.Generated != generated || own.Clock != now.UnixNano() {
+		t.Fatalf("own report after a far-future one: generated=%d own=%+v", generated, own)
+	}
+}
+
 func TestProblemsFromPB(t *testing.T) {
 	dev := identity.DeviceID{7}
 	got := problemsFromPB([]*pb.Problem{
@@ -188,7 +324,7 @@ func TestProblemsFromPB(t *testing.T) {
 		{Kind: "stale-device", Device: "not an id"},
 		{Kind: "stale-device", Device: dev.String(), Since: 5, Dismissable: true},
 		{Kind: "file-error", Name: strings.Repeat("é", 3000), Message: strings.Repeat("x", 5000)},
-	})
+	}, memberLimits)
 	if len(got) != 4 {
 		t.Fatalf("%d problems kept: %+v", len(got), got)
 	}
@@ -238,7 +374,10 @@ func FuzzProblemsFromPB(f *testing.F) {
 		if proto.Unmarshal(b, &r) != nil {
 			return
 		}
-		got := problemsFromPB(r.Problems)
+		if got := problemsFromPB(r.Problems, nodeLimits); len(got) > nodeLimits.problems {
+			t.Fatalf("%d problems of an untrusted node", len(got))
+		}
+		got := problemsFromPB(r.Problems, memberLimits)
 		if len(got) > maxReportProblems {
 			t.Fatalf("%d problems", len(got))
 		}

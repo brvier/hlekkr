@@ -14,7 +14,7 @@ const maxLog = 10 << 20
 
 // openLog opens the log for a daemon whose starter writes none for it: the
 // agent inside the macOS application, which cannot name the home directory
-// (docs/DECISIONS.md D69). A crash of the program is written there too. A
+// (docs/DECISIONS.md D241). A crash of the program is written there too. A
 // log grown large is kept once, as "<name>.old".
 func openLog(name string) (*os.File, error) {
 	if rest, ok := strings.CutPrefix(name, "~/"); ok {

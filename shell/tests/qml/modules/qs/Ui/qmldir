@@ -1,0 +1,15 @@
+module qs.Ui
+BarIconButton 1.0 Control.qml
+Button 1.0 Control.qml
+PanelActionButton 1.0 Control.qml
+Toggle 1.0 Control.qml
+ButtonGroup 1.0 ButtonGroup.qml
+ConfirmDialog 1.0 ConfirmDialog.qml
+CursorSurface 1.0 CursorSurface.qml
+KeyboardPanel 1.0 KeyboardPanel.qml
+Panel 1.0 Panel.qml
+PanelHero 1.0 PanelHero.qml
+PanelKeyCatcher 1.0 PanelKeyCatcher.qml
+PanelSectionHeader 1.0 PanelSectionHeader.qml
+PanelSeparator 1.0 CursorSurface.qml
+TextField 1.0 TextField.qml

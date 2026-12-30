@@ -51,6 +51,12 @@
             android:name=".WakeReceiver"
             android:exported="false" />
 
+        <!-- A new photo or video. -->
+        <service
+            android:name=".PhotoTrigger"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
         <!-- "Stay connected" (D46), off by default. -->
         <service
             android:name=".ConnectedService"

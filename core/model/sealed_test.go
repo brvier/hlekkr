@@ -2,11 +2,14 @@ package model
 
 import (
 	"bytes"
-	"context"
+	"database/sql"
+	"encoding/binary"
+	"fmt"
 	"testing"
 	"time"
 
 	"hlekkr/core/identity"
+	"hlekkr/core/index"
 	"hlekkr/core/protocol/pb"
 	"hlekkr/core/vault"
 )
@@ -58,8 +61,25 @@ func (n *nodeSide) present(indexID string, k *vault.Key, v *pb.Vector, deleted b
 	n.m.mu.Lock()
 	f := n.m.folders["f"]
 	n.m.mu.Unlock()
-	if err := n.m.applySealed(f, n.node, &pb.SealedIndexUpdate{Folder: "f", IndexId: []byte(indexID), Files: []*pb.SealedFile{sf}}); err != nil {
+	if _, err := n.m.applySealed(f, n.node, &pb.SealedIndexUpdate{Folder: "f", IndexId: []byte(indexID), Files: []*pb.SealedFile{sf}}); err != nil {
 		n.t.Fatal(err)
+	}
+}
+
+// clean does what the daemon does when it starts and every six hours. The clock
+// of the index only moves then (index.Clock).
+func (n *nodeSide) clean() {
+	n.t.Helper()
+	if err := n.eng.CleanReserved(); err != nil {
+		n.t.Fatal(err)
+	}
+}
+
+// pass lets time go by on a device that stays on.
+func (n *nodeSide) pass(d time.Duration) {
+	for ; d > 0; d -= 6 * time.Hour {
+		n.now = n.now.Add(min(d, 6*time.Hour))
+		n.clean()
 	}
 }
 
@@ -109,8 +129,8 @@ func TestSealedRegressionSurvivesIndexReset(t *testing.T) {
 	if fi := n.held(); fi != nil {
 		t.Fatalf("the older entry was taken as the node's: %v", fi)
 	}
-	if refs, err := n.eng.DB().SealedRefs(n.node); err != nil || len(refs) != 0 {
-		t.Fatalf("a forgotten entry still counts as held by the node: %v %v", refs, err)
+	if keys, err := n.eng.DB().NodeKeys(n.node, nil); err != nil || len(keys) != 1 || keys[0].States[index.NodeRead] != 0 {
+		t.Fatalf("a forgotten entry still counts as held by the node: %+v %v", keys, err)
 	}
 	// The same version again is no regression.
 	n.present("index-2", key, vec(42, 2), false)
@@ -139,61 +159,60 @@ func TestSealedRegressionSurvivesIndexReset(t *testing.T) {
 	}
 }
 
-// Once this device has asked the node to forget the other keys, an entry
-// sealed with one of them is refused, whatever its version: a leaked old key
-// no longer gets a change in through the node (docs/CRYPTO.md §6.4, point 7).
-func TestPurgedKeyRefused(t *testing.T) {
+// Once the node has declared a key retired, an entry sealed with it is
+// refused, whatever its version: a leaked old key no longer gets a change in
+// through the node (docs/CRYPTO.md §6.4, point 7).
+func TestRetiredKeyRefused(t *testing.T) {
 	old, cur := mustKey(t, 1, 1), mustKey(t, 2, 5)
 	n := newNodeSide(t, old, cur)
 	if n.ring.Current() != cur {
 		t.Fatal("setup: the current key is not the latest generation")
 	}
 
-	// Before the purge the old key is still read: the device may have
-	// entries left to receive that only exist under it.
+	// Before that the old key is still read: there may be entries that only
+	// exist under it.
 	n.present("i", old, vec(42, 1), false)
 	if n.held() == nil {
 		t.Fatal("entry sealed with the old key refused before the purge")
 	}
 	n.present("i", cur, vec(42, 2), false)
-	if err := n.eng.DB().SetMeta(purgeMetaKey(n.node), cur.ID); err != nil {
+	if err := n.eng.DB().RetireNodeKeys(n.node, [][]byte{old.ID}); err != nil {
 		t.Fatal(err)
 	}
 
 	// A deletion forged with the old key, under a version that dominates.
 	n.present("i", old, vec(42, 3), true)
 	if fi := n.held(); fi == nil || fi.Deleted || fi.Version.Counters[0].Value != 2 {
-		t.Fatalf("entry sealed with a purged key accepted: %v", fi)
+		t.Fatalf("entry sealed with a retired key accepted: %v", fi)
 	}
 	if n.count("vault-purged-key") != 1 || n.tampered() != 0 {
 		t.Fatalf("events=%d tampered=%d", n.count("vault-purged-key"), n.tampered())
 	}
 
-	// Another key of the purged generation that is not the current one.
+	// A node that comes back with a new index does not make it valid again.
+	n.present("j", old, vec(42, 3), true)
+	if n.held() != nil || n.count("vault-purged-key") != 2 {
+		t.Fatalf("entry sealed with a retired key accepted under a new index: %v", n.held())
+	}
+	n.present("j", cur, vec(42, 2), false)
+
+	// Another key of the same generation as the current one, that the node
+	// did not retire: two devices changed the key at the same time, and its
+	// entries may be the only ones.
 	other := mustKey(t, 2, 9)
 	n.ring = vault.NewKeyring("f", []*vault.Key{old, cur, other})
 	if n.ring.Current() != cur {
 		t.Fatal("setup: a larger key of the same generation became current")
 	}
-	n.present("i", other, vec(42, 4), false)
-	if n.held().Version.Counters[0].Value != 2 || n.count("vault-purged-key") != 2 {
-		t.Fatalf("entry sealed with another key of the purged generation: %v", n.held())
+	n.present("j", other, vec(42, 4), false)
+	if n.held().Version.Counters[0].Value != 4 {
+		t.Fatalf("entry sealed with the other key of a double key change refused: %v", n.held())
 	}
 
-	// A smaller key of the same generation becomes current: it is read, as
-	// the node accepts it too. So is a later generation.
-	smaller := mustKey(t, 2, 3)
-	n.ring = vault.NewKeyring("f", []*vault.Key{old, cur, other, smaller})
-	if n.ring.Current() != smaller {
-		t.Fatal("setup: the smaller key is not current")
-	}
-	n.present("i", smaller, vec(42, 5), false)
-	if n.held().Version.Counters[0].Value != 5 {
-		t.Fatalf("entry sealed with the new current key refused: %v", n.held())
-	}
+	// The key that becomes current is read, retired by the node or not.
 	next := mustKey(t, 3, 7)
-	n.ring = vault.NewKeyring("f", []*vault.Key{old, cur, other, smaller, next})
-	n.present("i", next, vec(42, 6), false)
+	n.ring = vault.NewKeyring("f", []*vault.Key{old, cur, other, next})
+	n.present("j", next, vec(42, 6), false)
 	if n.held().Version.Counters[0].Value != 6 || n.count("vault-purged-key") != 2 || n.tampered() != 0 {
 		t.Fatalf("entry of a later generation: %v, events=%d, tampered=%d", n.held(), n.count("vault-purged-key"), n.tampered())
 	}
@@ -227,17 +246,23 @@ func TestSealedRollbackThroughOtherBranch(t *testing.T) {
 	if n.tampered() != 2 {
 		t.Fatalf("first branch presented again: tampered=%d", n.tampered())
 	}
-	// The same holds across a key change: an entry sealed with another key
-	// that is earlier than the join is not taken (and is no tampering).
+	// Between two keys the versions prove nothing: the node had one entry
+	// under each, lost its store, and has this one left. It may be all there
+	// is of the file.
 	next := mustKey(t, 2, 7)
 	n.ring = vault.NewKeyring("f", []*vault.Key{key, next})
 	n.present("index-4", next, vec(42, 5, 43, 1), false)
-	if n.tampered() != 2 || n.held() != nil {
+	if n.tampered() != 2 || n.held() == nil {
 		t.Fatalf("earlier version under a new key: tampered=%d, held=%v", n.tampered(), n.held())
 	}
 	n.present("index-4", next, vec(42, 6, 43, 2), false)
-	if n.tampered() != 2 || n.held() == nil {
+	if n.tampered() != 2 || n.held() == nil || n.held().Version.Counters[0].Value != 6 {
 		t.Fatalf("same version under the new key: tampered=%d, held=%v", n.tampered(), n.held())
+	}
+	// Under this key too, going back is then caught.
+	n.present("index-5", next, vec(42, 5, 43, 1), false)
+	if n.tampered() != 3 || n.held() != nil {
+		t.Fatalf("earlier version under the same new key: tampered=%d, held=%v", n.tampered(), n.held())
 	}
 }
 
@@ -251,7 +276,7 @@ func TestSupersededKeyExpires(t *testing.T) {
 	if n.held() == nil {
 		t.Fatal("entry sealed with the previous key refused right after the key change")
 	}
-	n.now = n.now.Add(SupersededKeyGrace - time.Minute)
+	n.pass(SupersededKeyGrace - time.Minute)
 	n.present("i", old, vec(42, 2), false)
 	if n.held().Version.Counters[0].Value != 2 {
 		t.Fatal("entry sealed with the previous key refused before the time is up")
@@ -273,58 +298,101 @@ func TestSupersededKeyExpires(t *testing.T) {
 	if n.held().Version.Counters[0].Value != 6 {
 		t.Fatalf("entries of the previous keys right after a key change: %v", n.held())
 	}
-	n.now = n.now.Add(SupersededKeyGrace + time.Minute)
+	n.pass(SupersededKeyGrace + time.Minute)
 	n.present("i", cur, vec(42, 7), false)
 	if n.held().Version.Counters[0].Value != 6 || n.count("vault-purged-key") != 2 {
 		t.Fatalf("entry of the previous key after the time is up: %v", n.held())
 	}
 }
 
-// recConn records what a device sends to a node.
-type recConn struct {
-	to   identity.DeviceID
-	sent []*pb.Message
-}
-
-func (c *recConn) DeviceID() identity.DeviceID { return c.to }
-func (c *recConn) RemoteAddr() string          { return "rec" }
-func (c *recConn) Close(string)                {}
-func (c *recConn) Send(m *pb.Message) error    { c.sent = append(c.sent, m); return nil }
-func (c *recConn) RequestBlock(context.Context, *pb.BlockRequest) (*pb.BlockResponse, error) {
-	return nil, errNoBlock
-}
-
-// The purge is asked once, then once more in each later session: a request
-// lost with a connection is not lost for good (docs/CRYPTO.md §6.6).
-func TestPurgeAskedAgainEachSession(t *testing.T) {
-	old, cur := mustKey(t, 1, 1), mustKey(t, 2, 5)
-	n := newNodeSide(t, old, cur)
-	session := func() *recConn {
-		c := &recConn{to: n.node}
-		n.m.mu.Lock()
-		n.m.peers[n.node] = &peer{conn: c, ccReceived: true, sent: map[string]uint64{}, resend: map[string]bool{}, purged: map[string]bool{}}
-		n.m.mu.Unlock()
-		return c
-	}
-	purges := func(c *recConn) int {
-		k := 0
-		for _, m := range c.sent {
-			if p := m.GetVaultPurge(); p != nil && p.Folder == "f" && p.Generation == 2 && bytes.Equal(p.KeepKeyId, cur.ID) {
-				k++
-			}
+// A clock that was wrong when the key was first seen, and is then set right,
+// neither ends the delay at once nor makes it last until a date that is years
+// away: a jump of the clock is worth a day at most.
+func TestSupersededKeyExpiresWhateverTheClockWas(t *testing.T) {
+	const day = 24 * time.Hour
+	for _, wrong := range []time.Duration{-10 * day, 365 * day} {
+		old, cur := mustKey(t, 1, 1), mustKey(t, 2, 5)
+		n := newNodeSide(t, old, cur)
+		right := n.now
+		n.now = right.Add(wrong)
+		n.clean()
+		n.present("i", cur, vec(42, 1), false)
+		n.now = right.Add(time.Minute)
+		n.present("i", old, vec(42, 2), false)
+		n.pass(SupersededKeyGrace - day - time.Hour)
+		n.present("i", old, vec(42, 3), false)
+		if n.held().Version.Counters[0].Value != 3 {
+			t.Errorf("%v off: entry sealed with the previous key refused before the time is up: %v", wrong, n.held())
 		}
-		return k
+		n.pass(day + 8*time.Hour) // going back stops the clock until the next clean-up
+		n.present("i", old, vec(42, 4), false)
+		if n.held().Version.Counters[0].Value != 3 || n.count("vault-purged-key") != 1 {
+			t.Errorf("%v off: entry sealed with the previous key taken after the time is up: %v", wrong, n.held())
+		}
 	}
-	first := session()
-	n.m.CheckPurges("f")
-	n.m.CheckPurges("f")
-	if purges(first) != 1 || n.count("vault-purge-requested") != 1 {
-		t.Fatalf("first session: %d purge requests, %d events", purges(first), n.count("vault-purge-requested"))
+}
+
+// A version up to 0.14.4 noted the date of the computer, in an index without a
+// clock: the delay goes on from there, or starts again if that date is still to
+// come.
+func TestSupersededKeyNotedByAnEarlierVersion(t *testing.T) {
+	const day = 24 * time.Hour
+	for noted, left := range map[time.Duration]time.Duration{-3 * day: 4 * day, 100 * day: 7 * day} {
+		old, cur := mustKey(t, 1, 1), mustKey(t, 2, 5)
+		n := newNodeSide(t, old, cur)
+		raw, err := sql.Open("sqlite3", "file:"+n.dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := raw.Exec(`DELETE FROM meta WHERE key='clock'`); err != nil {
+			t.Fatal(err)
+		}
+		raw.Close()
+		since := binary.BigEndian.AppendUint64(bytes.Clone(cur.ID), uint64(n.now.Add(noted).Unix()))
+		if err := n.eng.DB().SetMeta(keySinceMeta, since); err != nil {
+			t.Fatal(err)
+		}
+		n.present("i", old, vec(42, 1), false)
+		n.pass(left - time.Hour)
+		n.present("i", old, vec(42, 2), false)
+		if n.held().Version.Counters[0].Value != 2 {
+			t.Errorf("noted %v from now: entry sealed with the previous key refused before the time is up: %v", noted, n.held())
+		}
+		n.pass(2 * time.Hour)
+		n.present("i", old, vec(42, 3), false)
+		if n.held().Version.Counters[0].Value != 2 || n.count("vault-purged-key") != 1 {
+			t.Errorf("noted %v from now: entry sealed with the previous key taken after the time is up: %v", noted, n.held())
+		}
 	}
-	second := session()
-	n.m.CheckPurges("f")
-	n.m.CheckPurges("f")
-	if purges(second) != 1 || n.count("vault-purge-requested") != 1 {
-		t.Fatalf("second session: %d purge requests, %d events", purges(second), n.count("vault-purge-requested"))
+}
+
+// The altered entries of one message make one notice, with their number: a
+// node sends as many as it likes, and each notice is written to the disk.
+func TestAlteredEntriesMakeOneNotice(t *testing.T) {
+	key := mustKey(t, 1, 1)
+	n := newNodeSide(t, key)
+	n.present("i", key, vec(42, 1), false)
+
+	const altered = 300
+	u := &pb.SealedIndexUpdate{Folder: "f", IndexId: []byte("i")}
+	for i := range altered {
+		sf, err := key.Seal(&pb.FileInfo{Name: fmt.Sprintf("doc-%d", i), Type: pb.FileType_FILE, Sequence: uint64(i + 2), Version: vec(42, 1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sf.Sealed[len(sf.Sealed)-1] ^= 1
+		u.Files = append(u.Files, sf)
+	}
+	n.m.mu.Lock()
+	f := n.m.folders["f"]
+	n.m.mu.Unlock()
+	if _, err := n.m.applySealed(f, n.node, u); err != nil {
+		t.Fatal(err)
+	}
+	if got := n.count("vault-tampered"); got != 1 || n.tampered() != altered {
+		t.Fatalf("%d notices for %d altered entries, %d counted", got, altered, n.tampered())
+	}
+	if n.held() == nil {
+		t.Fatal("the entry that was not altered is gone")
 	}
 }

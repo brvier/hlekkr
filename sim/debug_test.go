@@ -5,9 +5,7 @@ import (
 	"os"
 	"strings"
 	"testing"
-
-	"hlekkr/core/engine"
-	"hlekkr/core/identity"
+	"testing/synctest"
 )
 
 // regressions are scenarios that once failed; they run on every make check.
@@ -25,17 +23,20 @@ func TestRegressionSeeds(t *testing.T) {
 	for _, r := range regressions {
 		t.Run(fmt.Sprint(r.seed), func(t *testing.T) {
 			t.Parallel()
-			c, err := NewCluster(r.seed, Options{Nodes: r.nodes, Dir: t.TempDir()})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer c.Close()
-			if err := c.Run(r.steps); err != nil {
-				t.Fatalf("%s: %v", r.why, err)
-			}
-			if err := c.Check(); err != nil {
-				t.Fatalf("%s: %v", r.why, err)
-			}
+			opts := Options{Nodes: r.nodes, Dir: t.TempDir()}
+			synctest.Test(t, func(t *testing.T) {
+				c, err := NewCluster(r.seed, opts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer c.Close()
+				if err := c.Run(r.steps); err != nil {
+					t.Fatalf("%s: %v", r.why, err)
+				}
+				if err := c.Check(); err != nil {
+					t.Fatalf("%s: %v", r.why, err)
+				}
+			})
 		})
 	}
 }
@@ -55,7 +56,12 @@ func TestDebugSeed(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	c, err := NewCluster(uint64(*oneSeed), Options{Nodes: *nodeFlag, Dir: t.TempDir(), Vault: mode, Twins: *twinFlag})
+	opts := scenario(t, uint64(*oneSeed), mode, *twinFlag, Draw(uint64(*oneSeed)))
+	synctest.Test(t, func(t *testing.T) { debugSeed(t, name, opts) })
+}
+
+func debugSeed(t *testing.T, name string, opts Options) {
+	c, err := NewCluster(uint64(*oneSeed), opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +73,7 @@ func TestDebugSeed(t *testing.T) {
 			t.Log(l)
 		}
 	}
-	if mode != NoVault {
+	if opts.Vault != NoVault {
 		t.Logf("%s", c.vaultDump(name))
 	}
 	for _, n := range c.trusted() {
@@ -80,15 +86,11 @@ func TestDebugSeed(t *testing.T) {
 		}
 		t.Logf("%s (%s) disk: %s", n.name, n.id.Short(), disk)
 		if fi, _ := n.db.Local(name); fi != nil {
-			t.Logf("   local: del=%v size=%d mtime=%d by=%s ver=%v seq=%d invalid=%v content=%.4x from=%.4x",
-				fi.Deleted, fi.Size, fi.ModifiedNs, identity.ShortString(fi.ModifiedBy), fi.Version, fi.Sequence, fi.Invalid,
-				engine.ContentDigest(fi), fi.Ancestors)
+			t.Logf("   local: %s", entryText(fi))
 		}
 		rs, _ := n.db.Remotes(name)
 		for _, r := range rs {
-			t.Logf("   remote %s: del=%v size=%d mtime=%d by=%s ver=%v seq=%d content=%.4x from=%.4x",
-				r.Device.Short(), r.File.Deleted, r.File.Size, r.File.ModifiedNs, identity.ShortString(r.File.ModifiedBy), r.File.Version, r.File.Sequence,
-				engine.ContentDigest(r.File), r.File.Ancestors)
+			t.Logf("   from %s: %s", r.Device.Short(), entryText(r.File))
 		}
 	}
 	t.Logf("run error: %v; check: %v", runErr, c.Check())

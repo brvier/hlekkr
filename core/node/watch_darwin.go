@@ -14,7 +14,7 @@ package node
 #include <unistd.h>
 
 // Written in Go (watch_callback_darwin.go).
-extern void watchEvents(uintptr_t handle, size_t n, char **paths);
+extern void watchEvents(uintptr_t handle, size_t n, char **paths, int gone);
 
 typedef struct {
 	FSEventStreamRef stream;
@@ -23,7 +23,14 @@ typedef struct {
 
 static void fsCallback(ConstFSEventStreamRef stream, void *info, size_t n, void *paths,
 		const FSEventStreamEventFlags flags[], const FSEventStreamEventId ids[]) {
-	watchEvents((uintptr_t)info, n, (char **)paths);
+	int gone = 0;
+	for (size_t i = 0; i < n; i++) {
+		// The root, or a directory above it, was removed, moved or replaced.
+		if (flags[i] & kFSEventStreamEventFlagRootChanged) {
+			gone = 1;
+		}
+	}
+	watchEvents((uintptr_t)info, n, (char **)paths, gone);
 }
 
 // fsCanonical returns the path the system itself gives to root: links
@@ -101,6 +108,7 @@ import (
 	"path/filepath"
 	"runtime/cgo"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 )
 
@@ -108,20 +116,26 @@ import (
 // them, in seconds. The runner then waits for the folder to be quiet.
 const watchLatency = 0.2
 
-// watcher reports changes below a folder root through FSEvents: one stream
-// for the whole tree, whatever its size. Any event only triggers a scan of
-// the folder: the scan decides what changed.
+// watcher reports changes below a folder root through FSEvents (watch.go):
+// one stream for the whole tree, whatever its size. The system asks for a
+// directory to be read again when it drops events, which is a change like any
+// other here: a watcher is never incomplete.
 type watcher struct {
-	given  string // the root as configured
-	root   string // the root as the system names it
-	notify func()
-	handle cgo.Handle
-	fs     unsafe.Pointer // the C side's fsWatch
-	once   sync.Once
+	given    string // the root as configured
+	root     string // the root as the system names it, links followed
+	excluded func(name string) bool
+	notify   func()
+	gone     atomic.Bool
+	handle   cgo.Handle
+	fs       unsafe.Pointer // the C side's fsWatch
+	once     sync.Once
 }
 
-func startWatcher(root string, notify func(), _ func(error)) (*watcher, error) {
-	w := &watcher{given: filepath.Clean(root), notify: notify}
+func (w *watcher) lost() bool                        { return w.gone.Load() }
+func (w *watcher) complete() (added bool, err error) { return false, nil }
+
+func startWatcher(root string, excluded func(name string) bool, notify func()) (*watcher, error) {
+	w := &watcher{given: filepath.Clean(root), excluded: excluded, notify: notify}
 	w.root = w.given
 	given := C.CString(w.given)
 	defer C.free(unsafe.Pointer(given))
@@ -141,17 +155,14 @@ func startWatcher(root string, notify func(), _ func(error)) (*watcher, error) {
 }
 
 // changed is called with each path the system reports, canonical and
-// absolute. Paths it would name in another form than the root are taken as
-// changes: a scan too many costs less than a change missed.
+// absolute. It is a change, unless what the path names is excluded.
 func (w *watcher) changed(p string) bool {
-	return !reservedPath(w.root, p) && !reservedPath(w.given, p)
+	return !passedOver(w.root, p, w.excluded) && !passedOver(w.given, p, w.excluded)
 }
 
-// Close stops the watcher: notify is not called once it has returned.
-func (w *watcher) Close() error {
+func (w *watcher) Close() {
 	w.once.Do(func() {
 		C.fsStop(w.fs)
 		w.handle.Delete()
 	})
-	return nil
 }

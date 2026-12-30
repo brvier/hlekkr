@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"fmt"
 	"log/slog"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"sync"
+	"syscall"
 
 	"hlekkr/core/brand"
 )
@@ -27,10 +30,24 @@ type journalHandler struct {
 	mu     *sync.Mutex
 }
 
+// underJournal tells whether the standard error goes to the journal: systemd
+// puts the device and the inode of that stream in JOURNAL_STREAM. The
+// variable alone says nothing, everything started from the session inherits
+// it, a terminal and what is run in it included.
+func underJournal() bool {
+	info, err := os.Stderr.Stat()
+	if err != nil {
+		return false
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && os.Getenv("JOURNAL_STREAM") == fmt.Sprintf("%d:%d", st.Dev, st.Ino)
+}
+
 // newJournalHandler returns a handler when the daemon runs under systemd
-// with its output connected to the journal, else nil.
+// with its output connected to the journal, else nil. Another socket than
+// journald's is always used.
 func newJournalHandler(level slog.Leveler, socket string) *journalHandler {
-	if socket == "" || (os.Getenv("JOURNAL_STREAM") == "" && socket == journalSocket) {
+	if socket == "" || (socket == journalSocket && !underJournal()) {
 		return nil
 	}
 	addr := &net.UnixAddr{Name: socket, Net: "unixgram"}
@@ -45,9 +62,10 @@ func (h *journalHandler) Enabled(_ context.Context, l slog.Level) bool { return 
 
 func (h *journalHandler) WithAttrs(as []slog.Attr) slog.Handler {
 	c := *h
+	c.attrs = slices.Clone(h.attrs)
 	for _, a := range as {
 		a.Key = h.groups + a.Key
-		c.attrs = append(append([]slog.Attr{}, h.attrs...), a)
+		c.attrs = append(c.attrs, a)
 	}
 	return &c
 }
@@ -107,16 +125,16 @@ func (h *journalHandler) Handle(_ context.Context, r slog.Record) error {
 	appendField(&buf, "MESSAGE", r.Message)
 	appendField(&buf, "PRIORITY", priority(r.Level))
 	appendField(&buf, "SYSLOG_IDENTIFIER", brand.DaemonName)
-	add := func(a slog.Attr) {
+	add := func(groups string, a slog.Attr) {
 		if a.Key == "" {
 			return
 		}
-		appendField(&buf, fieldName(h.groups+a.Key), a.Value.Resolve().String())
+		appendField(&buf, fieldName(groups+a.Key), a.Value.Resolve().String())
 	}
 	for _, a := range h.attrs {
-		add(a)
+		add("", a)
 	}
-	r.Attrs(func(a slog.Attr) bool { add(a); return true })
+	r.Attrs(func(a slog.Attr) bool { add(h.groups, a); return true })
 	b := buf.Bytes()
 	if len(b) > 128<<10 {
 		b = b[:128<<10]

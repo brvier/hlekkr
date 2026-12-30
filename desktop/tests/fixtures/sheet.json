@@ -68,5 +68,8 @@
   "nodes": [
     "coffre"
   ],
+  "connected": [
+    "coffre"
+  ],
   "created": "2026-12-10T14:30:00Z"
 }

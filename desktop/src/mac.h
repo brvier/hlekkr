@@ -7,7 +7,7 @@
 
 #include "catalog.h"
 
-// What the application does with macOS itself (docs/DECISIONS.md D69): the
+// What the application does with macOS itself (docs/DECISIONS.md D241): the
 // daemon it carries, which the system starts with the session; the icon in
 // the menu bar; the notifications. The window sees it as "mac", null on the
 // other systems.

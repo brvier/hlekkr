@@ -28,6 +28,8 @@ jobs:
     name: make check
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      HLEKKR_TEST_FIREWALL: required
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,10 +40,52 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
-      # zbarimg lets the pairing tests read back the QR codes they draw.
-      - name: Install zbarimg
-        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends zbar-tools
+      # zbarimg lets the pairing tests read back the QR codes they draw. The
+      # firewall tests (docs/DECISIONS.md D37, D40) run nftables in a network
+      # namespace of their own, which Ubuntu refuses to a program that is not
+      # root; HLEKKR_TEST_FIREWALL has them fail rather than skip themselves.
+      - name: Install zbarimg and nftables, allow network namespaces
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends zbar-tools nftables
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: make check
+
+  race:
+    name: Race detector
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      HLEKKR_TEST_FIREWALL: required
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      # For the firewall tests, as in the job above.
+      - name: Install nftables, allow network namespaces
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends nftables
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: make race
+
+  # A short real-daemon smoke on every pull request. The complete Linux and
+  # macOS campaign remains in e2e.yml, on demand and weekly.
+  e2e-smoke:
+    name: Targeted end-to-end smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make e2e-smoke
 
   linux:
     name: Linux binaries
@@ -95,7 +139,7 @@ jobs:
           # Without cgo the watcher is the one that does nothing.
           go env CGO_ENABLED | grep -x 1
           go vet ./...
-          go test ./...
+          go test -timeout 30m ./...
       # macOS lets no multicast out of a program that was not given access to
       # the local network, which only a person at the screen can give
       # (actions/runner-images#10924): the discovery test skipped itself
@@ -191,6 +235,9 @@ jobs:
           cache: false
       - name: Desktop tests
         run: GRAB_DIR="$PWD/views" make desktop-test
+      # Skipped in the check job, whose machine has no Qt.
+      - name: Panel tests
+        run: make panel-test
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-views
@@ -268,10 +315,71 @@ jobs:
           path: hlekkr-*-debug.apk
           if-no-files-found: error
 
+  # An on-demand launch smoke, reusing the APK built above. It is deliberately
+  # not part of every pull request: emulator boot is slow and the full Android
+  # acceptance campaign remains the manual campaign in docs/ACCEPTANCE.md.
+  android-emulator:
+    name: Android emulator launch smoke
+    if: github.event_name == 'workflow_dispatch'
+    needs: android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-debug
+          path: android-apk
+      - name: Install the emulator and a system image
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses > /dev/null || true
+          "$sdkmanager" --install "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64"
+          echo "PATH=$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH" >> "$GITHUB_ENV"
+      - name: Start the emulator
+        run: |
+          avdmanager="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
+          "$avdmanager" create avd --name hlekkr-ci \
+            --package "system-images;android-35;google_apis;x86_64" --device "pixel_6" --force
+          accel=off
+          if [ -e /dev/kvm ]; then accel=on; fi
+          emulator -avd hlekkr-ci -no-window -no-audio -no-boot-anim -no-snapshot \
+            -wipe-data -gpu swiftshader_indirect -accel "$accel" > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          echo "EMULATOR_PID=$!" >> "$GITHUB_ENV"
+          adb wait-for-device
+          for _ in $(seq 1 120); do
+            if adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; then
+              exit 0
+            fi
+            sleep 2
+          done
+          cat "$RUNNER_TEMP/emulator.log"
+          exit 1
+      - name: Install and launch the app
+        run: |
+          adb install -r android-apk/hlekkr-*-debug.apk
+          adb shell am start -W -n fr.rvier.hlekkr/.MainActivity
+          sleep 10
+          adb shell pidof fr.rvier.hlekkr
+          # Read whole before the search: grep leaves at the first match, which
+          # cuts adb short, and pipefail then takes a crash for no crash.
+          adb logcat -d -v brief > logcat.txt
+          if grep -q 'FATAL EXCEPTION' logcat.txt; then
+            cat logcat.txt
+            exit 1
+          fi
+      - name: Stop the emulator
+        if: always()
+        run: |
+          adb emu kill || true
+          if [ -n "$EMULATOR_PID" ]; then kill "$EMULATOR_PID" || true; fi
+
   release:
     name: GitHub release
     if: github.ref_type == 'tag'
-    needs: [check, linux, macos, arch, android]
+    needs: [check, race, e2e-smoke, linux, macos, arch, android]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -279,6 +387,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0 # notes.sh compares with the release before
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

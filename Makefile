@@ -11,7 +11,10 @@ LDFLAGS   := -s -w -X hlekkr/core/brand.Version=$(VERSION)
 PKGVER    ?= $(shell sed -n 's/^pkgver=//p' packaging/arch/PKGBUILD)
 MACOS_MIN ?= 13.0
 
-.PHONY: check vet test race build build-arm64 build-macos proto notices icon sim e2e e2e-big fuzz shell-test dist android-aar android-apk android-release desktop desktop-test site site-card clean
+.PHONY: check vet test race build build-arm64 build-macos proto notices icon sim e2e e2e-smoke e2e-big fuzz shell-test panel-test dist android-aar android-apk android-release desktop desktop-test site site-card clean
+
+# Go gives a package ten minutes, which core/node may need on a busy machine.
+TEST_TIMEOUT ?= 30m
 
 check: vet test shell-test
 
@@ -19,10 +22,11 @@ vet:
 	$(GO) vet ./...
 
 test:
-	$(GO) test ./...
+	$(GO) test -timeout $(TEST_TIMEOUT) ./...
 
 race:
-	$(GO) test -race ./...
+	# -p=2 keeps the full race run within the CI and local time budgets.
+	$(GO) test -race -p=2 -timeout $(TEST_TIMEOUT) ./... -count=1
 
 build:
 	$(GO) build -trimpath -ldflags '$(LDFLAGS)' -o bin/ ./cmd/...
@@ -59,9 +63,22 @@ icon:
 	python3 docs/img/icon.py
 
 # Panel model, the desktop application's requests and the website (node's
-# built-in test runner).
+# built-in test runner). Without node they are skipped, except in the CI,
+# which nobody watches.
 shell-test:
-	@if command -v node >/dev/null; then node --test shell/tests/*.test.js desktop/tests/*.test.js site/tests/*.test.js; else echo "node absent: panel tests skipped"; fi
+	@if command -v node >/dev/null; then \
+		node --test shell/tests/*.test.js desktop/tests/*.test.js site/tests/*.test.js; \
+	else \
+		echo "node absent: the tests of the panel, the desktop application and the website did not run" >&2; \
+		test -z "$$CI"; \
+	fi
+
+# The panel and its window, without a display: what shell/tests/panel.test.js
+# runs as part of shell-test where Qt is installed, for a machine without node.
+panel-test:
+	QT_QPA_PLATFORM=offscreen QT_QUICK_CONTROLS_STYLE=Basic QT_FORCE_STDERR_LOGGING=1 \
+		QML_XHR_ALLOW_FILE_READ=1 QML_DISABLE_DISK_CACHE=1 \
+		/usr/lib/qt6/bin/qmltestrunner -import shell/tests/qml/modules -input shell/tests/qml
 
 # Source archive for packaging/arch/PKGBUILD: the tracked and new files of
 # the working tree (not ignored ones).
@@ -77,15 +94,22 @@ sim:
 e2e:
 	HLEKKR_E2E=1 $(GO) test ./test/e2e -count=1 -v -timeout 30m
 
+# A short acceptance smoke for every pull request. The complete matrix stays
+# in e2e.yml, on demand and weekly, rather than running it on every push.
+e2e-smoke:
+	HLEKKR_E2E=1 $(GO) test ./test/e2e -run '^(TestRefusals|TestPairingBetweenDaemons|TestUntrustedNodeAcceptance)$$' -count=1 -v -timeout 10m
+
 # Same with a 2 GiB file; data goes to ~/.cache (not the tmpfs /tmp).
 e2e-big:
 	HLEKKR_E2E=1 HLEKKR_E2E_BIG=1 HLEKKR_E2E_DIR=$(HOME)/.cache $(GO) test ./test/e2e -count=1 -v -timeout 90m
 
+# -fuzzminimizetime: by default each new input may be shortened for a minute,
+# and a short run does nothing else.
 fuzz:
 	@$(GO) list -f '{{.ImportPath}}' ./... | while read pkg; do \
 		for f in $$($(GO) test -list 'Fuzz.*' $$pkg | grep '^Fuzz'); do \
 			echo "== $$pkg $$f"; \
-			$(GO) test $$pkg -run '^$$' -fuzz "^$$f$$" -fuzztime $(FUZZTIME) || exit 1; \
+			$(GO) test $$pkg -run '^$$' -fuzz "^$$f$$" -fuzztime $(FUZZTIME) -fuzzminimizetime 1x || exit 1; \
 		done; \
 	done
 

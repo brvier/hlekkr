@@ -2,8 +2,12 @@ package engine
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/binary"
+	"slices"
+
+	"google.golang.org/protobuf/proto"
 
 	"hlekkr/core/protocol/pb"
 )
@@ -16,6 +20,10 @@ import (
 // of the other. An entry therefore also says which earlier contents it was
 // made from, and a version whose content is one of them is replaced without
 // a conflict copy.
+//
+// A content a file has left may also be the one its user wants again: a
+// change undone, a file restored after its deletion. It is then a change like
+// any other, not an old copy, and only what was made from it replaces it.
 
 // MaxAncestors bounds the digests an entry made here carries: the content
 // the chain of changes began with, then the latest ones. A copy that holds
@@ -54,20 +62,38 @@ func ContentDigest(fi *pb.FileInfo) []byte {
 }
 
 // ancestorsAfter returns the ancestors of fi, a change made here to prev:
-// those of prev, and what prev held if fi holds something else.
+// those of prev, and what prev held if fi holds something else. A content
+// held several times is there as many times: the list says which way the
+// file went. A directory notes there the permissions that it leaves.
 func ancestorsAfter(prev, fi *pb.FileInfo) [][]byte {
 	if prev == nil {
 		return nil
 	}
-	out := make([][]byte, 0, len(prev.Ancestors)+1)
-	for _, a := range prev.Ancestors {
-		out = append(out, bytes.Clone(a))
-	}
 	d := ContentDigest(prev)
-	if d == nil || sameContent(prev, fi) || hasAncestor(prev, d) {
-		return out
+	switch {
+	case bothDirectories(prev, fi) && prev.Permissions != fi.Permissions:
+		d = permissionsDigest(prev)
+	case d == nil || sameContent(prev, fi):
+		return slices.Clone(prev.Ancestors)
 	}
-	out = append(out, d)
+	return withAncestor(prev.Ancestors, d)
+}
+
+func bothDirectories(a, b *pb.FileInfo) bool {
+	return !a.Deleted && !b.Deleted && a.Type == pb.FileType_DIRECTORY && b.Type == pb.FileType_DIRECTORY
+}
+
+// permissionsDigest stands for the permissions of a directory among the
+// ancestors of its entry. Of two versions the most closed one wins (wins): this
+// tells the one that was opened again from the one that does not know it yet.
+func permissionsDigest(dir *pb.FileInfo) []byte {
+	d := sha256.Sum256(binary.BigEndian.AppendUint32([]byte("directory permissions v1\x00"), dir.Permissions))
+	return d[:]
+}
+
+// withAncestor adds to a list of ancestors what the file held after them.
+func withAncestor(ancestors [][]byte, digest []byte) [][]byte {
+	out := append(slices.Clone(ancestors), digest)
 	for len(out) > MaxAncestors {
 		out = append(out[:1], out[2:]...) // the first is where the chain began
 	}
@@ -85,20 +111,69 @@ func hasAncestor(fi *pb.FileInfo, digest []byte) bool {
 
 // madeFrom reports whether o was made from what c holds: c's content is
 // among o's ancestors, and o holds something else (or nothing: a deletion
-// of that content).
+// of that content). When c came back to that content, o may have been made
+// from it the first time: it was made from c only if it went all the way c
+// did. The list of an earlier version, where a content is only once, never
+// says so.
+//
+// Two directories hold the same thing and only have different permissions: o was
+// made from c if it had them all, in the same order, before its own.
 func madeFrom(o, c *pb.FileInfo) bool {
 	// Most entries list nothing, and a folder shared for the first time
 	// compares every file it holds: no digest is computed for them.
-	if len(o.Ancestors) == 0 || c.Deleted || sameContent(o, c) {
+	if len(o.Ancestors) == 0 || c.Deleted {
 		return false
 	}
-	return hasAncestor(o, ContentDigest(c))
+	if bothDirectories(o, c) {
+		way := append(slices.Clone(c.Ancestors), permissionsDigest(c))
+		return len(o.Ancestors) >= len(way) && slices.EqualFunc(o.Ancestors[:len(way)], way, bytes.Equal)
+	}
+	if sameContent(o, c) {
+		return false
+	}
+	way := [][]byte{ContentDigest(c)}
+	if hasAncestor(c, way[0]) {
+		way = append(slices.Clone(c.Ancestors), way[0])
+	}
+	for i := 0; i+len(way) <= len(o.Ancestors); i++ {
+		if slices.EqualFunc(o.Ancestors[i:i+len(way)], way, bytes.Equal) {
+			return true
+		}
+	}
+	return false
+}
+
+// putBack reports whether the file of an entry came back to a content it had
+// left.
+func putBack(fi *pb.FileInfo) bool {
+	return len(fi.Ancestors) > 0 && !fi.Deleted && hasAncestor(fi, ContentDigest(fi))
+}
+
+// rememberReturn gives the winner of concurrent versions the list of the one
+// whose user put that same content back, if there is one. The copy of a device
+// that never touched the file may win by its date or its author: without the
+// way the file went, an earlier deletion would take it away again. Of several
+// lists, every device takes the same.
+func rememberReturn(winner candidate, versions []candidate) candidate {
+	var way [][]byte
+	for _, c := range versions {
+		if putBack(c.fi) && sameContent(c.fi, winner.fi) &&
+			cmp.Or(cmp.Compare(len(c.fi.Ancestors), len(way)), slices.CompareFunc(c.fi.Ancestors, way, bytes.Compare)) > 0 {
+			way = c.fi.Ancestors
+		}
+	}
+	if way != nil && !slices.EqualFunc(way, winner.fi.Ancestors, bytes.Equal) {
+		fi := proto.Clone(winner.fi).(*pb.FileInfo)
+		fi.Ancestors = way
+		winner.fi = fi
+	}
+	return winner
 }
 
 // notSuperseded drops from concurrent versions those another one was made
-// from, directly or through others. Two versions each made from the other
-// (the same change undone on one side and redone on the other) are both
-// kept: nothing tells which came last.
+// from, directly or through others. Two versions that each held what the
+// other holds (the same change undone on one side and redone on the other)
+// are both kept: nothing tells which came last.
 func notSuperseded(cands []candidate) []candidate {
 	n := len(cands)
 	if n < 2 {
@@ -131,7 +206,7 @@ func notSuperseded(cands []candidate) []candidate {
 	for j, c := range cands {
 		superseded := false
 		for i := range cands {
-			if i != j && from[i][j] && !from[j][i] {
+			if i != j && from[i][j] && !from[j][i] && !hasAncestor(c.fi, ContentDigest(cands[i].fi)) {
 				superseded = true
 				break
 			}

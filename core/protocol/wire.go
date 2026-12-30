@@ -26,17 +26,23 @@ const (
 	headerSize = 4
 )
 
-// ErrTooLarge is returned for a frame above the size limit.
-var ErrTooLarge = errors.New("protocol: message too large")
+var (
+	// ErrTooLarge is returned for a frame above the size limit.
+	ErrTooLarge = errors.New("protocol: message too large")
+	// ErrNotSent wraps the error of a message that cannot be built here: a
+	// text that is not UTF-8, or more than a frame holds. Nothing was
+	// written: the connection is as good as before.
+	ErrNotSent = errors.New("protocol: message not sent")
+)
 
 // WriteMessage writes one length-prefixed message.
 func WriteMessage(w io.Writer, m *pb.Message) error {
 	body, err := proto.Marshal(m)
-	if err != nil {
-		return err
+	if err == nil && len(body) > MaxMessageSize {
+		err = ErrTooLarge
 	}
-	if len(body) > MaxMessageSize {
-		return ErrTooLarge
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrNotSent, err)
 	}
 	buf := make([]byte, headerSize+len(body))
 	binary.BigEndian.PutUint32(buf, uint32(len(body)))
@@ -47,6 +53,33 @@ func WriteMessage(w io.Writer, m *pb.Message) error {
 
 // ReadMessage reads one length-prefixed message of at most max bytes.
 func ReadMessage(r io.Reader, max int) (*pb.Message, error) {
+	body, err := readFrame(r, max)
+	if err != nil {
+		return nil, err
+	}
+	return Decode(body)
+}
+
+// ReadPairRequest reads the one message expected from a device that is not
+// known yet (docs/CRYPTO.md §5), of at most max bytes. Any other is refused
+// without being decoded.
+func ReadPairRequest(r io.Reader, max int) (*pb.PairRequest, error) {
+	body, err := readFrame(r, max)
+	if err != nil {
+		return nil, err
+	}
+	if num, err := bodyField(body); err != nil || num != pairRequestField {
+		return nil, errors.New("protocol: not a pairing request")
+	}
+	left := maxPairElements
+	if err := countElements(body, messageDesc, &left); err != nil {
+		return nil, err
+	}
+	m, err := Decode(body)
+	return m.GetPairRequest(), err
+}
+
+func readFrame(r io.Reader, max int) ([]byte, error) {
 	var hdr [headerSize]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
 		return nil, err
@@ -62,11 +95,15 @@ func ReadMessage(r io.Reader, max int) (*pb.Message, error) {
 		}
 		return nil, err
 	}
-	return Decode(body)
+	return body, nil
 }
 
-// Decode parses a message body and rejects messages with no known body.
+// Decode parses a message body. It rejects a message with no known body, and
+// before decoding it, one with more elements than any device sends.
 func Decode(body []byte) (*pb.Message, error) {
+	if err := checkElements(body); err != nil {
+		return nil, err
+	}
 	m := &pb.Message{}
 	if err := proto.Unmarshal(body, m); err != nil {
 		return nil, fmt.Errorf("protocol: decode: %w", err)

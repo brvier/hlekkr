@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -94,7 +95,7 @@ func TestMobileSizeLimit(t *testing.T) {
 	}
 
 	// Lifted while still on mobile data: both go through.
-	must(t, phone.SetFolderMobileLimit("f", 0))
+	must(t, phone.SetFolderNetwork("f", "", new(int64)))
 	waitFor(t, "the large files across", 20*time.Second, func() bool {
 		return readFile(filepath.Join(hf, "big-phone.bin")) == string(bigPhone) &&
 			readFile(filepath.Join(pf, "big-hub.bin")) == string(bigHub)
@@ -118,12 +119,23 @@ func TestMobileDataCap(t *testing.T) {
 		st, _ := phone.Folder("f")
 		return st.WaitingNetwork
 	})
-	found := false
-	for _, p := range phone.Status().Problems {
-		found = found || p.Kind == "mobile-data-cap"
+	said := func() string {
+		for _, p := range phone.Status().Problems {
+			if p.Kind == "mobile-data-cap" {
+				return p.Message
+			}
+		}
+		return ""
 	}
-	if !found {
+	before := said()
+	if before == "" {
 		t.Fatal("no mobile-data-cap problem")
+	}
+	// What goes on being used says nothing new: a list sent for it would use
+	// more, and so on until next month.
+	phone.countMobile(1 << 20)
+	if after := said(); after != before {
+		t.Fatalf("the problem changes with what is used: %q, then %q", before, after)
 	}
 	if md := phone.Status().MobileData; md == nil || md.Cap != 200<<10 || md.Used < 200<<10 || md.Month != monthOf(time.Now()) {
 		t.Fatalf("status mobile data: %+v", md)
@@ -166,6 +178,48 @@ func TestMobileDataMonth(t *testing.T) {
 	if u := d.add(5, jan); u != 5 {
 		t.Fatalf("january count: %d", u)
 	}
+}
+
+// TestMobileDataMonthGoesBack: on the first night of a month, a change of time
+// zone takes the phone back to the month before. The cap does not start again:
+// what that month used still counts, after a restart too, with what was used
+// since. The same goes for what is used while the clock is years ahead.
+func TestMobileDataMonthGoesBack(t *testing.T) {
+	february := time.Date(2027, 2, 1, 0, 30, 0, 0, time.Local)
+	january, march := february.Add(-time.Hour), february.AddDate(0, 1, 0)
+	var at atomic.Int64
+	set := func(t time.Time) { at.Store(t.UnixNano()) }
+	set(january)
+	phone := newTestNodeWith(t, "phone", func(o *Options) { o.Now = func() time.Time { return time.Unix(0, at.Load()) } })
+	must(t, phone.SetNetwork(NetworkMetered, nil))
+	used := func(want int64) {
+		t.Helper()
+		if md := phone.MobileData(); md.Used != want || md.Month != monthOf(phone.now()) {
+			t.Errorf("%+v on %v, want %d", md, phone.now(), want)
+		}
+	}
+	phone.countMobile(900)
+	set(february)
+	used(0)
+	phone.countMobile(10)
+	used(10)
+	phone = startAgain(t, phone)
+	must(t, phone.SetNetwork(NetworkMetered, nil))
+	set(january)
+	used(910)
+	phone.countMobile(5)
+	used(915)
+	set(february)
+	used(0)
+	phone.countMobile(1)
+	set(february.AddDate(8, 0, 0))
+	phone.countMobile(20)
+	used(20)
+	set(february.Add(time.Hour))
+	phone.countMobile(1)
+	used(22)
+	set(march)
+	used(0)
 }
 
 // TestExchangedIgnoresWhatNoOneTakes: a background synchronization ends

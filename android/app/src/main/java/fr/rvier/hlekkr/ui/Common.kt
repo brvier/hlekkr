@@ -1,9 +1,10 @@
 package fr.rvier.hlekkr.ui
 
+import android.app.Application
 import android.content.Context
 import android.os.Environment
+import android.os.SystemClock
 import android.text.format.Formatter
-import android.util.Log
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -22,7 +23,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -34,13 +34,14 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -57,25 +58,56 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import fr.rvier.hlekkr.R
-import fr.rvier.hlekkr.TAG
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.time.OffsetDateTime
 
-/** Calls fetch now and then every [every] ms; null until the first answer. */
+/**
+ * Calls fetch now and then every [every] ms while the app is on the screen;
+ * null until the first answer. Behind another app, or with the screen off,
+ * nothing is read for nobody; coming back reads at once.
+ */
 @Composable
 fun <T> polled(vararg keys: Any?, every: Long = 2000, fetch: suspend () -> T): T? {
+    val owner = LocalLifecycleOwner.current
     val state = produceState<T?>(null, *keys) {
-        while (true) {
-            runCatching { fetch() }
-                .onSuccess { value = it }
-                .onFailure { Log.d(TAG, "poll: ${it.message}") }
-            delay(every)
+        owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                attempt { fetch() }.onSuccess { value = it }
+                delay(every)
+            }
+        }
+    }
+    return state.value
+}
+
+/**
+ * [polled] for what the core goes through a whole folder to answer: read at
+ * once, then only when [mark] has changed, and [every] ms apart at least. A
+ * null mark is not known yet.
+ */
+@Composable
+fun <T> reread(vararg keys: Any?, mark: Any?, every: Long = 30_000, fetch: suspend () -> T): T? {
+    val owner = LocalLifecycleOwner.current
+    val latest = rememberUpdatedState(mark)
+    val state = produceState<T?>(null, *keys) {
+        var read: Any? = null
+        var next = 0L
+        owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                delay(next - SystemClock.elapsedRealtime())
+                val seen = snapshotFlow { latest.value }.first { it != null && it != read }
+                attempt { fetch() }.onSuccess { value = it; read = seen }
+                next = SystemClock.elapsedRealtime() + every
+            }
         }
     }
     return state.value
@@ -136,11 +168,42 @@ fun deviceName(d: JSONObject?, id: String = d?.optString("id").orEmpty()): Strin
  */
 fun friendly(ctx: Context, e: Throwable): String {
     val raw = e.message ?: e.toString()
+    // The core names the group of a sheet that lacks a character, or has one too many.
+    Regex("the group (\\S+) has (\\d+) characters, not (\\d+)").find(raw)?.let {
+        val (group, has, wanted) = it.destructured
+        return ctx.getString(R.string.err_sheet_group, group, has, wanted)
+    }
     val id = when {
         "pairing refused" in raw -> R.string.err_pairing_refused
         "invalid pairing payload" in raw -> R.string.err_payload
+        // Before the one about a device that was called: this error says "cannot reach" too.
+        "does not listen on the network" in raw -> R.string.err_no_network
         "cannot reach" in raw -> R.string.err_unreachable
         "permission denied" in raw -> R.string.err_permission
+        "invalid recovery sheet" in raw -> R.string.err_sheet
+        "more deletions wait" in raw -> R.string.err_more_deletions
+        "no deletion waits" in raw -> R.string.err_no_deletion
+        "another pairing is in progress" in raw -> R.string.err_pairing_busy
+        "was lost before it answered" in raw -> R.string.err_pairing_lost
+        "no answer: see whether" in raw -> R.string.err_pairing_silent
+        "payload was created by this device" in raw -> R.string.err_own_code
+        "did not take it back" in raw -> R.string.err_removed_refused
+        "its group removed" in raw -> R.string.err_member_removed
+        "this device was removed from its group" in raw -> R.string.err_removed
+        "it cannot bring this device into the group" in raw -> R.string.err_code_of_node
+        "holds this device as trusted" in raw -> R.string.err_held_trusted
+        "holds this device as an untrusted node" in raw -> R.string.err_held_node
+        "which a pairing does not change" in raw -> R.string.err_other_trust
+        "it cannot bring another one into the group" in raw -> R.string.err_node_adds
+        "the group would not follow it" in raw -> R.string.err_node_removes
+        "which must not get the keys of the sheet" in raw -> R.string.err_node_restores
+        "path overlaps folder" in raw -> R.string.err_path_taken
+        "still at work on its files" in raw -> R.string.err_folder_ending
+        "no folder is kept by an untrusted node" in raw -> R.string.err_sheet_nothing
+        "is not empty: a restoration" in raw -> R.string.err_restore_not_empty
+        "still waits for node" in raw -> R.string.err_restore_waits
+        "whose key is not on the sheet" in raw -> R.string.err_restore_other_folder
+        "no node of the sheet can be used" in raw -> R.string.err_sheet_nodes_gone
         else -> return ctx.getString(R.string.err_generic, raw)
     }
     return ctx.getString(id)
@@ -148,18 +211,55 @@ fun friendly(ctx: Context, e: Throwable): String {
 
 // --- Page chrome -------------------------------------------------------------
 
-/** What every page shares: the snackbar. */
-class Chrome(
-    private val scope: CoroutineScope,
-    val snackbar: SnackbarHostState,
-) {
-    /** A short message at the bottom of the screen, replacing the previous one. */
-    fun say(text: String) {
-        scope.launch {
-            snackbar.currentSnackbarData?.dismiss()
-            snackbar.showSnackbar(text)
+/** What every page shares: the messages, and the way to do what the person asks. */
+class Chrome(private val session: Session, private val screen: Screen) {
+    val snackbar: SnackbarHostState get() = session.snackbar
+
+    /** Changes with each action: a key of what the screen reads. */
+    val acted: Int get() = session.acted
+
+    fun say(text: String) = session.say(text)
+
+    /**
+     * Does what the person asked for, to its end, even if the screen is left
+     * or the phone turned meanwhile. [said] makes the message of what came
+     * out of it, [then] is what the screen does if it is still open. A
+     * failure is said at the bottom of the screen.
+     */
+    fun <T> act(said: (T) -> String? = { null }, then: (T) -> Unit = {}, block: suspend () -> T) {
+        actions.launch {
+            attempt(block)
+                .onSuccess { said(it)?.let(::say); if (open) then(it) }
+                .onFailure { say(words(it)) }
+            session.acted++
         }
     }
+
+    /**
+     * [act] for the button of a form: one at a time, and a failure is said
+     * next to it. [late] is said when what came out of it can only be seen on
+     * the screen, and the screen is gone.
+     */
+    fun <T> submit(then: (T) -> Unit, late: String? = null, block: suspend () -> T) {
+        if (screen.busy) return
+        screen.busy = true
+        screen.error = null
+        actions.launch {
+            val done = attempt(block)
+            screen.busy = false
+            done.onSuccess { if (open) then(it) else if (late != null) session.say(late, stays = true) }
+                .onFailure { if (open) screen.error = words(it) else say(words(it)) }
+            session.acted++
+        }
+    }
+
+    /** A text for a message, once the screen may be gone. */
+    fun text(id: Int, vararg args: Any): String = session.getApplication<Application>().getString(id, *args)
+
+    /** An error from the core, said in words. */
+    fun words(e: Throwable): String = friendly(session.getApplication(), e)
+
+    private val open get() = session.nav.isOpen(screen)
 }
 
 val LocalChrome = staticCompositionLocalOf<Chrome> { error("no Chrome provided") }
@@ -392,7 +492,7 @@ fun networkSummary(wifiOnly: Boolean, maxSize: Long): String = when {
  */
 @Composable
 fun NetworkPolicyItem(wifiOnly: Boolean, maxSize: Long, onChange: (wifiOnly: Boolean, maxSize: Long) -> Unit) {
-    var open by remember { mutableStateOf(false) }
+    var open by rememberSaveable { mutableStateOf(false) }
     Item(
         stringResource(R.string.network_title),
         networkSummary(wifiOnly, maxSize),
@@ -405,27 +505,20 @@ fun NetworkPolicyItem(wifiOnly: Boolean, maxSize: Long, onChange: (wifiOnly: Boo
         val current = if (wifiOnly) -1L else maxSize
         val values = (listOf(-1L) + (mobileMaxOptions + maxSize).filter { it >= 0 }.distinct()
             .sortedBy { if (it == 0L) Long.MAX_VALUE else it })
-        AlertDialog(
-            onDismissRequest = { open = false },
-            title = { Text(stringResource(R.string.network_title)) },
-            text = {
-                Column {
-                    Text(stringResource(R.string.network_text), style = MaterialTheme.typography.bodyMedium)
-                    Spacer(Modifier.size(8.dp))
-                    Choices(values.map { v ->
-                        v to when (v) {
-                            -1L -> stringResource(R.string.net_wifi_only)
-                            0L -> stringResource(R.string.net_any)
-                            else -> stringResource(R.string.net_any_upto, size(v))
-                        }
-                    }, current) { v ->
-                        open = false
-                        if (v == -1L) onChange(true, maxSize) else onChange(false, v)
-                    }
+        PickDialog(stringResource(R.string.network_title), onDismiss = { open = false }) {
+            Text(stringResource(R.string.network_text), style = MaterialTheme.typography.bodyMedium)
+            Spacer(Modifier.size(8.dp))
+            Choices(values.map { v ->
+                v to when (v) {
+                    -1L -> stringResource(R.string.net_wifi_only)
+                    0L -> stringResource(R.string.net_any)
+                    else -> stringResource(R.string.net_any_upto, size(v))
                 }
-            },
-            confirmButton = { TextButton(onClick = { open = false }) { Text(stringResource(R.string.close)) } },
-        )
+            }, current) { v ->
+                open = false
+                if (v == -1L) onChange(true, maxSize) else onChange(false, v)
+            }
+        }
     }
 }
 

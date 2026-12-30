@@ -10,7 +10,10 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"hlekkr/core/brand"
 	"hlekkr/core/identity"
@@ -50,8 +53,9 @@ type Payload struct {
 	Hubs []string
 }
 
-// String renders the payload as a URL: hlekkr://pair?id=…&token=…&addr=…
-func (p Payload) String() string {
+// encode renders the payload as a URL without checking it. Callers must use
+// Marshal, which validates before exposing the result.
+func (p Payload) encode() string {
 	q := url.Values{}
 	q.Set("id", strings.ReplaceAll(p.ID.String(), "-", ""))
 	q.Set("token", b32.EncodeToString(p.Token))
@@ -65,8 +69,60 @@ func (p Payload) String() string {
 	return u.String()
 }
 
+// Marshal validates and renders the payload as a URL:
+// hlekkr://pair?id=…&token=…&addr=….
+func (p Payload) Marshal() (string, error) {
+	if err := p.Validate(); err != nil {
+		return "", err
+	}
+	return p.encode(), nil
+}
+
+// Fit returns the payload with what it can hold: at most maxAddresses of
+// each list, the first ones, in maxPayloadLen. The hubs, tried last, are left
+// out first. A device with many addresses can thus always show a code.
+func (p Payload) Fit() Payload {
+	p.Addresses = p.Addresses[:min(len(p.Addresses), maxAddresses)]
+	p.Hubs = p.Hubs[:min(len(p.Hubs), maxAddresses)]
+	for len(p.encode()) > maxPayloadLen && len(p.Hubs) > 0 {
+		p.Hubs = p.Hubs[:len(p.Hubs)-1]
+	}
+	for len(p.encode()) > maxPayloadLen && len(p.Addresses) > 0 {
+		p.Addresses = p.Addresses[:len(p.Addresses)-1]
+	}
+	return p
+}
+
 // ErrPayload is returned for any malformed payload.
 var ErrPayload = errors.New("invalid pairing payload")
+
+// Validate checks that p can be serialized and parsed again. In particular,
+// it enforces the serialized size limit before a payload is shown or sent.
+func (p Payload) Validate() error {
+	if p.Kind != KindPair && p.Kind != KindJoin {
+		return fmt.Errorf("%w: unknown kind %q", ErrPayload, p.Kind)
+	}
+	if len(p.Token) != TokenSize {
+		return fmt.Errorf("%w: bad token", ErrPayload)
+	}
+	for _, group := range []struct {
+		name      string
+		addresses []string
+	}{{"addresses", p.Addresses}, {"hubs", p.Hubs}} {
+		if len(group.addresses) > maxAddresses {
+			return fmt.Errorf("%w: too many %s", ErrPayload, group.name)
+		}
+		for _, a := range group.addresses {
+			if err := ValidAddress(a); err != nil {
+				return fmt.Errorf("%w: %v", ErrPayload, err)
+			}
+		}
+	}
+	if len(p.encode()) > maxPayloadLen {
+		return fmt.Errorf("%w: too long", ErrPayload)
+	}
+	return nil
+}
 
 // Parse reads a payload string. Surrounding spaces are ignored.
 func Parse(s string) (Payload, error) {
@@ -108,6 +164,9 @@ func Parse(s string) (Payload, error) {
 	if p.Hubs, err = parseAddresses(q["hub"]); err != nil {
 		return p, err
 	}
+	if err := p.Validate(); err != nil {
+		return p, err
+	}
 	return p, nil
 }
 
@@ -131,14 +190,34 @@ func parseAddresses(values []string) ([]string, error) {
 	return out, nil
 }
 
-// ValidAddress checks a "host:port" address.
+// servicePort is the form of a port given by the name of its service.
+var servicePort = regexp.MustCompile(`^[0-9A-Za-z_-]*[A-Za-z][0-9A-Za-z_-]*$`)
+
+// ValidAddress checks a "host:port" address. The port must be a usable number
+// or the name of a service ("https"), looked up by the device that dials it:
+// whether the name exists depends on the device, and a signed statement has to
+// be valid on all of them. The address must not contain the payload's list
+// separator or whitespace/control characters that could make its round trip
+// ambiguous.
 func ValidAddress(a string) error {
 	if len(a) > maxAddressLen {
 		return fmt.Errorf("address too long")
 	}
+	for _, r := range a {
+		if r == ',' || unicode.IsSpace(r) || unicode.IsControl(r) {
+			return fmt.Errorf("address %q: invalid character", a)
+		}
+	}
 	host, port, err := net.SplitHostPort(a)
 	if err != nil || host == "" || port == "" {
 		return fmt.Errorf("address %q: expected host:port", a)
+	}
+	if servicePort.MatchString(port) {
+		return nil
+	}
+	n, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || n == 0 {
+		return fmt.Errorf("address %q: invalid port", a)
 	}
 	return nil
 }

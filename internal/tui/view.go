@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"hlekkr/core/node"
 	"hlekkr/core/vault"
 	"hlekkr/internal/fr"
+	"hlekkr/internal/safe"
 )
 
 // Frame draws the whole screen, w columns by h lines, from the top left
@@ -44,13 +46,25 @@ func (a *App) layout(w, h int) []row {
 	body := h - 3
 	if pv, ok := a.modal.(*pairView); ok {
 		// The code needs the whole width.
-		rows = append(rows, fit(a.pairRows(pv, w), body, a.scroll)...)
+		rows = append(rows, a.scrolled(a.pairRows(pv, w), body)...)
 	} else if sv, ok := a.modal.(*sheetView); ok {
-		rows = append(rows, fit(sheetRows(sv, w), body, a.scroll)...)
+		rows = append(rows, a.scrolled(sheetRows(sv, w), body)...)
 	} else {
 		lw := min(max(w/3, 24), 40)
 		left := a.listRows(body, lw)
-		right := fit(a.detailRows(w-lw-3), body, a.scroll)
+		var right []row
+		switch m := a.modal.(type) {
+		case *picker:
+			// The choice made by Enter is always on the screen.
+			opts, first, last := pickerRows(m, w-lw-3)
+			right = fit(opts, body, min(max(last-body+2, 0), first))
+		case *prompt:
+			// So is what is typed, at the end.
+			ask := promptRows(m, w-lw-3)
+			right = fit(ask, body, len(ask))
+		default:
+			right = a.scrolled(a.detailRows(w-lw-3), body)
+		}
 		for i := range body {
 			r := row{spans: append([]span{}, padTo(left[i], lw)...)}
 			r = r.add(" │ ", dim)
@@ -69,6 +83,13 @@ func (a *App) layout(w, h int) []row {
 	}
 	rows = append(rows, line(" "+a.hints(), dim))
 	return rows
+}
+
+// scrolled takes the h rows to show of rows, and keeps the scroll within
+// them: Page Up moves at once after any number of Page Down.
+func (a *App) scrolled(rows []row, h int) []row {
+	a.scroll = min(a.scroll, max(len(rows)-h, 0))
+	return fit(rows, h, a.scroll)
 }
 
 // fit takes h rows from rows, starting at scroll, padded with empty ones.
@@ -101,7 +122,7 @@ spans:
 	for _, sp := range r.spans {
 		var sb strings.Builder
 		for _, c := range sp.text {
-			cw := runeWidth(clean(c))
+			cw := runeWidth(safe.Rune(c))
 			if used+cw > limit {
 				out = append(out, span{sb.String(), sp.st})
 				break spans
@@ -124,20 +145,25 @@ spans:
 func (a *App) header() row {
 	r := line(" "+brand.DisplayName, bold|reverse)
 	r.fill = reverse
+	if !a.loaded {
+		return r.add(" "+brand.Version+" · en attente du démon", reverse)
+	}
 	if !a.online {
-		return r.add(" "+brand.Version+" · démon injoignable", reverse)
+		state := "démon injoignable"
+		if a.late {
+			state = "le démon tarde à répondre"
+		}
+		return r.add(" "+brand.Version+" · "+state, reverse)
 	}
 	st := a.ov.status
 	if st.Version != "" {
 		r = r.add(" "+st.Version, reverse)
 	}
-	// A package updated without restarting the daemon: the daemon still
-	// runs the old version.
-	if st.Version != "" && brand.Version != "dev" && st.Version != brand.Version {
-		r = r.add(" ("+brand.CLIName+" "+brand.Version+" : redémarrer le démon)", bold|reverse)
+	if s := fr.RestartDaemon(st.Version); s != "" {
+		r = r.add(" ("+s+")", bold|reverse)
 	}
 	r = r.add(" · "+st.Name+" · "+fr.Label(fr.State, st.State), reverse)
-	if n := len(st.Problems); n > 0 {
+	if n := node.CountProblems(st.Problems); n > 0 {
 		r = r.add(fmt.Sprintf(" · %d problème%s", n, plural(n)), reverse)
 	}
 	return r.add(fmt.Sprintf(" · %d/%d appareil%s connecté%s", st.Connected, st.Devices, plural(st.Devices), plural(st.Devices)), reverse)
@@ -152,6 +178,9 @@ func plural(n int) string {
 
 // hints are the keys that mean something now.
 func (a *App) hints() string {
+	if a.busy {
+		return "En attente du démon… · Ctrl-C quitter"
+	}
 	switch m := a.modal.(type) {
 	case *picker:
 		if m.multi {
@@ -189,9 +218,18 @@ func (a *App) hints() string {
 		}
 		return h + " · q quitter"
 	case entDevice:
-		return "s lui partager · u lui retirer · x retirer du groupe · q quitter"
+		from := "du groupe"
+		if fr.HereOnly(a.ov.status, e.id) != "" {
+			from = "d'ici"
+		}
+		return "s lui partager · u lui retirer · x retirer " + from + " · q quitter"
 	case entOffered:
+		if a.ov.status.Untrusted {
+			return "Entrée garder ici · x ignorer · q quitter"
+		}
 		return "Entrée synchroniser ici · x ignorer · q quitter"
+	case entRemoved:
+		return "Entrée garder de nouveau · q quitter"
 	case entNewFolder:
 		return "Entrée créer un dossier · q quitter"
 	case entAddDevice:
@@ -214,16 +252,31 @@ func section(k entryKind) string {
 		return "Dossiers"
 	case entOffered:
 		return "Dossiers proposés"
+	case entRemoved:
+		return "Dossiers retirés"
 	}
 	return "Appareils"
+}
+
+// startDaemon is the command that starts the daemon with the session
+// (README.md).
+func startDaemon(goos string) string {
+	if goos == "darwin" {
+		return "launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/fr.rvier." + brand.DaemonName + ".plist"
+	}
+	return "systemctl --user enable --now " + brand.DaemonName
 }
 
 // listRows is the left column, scrolled so that the selection shows.
 func (a *App) listRows(h, w int) []row {
 	if !a.online {
 		var rows []row
+		text := "Le démon ne répond pas. Le démarrer : " + startDaemon(runtime.GOOS)
+		if a.late {
+			text = "Le démon est en marche, mais tarde à répondre. La liste reviendra avec sa réponse."
+		}
 		if a.loaded {
-			for _, l := range wrap("Le démon ne répond pas. Le démarrer : systemctl --user enable --now "+brand.DaemonName, w-1) {
+			for _, l := range wrap(text, w-1) {
 				rows = append(rows, line(" "+l, dim))
 			}
 		}
@@ -264,7 +317,11 @@ func (a *App) entryRow(e entry) row {
 		return line("  ! "+fr.Label(fr.Problem, p.Kind), st).add(where(p, a), dim)
 	case entFolder:
 		f, _ := a.folder(e.id)
-		return line("  "+folderTitle(f), 0).add(" · "+a.folderState(f), dim)
+		r := line("  "+folderTitle(f), 0).add(" · "+a.folderState(f), dim)
+		if n := f.ReceiveOnlyChanges; n > 0 {
+			r = r.add(" · "+fr.NotSent(n), dim)
+		}
+		return r
 	case entNewFolder:
 		return line("  + Nouveau dossier", dim)
 	case entOffered:
@@ -274,6 +331,9 @@ func (a *App) entryRow(e entry) row {
 			t = o.ID
 		}
 		return line("  "+t, 0).add(" · de "+a.deviceName(o.Device), dim)
+	case entRemoved:
+		title, _ := a.removed(e.id)
+		return line("  "+title, 0).add(" · n'est plus gardé ici", dim)
 	case entDevice:
 		d, _ := a.device(e.id)
 		if d.Connected {
@@ -287,7 +347,7 @@ func (a *App) entryRow(e entry) row {
 func where(p node.Problem, a *App) string {
 	switch {
 	case p.Name != "":
-		return " · " + p.Folder + "/" + p.Name
+		return " · " + strings.TrimPrefix(p.Folder+"/"+p.Name, "/")
 	case p.Folder != "":
 		return " · " + p.Folder
 	case p.Device != "":
@@ -307,22 +367,7 @@ func para(rows []row, text string, st style, w int) []row {
 }
 
 func (a *App) detailRows(w int) []row {
-	switch m := a.modal.(type) {
-	case *picker:
-		return a.pickerRows(m, w)
-	case *prompt:
-		rows := para(nil, m.title, bold, w)
-		if m.help != "" {
-			rows = para(rows, m.help, dim, w)
-		}
-		rows = append(rows, row{})
-		// The end of the text, so that what is typed shows.
-		v := string(m.value)
-		for textWidth(v) > w-3 {
-			_, v = cutWidth(v, 1)
-		}
-		return append(rows, line("> ", dim).add(v, 0).add(" ", reverse))
-	case *confirm:
+	if m, ok := a.modal.(*confirm); ok {
 		rows := para(nil, m.message, bold, w)
 		return append(rows, row{}, line("o : "+m.yes+"    Échap : annuler", dim))
 	}
@@ -352,8 +397,18 @@ func (a *App) detailRows(w int) []row {
 				t = o.ID
 			}
 			rows := []row{line(t, bold), line("Proposé par "+a.deviceName(o.Device), dim), {}}
-			rows = para(rows, "Entrée : choisir où le ranger sur cet ordinateur et le synchroniser.", 0, w)
+			enter := "choisir où le ranger sur cet ordinateur et le synchroniser"
+			if a.ov.status.Untrusted {
+				enter = "le garder ici, chiffré"
+			}
+			rows = para(rows, "Entrée : "+enter+".", 0, w)
 			return para(append(rows, row{}), "x : ne plus le proposer ici.", dim, w)
+		}
+	case entRemoved:
+		if title, ok := a.removed(e.id); ok {
+			rows := []row{line(title, bold), line("Retiré de ce nœud", dim), {}}
+			rows = para(rows, "Entrée : le garder de nouveau. Les copies chiffrées qu'il avait sont restées sur ce disque.", 0, w)
+			return para(append(rows, row{}), "Des appareils de confiance le partagent peut-être encore : ce nœud ne le reprend pas de lui-même.", dim, w)
 		}
 	case entNewFolder:
 		rows := []row{line("Nouveau dossier", bold), {}}
@@ -375,8 +430,23 @@ func (a *App) detailRows(w int) []row {
 	return para(nil, "Il n'existe plus.", dim, w)
 }
 
-func (a *App) pickerRows(p *picker, w int) []row {
+func promptRows(p *prompt, w int) []row {
 	rows := para(nil, p.title, bold, w)
+	if p.help != "" {
+		rows = para(rows, p.help, dim, w)
+	}
+	rows = append(rows, row{})
+	// The end of the text, so that what is typed shows.
+	v := string(p.value)
+	for textWidth(v) > w-3 {
+		_, v = cutWidth(v, 1)
+	}
+	return append(rows, line("> ", dim).add(v, 0).add(" ", reverse))
+}
+
+// pickerRows also returns the first and the last row of the choice selected.
+func pickerRows(p *picker, w int) (rows []row, first, last int) {
+	rows = para(nil, p.title, bold, w)
 	if p.help != "" {
 		rows = para(rows, p.help, dim, w)
 	}
@@ -408,10 +478,11 @@ func (a *App) pickerRows(p *picker, w int) []row {
 				}
 				opt[k].fill = reverse
 			}
+			first, last = len(rows), len(rows)+len(opt)-1
 		}
 		rows = append(rows, opt...)
 	}
-	return rows
+	return rows, first, last
 }
 
 func (a *App) folderRows(f node.FolderStatus, w int) []row {
@@ -420,6 +491,9 @@ func (a *App) folderRows(f node.FolderStatus, w int) []row {
 	if f.PendingDeletions > 0 {
 		rows = para(rows, fmt.Sprintf("%d suppressions attendent votre confirmation (d).", f.PendingDeletions), red, w)
 		rows = append(rows, row{})
+	}
+	if n := f.ReceiveOnlyChanges; n > 0 {
+		rows = append(para(rows, fr.LocalChanges(n)+".", 0, w), row{})
 	}
 	rows = append(rows, line("Partagé avec", bold))
 	if len(f.Devices) == 0 {
@@ -479,6 +553,9 @@ func (a *App) deviceRows(d node.DeviceStatus, w int) []row {
 		rows = append(rows, line("  aucun", dim))
 	}
 	rows = append(rows, row{})
+	if why := fr.HereOnly(a.ov.status, d.ID); why != "" {
+		return para(rows, why, dim, w)
+	}
 	return para(rows, "Retirer un appareil du groupe (x) le retire chez tous vos appareils ; ses fichiers restent chez lui, "+
 		"mais plus rien ne lui est envoyé.", dim, w)
 }
@@ -503,6 +580,9 @@ func (a *App) problemRows(p node.Problem, w int) []row {
 	}
 	rows = append(rows, row{})
 	rows = para(rows, p.Message, 0, w)
+	if p.Kind == "no-recovery-sheet" {
+		rows = para(append(rows, row{}), fr.NoSheet, 0, w)
+	}
 	if act := problemAction(p); act != "" {
 		rows = append(rows, row{})
 		rows = para(rows, "Entrée : "+act+".", dim, w)
@@ -531,10 +611,16 @@ func sheetRows(sv *sheetView, w int) []row {
 	s := sv.sheet
 	rows := []row{line(" Fiche de secours, créée le "+s.Created.Local().Format("2006-01-02 15:04"), bold)}
 	rows = append(rows, line(" Dossiers : "+strings.Join(s.Folders, ", "), 0), line(" Nœuds non fiables : "+strings.Join(s.Nodes, ", "), 0), row{})
-	rows = para(rows, "Imprimez-la, ou recopiez-la, et rangez-la hors ligne. Avec elle et un de ces nœuds, un nouvel appareil restaure ces dossiers : "+
-		brand.CLIName+" restore FICHIER DOSSIER. Qui la lit peut lire ces dossiers. Elle ne couvre pas les clés renouvelées après sa création.", dim, w-1)
+	if s.Connected != nil && len(s.Connected) == 0 {
+		rows = append(para(rows, fr.SheetUnreceived, red, w-1), row{})
+	}
+	rows = para(rows, "Imprimez-la, ou recopiez-la jusqu'à la ligne de tirets, et rangez-la hors ligne. Avec elle et un de ces nœuds, un nouvel appareil "+
+		"restaure ces dossiers : "+brand.CLIName+" restore FICHIER DOSSIER. "+fr.NoSheet+" Qui la lit peut lire ces dossiers. "+
+		"Elle ne couvre pas les clés renouvelées après sa création.", dim, w-1)
 	rows = append(rows, row{})
-	for _, l := range strings.Split(strings.TrimRight(vault.SheetLayout(s.Text), "\n"), "\n") {
+	// Wrapped rather than cut on a narrow screen: what is copied has to be
+	// the whole of it.
+	for _, l := range wrap(strings.TrimRight(vault.SheetLayout(s.Text), "\n")+"\n"+fr.SheetEnd, w-1) {
 		rows = append(rows, line(" "+l, 0))
 	}
 	if s.QR != nil {

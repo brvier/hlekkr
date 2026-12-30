@@ -36,7 +36,7 @@ macos {
     QMAKE_INFO_PLIST = $$PWD/../packaging/macos/Info.plist
     ICON = $$PWD/../packaging/macos/app.icns
 
-    # The daemon's agent, the menu bar, the notifications (D69).
+    # The daemon's agent, the menu bar, the notifications (D241).
     HEADERS += src/mac.h
     OBJECTIVE_SOURCES += src/mac.mm
     QMAKE_OBJECTIVE_CFLAGS += -fobjc-arc

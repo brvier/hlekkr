@@ -6,14 +6,18 @@ construction: `docs/CRYPTO.md`, to be changed **before** the code it describes.
 
 ## Commands
 
-- `make check`: `go vet` + `go test ./...` + tests of the panel model (`node --test
-  shell/tests/`); must pass before every commit.
+- `make check`: `go vet` + `go test ./...` + tests of the panel (`node --test shell/tests/`, which
+  also runs its QML tests where Qt 6 is installed; `make panel-test` runs those alone); must pass
+  before every commit.
 - `make e2e`: acceptance run with real daemons (`test/e2e`), `make e2e-big` with a 2 GiB file.
 - `make dist`, then `makepkg -d` in `packaging/arch/`: Arch packages `hlekkr` and
   `hlekkr-desktop` (`-d` because Go comes from mise, not from pacman).
 - Panel: `omarchy plugin validate shell/`; `/usr/lib/qt6/bin/qmllint` (the one in `/usr/bin` is
   the silent Qt 5 version).
-- `make sim SEEDS=1000`: multi-node simulation bench.
+- `make sim SEEDS=1000`: multi-node simulation bench. A failure prints the command that replays its
+  seed. `go test ./sim -args -only=powercut,midpull` gives every scenario these traits, `-without=`
+  leaves some out; those the engine is known to fail with are in the table `closed` of
+  `sim/sim_test.go`.
 - `make fuzz FUZZTIME=30s`: short fuzzing of every target.
 - `make build`, `make build-arm64`: Linux binaries (amd64, arm64 without cgo).
 - macOS (D57) is built and run by the CI only (`macos` job, `.github/macos-check.sh`):

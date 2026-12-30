@@ -71,7 +71,7 @@ object Intro {
      */
     suspend fun due(context: Context, core: Core): Boolean {
         if (prefs(context).getBoolean(KEY_SEEN, false)) return false
-        val st = runCatching { JSONObject(core.api("GET", "/status")) }.getOrNull() ?: return false
+        val st = attempt { JSONObject(core.api("GET", "/status")) }.getOrNull() ?: return false
         if (st.optInt("devices") == 0 && st.optInt("folders") == 0) return true
         markSeen(context)
         return false

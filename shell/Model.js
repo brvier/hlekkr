@@ -13,6 +13,7 @@ var GLYPHS = {
   syncing: "󰁪",
   problem: "󰓧",
   offline: "󰓨",
+  silent: "󰓨",
   folder: "󰉋",
   folderPaused: "󰏤",
   device: "󰌢",
@@ -35,7 +36,8 @@ var GLYPHS = {
   manage: "󰒓",
   offered: "󰉍",
   unshare: "󰍴",
-  sheet: "󰐪"
+  sheet: "󰐪",
+  giveUp: "󰜺"
 }
 
 function translator(tr) {
@@ -44,6 +46,38 @@ function translator(tr) {
 
 function formatter(fmt) {
   return typeof fmt === "function" ? fmt : function(v, d) { return d === undefined ? String(v) : Number(v).toFixed(d) }
+}
+
+// fill puts values in the %1, %2... of a text, in one pass: a name that looks
+// like a placeholder stays a name.
+function fill(text) {
+  var values = arguments
+  return String(text).replace(/%([1-9])/g, function(all, n) { return n < values.length ? String(values[n]) : all })
+}
+
+// clean makes a text that comes from another device fit to be shown in a
+// line: without what breaks the line or reorders it, as the terminal
+// interface does.
+function clean(text) {
+  return String(text === undefined || text === null ? "" : text).replace(/[\n\r\t]+/g, " ")
+    .replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "?")
+}
+
+// unmarked is a name for a control that guesses the format of its text, as the
+// hint of a field does: nothing in it can be taken for markup.
+function unmarked(name) {
+  return clean(name).replace(/</g, "‹")
+}
+
+function list(value) {
+  return Array.isArray(value) ? value : []
+}
+
+// byId finds a folder, a device or an offered folder; null without it.
+function byId(items, id) {
+  for (var i = 0; i < (items || []).length; i++)
+    if (items[i].id === id) return items[i]
+  return null
 }
 
 // cli builds a command line; socket is optional (empty: the default one).
@@ -71,19 +105,50 @@ function parseOverview(raw) {
   try {
     var o = JSON.parse(text)
     if (!o || typeof o !== "object" || !o.status) return { ok: false, overview: emptyOverview() }
-    o.status.problems = Array.isArray(o.status.problems) ? o.status.problems : []
-    o.status.offered = Array.isArray(o.status.offered) ? o.status.offered : []
-    o.folders = Array.isArray(o.folders) ? o.folders : []
-    o.devices = Array.isArray(o.devices) ? o.devices : []
+    o.status.name = clean(o.status.name)
+    o.status.problems = list(o.status.problems)
+    o.status.offered = list(o.status.offered)
+    o.folders = list(o.folders)
+    o.devices = list(o.devices)
+    // The names are only shown: everything is asked by identifier. A file's
+    // name, which identifies it, is left as it is (problemWhere).
+    o.status.problems.forEach(function(p) {
+      p.message = clean(p.message)
+      p.sourceName = clean(p.sourceName)
+    })
+    o.status.offered.forEach(function(f) { f.label = clean(f.label) })
+    // The daemon knows little of a folder it could not open.
+    o.folders.forEach(function(f) {
+      f.label = clean(f.label)
+      f.devices = list(f.devices)
+      f.conflicts = list(f.conflicts)
+      f.originalsGone = list(f.originalsGone)
+      f.errors = list(f.errors)
+    })
+    o.devices.forEach(function(d) {
+      d.name = clean(d.name)
+      d.problem = clean(d.problem)
+      if (d.seenVia) d.seenVia.name = clean(d.seenVia.name)
+    })
     return { ok: true, overview: o }
   } catch (e) {
     return { ok: false, overview: emptyOverview() }
   }
 }
 
-// barState is one of offline, problem, syncing, ok.
-function barState(overview, online) {
-  if (!online || !overview || !overview.status) return "offline"
+// restarted tells, from two overviews in a row, that the daemon has started
+// again since a moment (in milliseconds): what it only kept in its memory then
+// is gone. The date alone would not do: a clock that was set back makes a
+// daemon that has not moved look younger than it is.
+function restarted(before, now, since) {
+  var started = now.status.started
+  return started !== before.status.started && Date.parse(started) > since
+}
+
+// barState is one of offline, silent (the daemon is there and does not
+// answer), problem, syncing, ok.
+function barState(overview, online, silent) {
+  if (!online || !overview || !overview.status) return silent ? "silent" : "offline"
   if (overview.status.problems.length > 0) return "problem"
   if (overview.status.state === "syncing") return "syncing"
   return "ok"
@@ -93,8 +158,16 @@ function barGlyph(state) {
   return GLYPHS[state] || GLYPHS.offline
 }
 
+// weight is how many problems an entry stands for. The daemon cuts its long
+// lists too: an entry that has no name then stands for the others (more).
+function weight(p) {
+  return p.more > 1 ? p.more : 1
+}
+
 function problemCount(overview) {
-  return overview && overview.status ? overview.status.problems.length : 0
+  var count = 0
+  if (overview && overview.status) overview.status.problems.forEach(function(p) { count += weight(p) })
+  return count
 }
 
 function hasErrors(overview) {
@@ -104,10 +177,13 @@ function hasErrors(overview) {
   return false
 }
 
+function deviceTitle(d) {
+  return d.name || shortId(d.id)
+}
+
 function deviceName(id, devices) {
-  for (var i = 0; i < (devices || []).length; i++)
-    if (devices[i].id === id) return devices[i].name || shortId(id)
-  return shortId(id)
+  var d = byId(devices, id)
+  return d ? deviceTitle(d) : shortId(id)
 }
 
 function shortId(id) {
@@ -118,9 +194,46 @@ function problemTitle(p, tr) {
   return translator(tr)("problem." + p.kind, p.kind)
 }
 
+// PROBLEMS_SHOWN: how many problems of one sort a list shows. Thousands of
+// files can have the same one, and a list is made anew at each change.
+var PROBLEMS_SHOWN = 20
+
+// shownProblems keeps the first problems of each sort (same device, folder
+// and kind), so that no sort hides another. An entry after them says how many
+// are left out (more), and nothing else: it has no name and no action.
+function shownProblems(problems, limit) {
+  var most = limit || PROBLEMS_SHOWN
+  var total = {}
+  var seen = {}
+  var out = []
+  function sort(p) { return [p.source || "", p.folder || "", p.kind].join("\n") }
+  problems.forEach(function(p) { total[sort(p)] = (total[sort(p)] || 0) + weight(p) })
+  problems.forEach(function(p) {
+    var key = sort(p)
+    seen[key] = (seen[key] || 0) + 1
+    // Not for one: its own line takes no more room.
+    if (seen[key] <= most || total[key] === most + 1) out.push(p)
+    else if (seen[key] === most + 1)
+      out.push({ level: p.level, kind: p.kind, folder: p.folder, source: p.source, sourceName: p.sourceName, more: total[key] - most })
+  })
+  return out
+}
+
+// firstOf does the same for the files of one folder: { shown, more }.
+function firstOf(files, limit) {
+  var most = limit || PROBLEMS_SHOWN
+  var shown = files.length <= most + 1 ? files : files.slice(0, most)
+  return { shown: shown, more: files.length - shown.length }
+}
+
+// moreText: "and 12 more", after a list that was shortened.
+function moreText(more, tr, fmt) {
+  return fill(translator(tr)("problem.more", "and %1 more"), formatter(fmt)(more))
+}
+
 // problemWhere names what the problem is about: a file, a folder or a device.
 function problemWhere(p, devices) {
-  if (p.name) return (p.folder ? p.folder + "/" : "") + p.name
+  if (p.name) return (p.folder ? p.folder + "/" : "") + clean(p.name)
   if (p.folder) return p.folder
   if (p.device) return deviceName(p.device, devices)
   return ""
@@ -128,33 +241,69 @@ function problemWhere(p, devices) {
 
 // problemHeading: the device that reported the problem when it is not this
 // one, the problem's title, and what it is about.
-function problemHeading(p, devices, tr) {
-  var where = problemWhere(p, devices)
-  return (p.source ? (p.sourceName || shortId(p.source)) + " · " : "") +
-    problemTitle(p, tr) + (where !== "" ? " — " + where : "")
+function problemHeading(p, devices, tr, fmt) {
+  var parts = [problemTitle(p, tr), problemWhere(p, devices)]
+  if (p.source) parts.unshift(p.sourceName || shortId(p.source))
+  if (p.more) parts.push(moreText(p.more, tr, fmt))
+  return parts.filter(function(part) { return part !== "" }).join(" · ")
 }
 
 // problemMeta: the message, and for another device's problem when its list
-// was made.
+// was made. What a missing recovery sheet costs (SPEC.md section 14), or that a
+// conflict leaves nothing to choose, comes before the message, which does not
+// say it.
 function problemMeta(p, nowMs, tr, fmt) {
-  var meta = p.message || ""
-  if (p.source) {
-    var when = translator(tr)("problem.reported", "reported %1").replace("%1", relativeTime(p.reported, nowMs, tr, fmt))
-    meta = meta ? meta + " · " + when : when
-  }
-  return meta
+  if (p.more) return ""
+  var t = translator(tr)
+  var parts = [p.message || ""]
+  if (p.kind === "no-recovery-sheet") parts.unshift(t("sheet.without", "Without a sheet, the copy kept by an untrusted node is lost with your devices."))
+  if (p.originalGone) parts.unshift(t("conflict.alone", "The file was deleted since: only this copy is left of it."))
+  if (p.source) parts.push(fill(t("problem.reported", "reported %1"), relativeTime(p.reported, nowMs, tr, fmt)))
+  return parts.filter(function(part) { return part !== "" }).join(" · ")
+}
+
+// deletionsArgs: applying the deletions that wait, no more than the count the
+// person was shown.
+function deletionsArgs(folderId, count) {
+  return ["confirm-deletions", folderId, "--count", String(count)]
+}
+
+// giveUpArgs: waiting no more for the node of a restoration that a problem
+// names.
+function giveUpArgs(p) {
+  return ["dismiss", p.kind, "--device", p.device]
+}
+
+// resolveArgs: the name comes last, after "--": it may begin with a dash.
+function resolveArgs(folderId, name, keep) {
+  return ["resolve", folderId, "--keep", keep, "--", String(name)]
+}
+
+// conflictChoices lists what can be kept of a conflict. Of a file that does not
+// exist any more (gone), the copy is the only version left.
+function conflictChoices(gone) {
+  var copy = { id: "conflict", glyph: GLYPHS.keepConflict, tip: "action.keepConflict" }
+  if (gone) return [copy]
+  return [
+    { id: "original", glyph: GLYPHS.keepOriginal, tip: "action.keepOriginal" },
+    copy,
+    { id: "both", glyph: GLYPHS.keepBoth, tip: "action.keepBoth" }
+  ]
 }
 
 // problemActions lists the commands that resolve a problem, each with the
 // hlekkrctl arguments, a glyph and a tooltip key. Another device's problem
-// offers dismiss only (the daemon keeps no other action for it). The
-// recovery sheet has no arguments: it is shown by a view (view), to be
-// printed, as running the command would create one nobody sees.
+// offers dismiss only (the daemon keeps no other action for it). Three have no
+// arguments, as there is more to do than run them: deletions are applied
+// after a question that says how many they are (deletionsArgs), a node is
+// given up after one that says what is lost with it (giveUpArgs), and the
+// recovery sheet is shown by a view (view), to be printed, as running the
+// command would create one nobody sees.
 function problemActions(p) {
   var out = []
   switch (p.action) {
   case "confirm-deletions":
-    out.push({ id: "confirm", args: ["confirm-deletions", p.folder], glyph: GLYPHS.confirm, tip: "action.confirmDeletions" })
+    out.push({ id: "confirm", args: null, glyph: GLYPHS.confirm, tip: "action.confirmDeletions" })
     break
   case "rescan":
     out.push({ id: "rescan", args: ["rescan", p.folder], glyph: GLYPHS.rescan, tip: "action.rescan" })
@@ -163,12 +312,15 @@ function problemActions(p) {
     out.push({ id: "rotate", args: ["rotate-key", p.folder], glyph: GLYPHS.key, tip: "action.rotateKey" })
     break
   case "resolve-conflict":
-    out.push({ id: "original", args: ["resolve", p.folder, p.name, "--keep", "original"], glyph: GLYPHS.keepOriginal, tip: "action.keepOriginal" })
-    out.push({ id: "conflict", args: ["resolve", p.folder, p.name, "--keep", "conflict"], glyph: GLYPHS.keepConflict, tip: "action.keepConflict" })
-    out.push({ id: "both", args: ["resolve", p.folder, p.name, "--keep", "both"], glyph: GLYPHS.keepBoth, tip: "action.keepBoth" })
+    out = conflictChoices(p.originalGone).map(function(c) {
+      return { id: c.id, args: resolveArgs(p.folder, p.name, c.id), glyph: c.glyph, tip: c.tip }
+    })
     break
   case "recovery-sheet":
     if (!p.source) out.push({ id: "sheet", args: null, view: "sheet", glyph: GLYPHS.sheet, tip: "action.recoverySheet" })
+    break
+  case "give-up-node":
+    if (!p.source) out.push({ id: "giveUp", args: null, glyph: GLYPHS.giveUp, tip: "action.giveUpNode" })
     break
   case "dismiss":
     var args = ["dismiss", p.kind]
@@ -221,7 +373,8 @@ function folderTitle(f) {
   return f.label || f.id
 }
 
-// folderMeta: files, size, and what remains to receive.
+// folderMeta: files, size, what remains to receive, and how many changes made
+// in a receive-only folder stay there.
 function folderMeta(f, tr, fmt) {
   var t = translator(tr)
   var n = formatter(fmt)
@@ -232,6 +385,8 @@ function folderMeta(f, tr, fmt) {
   else if ((f.needFiles || 0) + (f.needDeletions || 0) > 0)
     parts.push(t("folder.toReceive", "%1 to receive").replace("%1", n((f.needFiles || 0) + (f.needDeletions || 0))))
   else parts.push(t("folder.upToDate", "up to date"))
+  var local = f.receiveOnlyChanges || 0
+  if (local > 0) parts.push(t(local === 1 ? "folder.localChange" : "folder.localChanges", "%1 changes not sent").replace("%1", n(local)))
   if (f.type === "vault") parts.push(t("folder.vault", "encrypted vault"))
   parts.push(t("folder.files", "%1 files").replace("%1", n(f.localFiles || 0)))
   parts.push(formatBytes(f.localBytes, fmt, tr))
@@ -265,12 +420,29 @@ function deviceMeta(d, nowMs, tr, fmt) {
   if (d.connected) parts.push(t("device.connected", "connected"))
   // Seen through another device of the group (D64).
   else if (d.seenVia && d.seenVia.name)
-    parts.push(t("device.seenVia", "seen via %1 %2").replace("%1", d.seenVia.name)
-      .replace("%2", relativeTime(d.seenVia.at, nowMs, tr, fmt)))
+    parts.push(fill(t("device.seenVia", "seen via %1 %2"), d.seenVia.name, relativeTime(d.seenVia.at, nowMs, tr, fmt)))
   else parts.push(t("device.lastSeen", "seen %1").replace("%1", relativeTime(d.lastSeen, nowMs, tr, fmt)))
   parts.push(d.trust === "untrusted" ? t("device.untrusted", "untrusted") : t("device.trusted", "trusted"))
   if (d.hub) parts.push(t("device.hub", "hub"))
   return parts.join(" · ")
+}
+
+// hereOnly tells why a device removed from this one stays in the group, "" if it
+// leaves it. The group follows neither an untrusted node nor a device that it
+// has removed, but against the one that removed it (docs/CRYPTO.md section 4).
+function hereOnly(status, deviceId, tr) {
+  var t = translator(tr)
+  if (status.untrusted) return t("manager.hereOnly.node", "This computer is an untrusted node.")
+  // Without a device, the notice is of a group that this one left for another.
+  var by = status.problems.filter(function(p) { return p.kind === "self-revoked" && !p.source && p.device })
+  if (by.length === 0 || by.some(function(p) { return p.device === deviceId })) return ""
+  return t("manager.hereOnly.out", "This computer is no longer part of the group.")
+}
+
+// fileUrl is the address of a path, for the file manager. Each part is
+// encoded: "#" and "?" would otherwise end the path.
+function fileUrl(path) {
+  return "file://" + String(path || "").split("/").map(encodeURIComponent).join("/")
 }
 
 // suggestedPath: the label comes from another device, so no separator and
@@ -324,15 +496,7 @@ function contains(list, value) {
 // folderDevices lists the devices a folder is shared with, each with what
 // the daemon knows of it (null for a device no longer in the group).
 function folderDevices(folder, devices) {
-  var out = []
-  var ids = folder && Array.isArray(folder.devices) ? folder.devices : []
-  for (var i = 0; i < ids.length; i++) {
-    var d = null
-    for (var j = 0; j < (devices || []).length; j++)
-      if (devices[j].id === ids[i]) d = devices[j]
-    out.push({ id: ids[i], device: d })
-  }
-  return out
+  return list(folder && folder.devices).map(function(id) { return { id: id, device: byId(devices, id) } })
 }
 
 // shareCandidates lists the known devices a folder is not shared with yet.
@@ -381,10 +545,16 @@ function randomTail(random) {
 function addFolderArgs(path, label, type, deviceIds, tail) {
   var p = String(path || "").trim()
   var name = String(label || "").trim() || labelFromPath(p) || p
-  var args = ["folder", "add", newFolderId(name, tail), p, "--label", name]
+  var args = ["folder", "add", newFolderId(name, tail), "--label", name]
   if (contains(FOLDER_TYPES, type) && type !== "sendreceive") args.push("--type", type)
   for (var i = 0; i < (deviceIds || []).length; i++) args.push("--device", String(deviceIds[i]))
-  return args
+  return args.concat(["--", p])
+}
+
+// acceptArgs: keeping an offered folder here; its name and its devices come
+// from the offer.
+function acceptArgs(folderId, path) {
+  return ["folder", "add", folderId, "--", String(path || "").trim()]
 }
 
 // grantArgs: the trust and folders given by a pairing code or an adoption.
@@ -399,12 +569,37 @@ function pairArgs(untrusted, folderIds) {
   return ["pair"].concat(grantArgs(untrusted, folderIds))
 }
 
-// adoptArgs: adopting a device without a screen from the string it shows.
-// Only a join string is accepted: anything else would be another command.
-function adoptArgs(text, untrusted, folderIds) {
+// joinString gives the string that a device without a screen shows, out of the
+// text someone pasted, or nothing when it is not one.
+function joinString(text) {
   var s = String(text || "").trim()
-  if (!/^[a-z][a-z0-9+.-]*:\/\/join\?\S+$/i.test(s)) return null
-  return ["adopt", s].concat(grantArgs(untrusted, folderIds))
+  return /^[a-z][a-z0-9+.-]*:\/\/join\?\S+$/i.test(s) ? s : ""
+}
+
+// adoptArgs: adopting a device without a screen, whose string (joinString) is
+// given on the standard input.
+function adoptArgs(untrusted, folderIds) {
+  return ["adopt", "-"].concat(grantArgs(untrusted, folderIds))
+}
+
+// folderName is what a folder is called, as deviceName is for a device.
+function folderName(id, folders) {
+  return folderTitle(byId(folders, id) || { id: id })
+}
+
+// named says what an action is about, for its outcome to be told once its view
+// is gone: the action's label, then the folder and the device.
+function named() {
+  return Array.prototype.filter.call(arguments, function(part) { return !!part }).join(" · ")
+}
+
+// outage is the text for a command that failed without an answer of the daemon:
+// "error.daemon" when it was not there, so that nothing was done, "error.silent"
+// when it was and nobody knows. Empty for an answer, which errorText gives.
+function outage(stderr) {
+  var text = String(stderr || "").trim()
+  if (text !== "" && !/^erreur : daemon not reachable on /m.test(text)) return ""
+  return /: dial unix /.test(text) ? "error.daemon" : "error.silent"
 }
 
 // errorText keeps the useful line of a failed command ("erreur : ...").
@@ -423,15 +618,28 @@ if (typeof module !== "undefined") {
     cli: cli,
     app: app,
     parseOverview: parseOverview,
+    restarted: restarted,
     barState: barState,
     barGlyph: barGlyph,
     problemCount: problemCount,
     hasErrors: hasErrors,
+    clean: clean,
+    unmarked: unmarked,
+    byId: byId,
+    deviceTitle: deviceTitle,
     deviceName: deviceName,
     problemTitle: problemTitle,
+    PROBLEMS_SHOWN: PROBLEMS_SHOWN,
+    shownProblems: shownProblems,
+    firstOf: firstOf,
+    moreText: moreText,
     problemWhere: problemWhere,
     problemHeading: problemHeading,
     problemMeta: problemMeta,
+    resolveArgs: resolveArgs,
+    deletionsArgs: deletionsArgs,
+    giveUpArgs: giveUpArgs,
+    conflictChoices: conflictChoices,
     problemActions: problemActions,
     sheetLayout: sheetLayout,
     formatBytes: formatBytes,
@@ -440,6 +648,8 @@ if (typeof module !== "undefined") {
     folderMeta: folderMeta,
     relativeTime: relativeTime,
     deviceMeta: deviceMeta,
+    hereOnly: hereOnly,
+    fileUrl: fileUrl,
     suggestedPath: suggestedPath,
     parseOffer: parseOffer,
     remainingSeconds: remainingSeconds,
@@ -452,8 +662,13 @@ if (typeof module !== "undefined") {
     newFolderId: newFolderId,
     randomTail: randomTail,
     addFolderArgs: addFolderArgs,
+    acceptArgs: acceptArgs,
     pairArgs: pairArgs,
+    joinString: joinString,
     adoptArgs: adoptArgs,
+    folderName: folderName,
+    named: named,
+    outage: outage,
     errorText: errorText
   }
 }

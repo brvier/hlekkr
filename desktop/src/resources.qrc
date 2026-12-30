@@ -3,6 +3,7 @@
         <file>Main.qml</file>
         <file>Glyph.qml</file>
         <file>QrCode.qml</file>
+        <file>Submission.qml</file>
         <file>Icons.js</file>
         <file>Requests.js</file>
         <file>Notices.js</file>

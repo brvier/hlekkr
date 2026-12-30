@@ -2,6 +2,7 @@ package pairing
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -25,6 +26,15 @@ func newID(t testing.TB) *identity.Identity {
 	return id
 }
 
+func mustPayload(t testing.TB, p Payload) string {
+	t.Helper()
+	s, err := p.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
 func TestPayloadRoundTrip(t *testing.T) {
 	id := newID(t)
 	tok := bytes.Repeat([]byte{7}, TokenSize)
@@ -32,7 +42,7 @@ func TestPayloadRoundTrip(t *testing.T) {
 		{Kind: KindPair, ID: id.ID, Token: tok, Addresses: []string{"192.168.1.10:22100", "[fe80::1%eth0]:22100"}, Hubs: []string{"home.example.net:22100"}},
 		{Kind: KindJoin, ID: id.ID, Token: tok},
 	} {
-		s := p.String()
+		s := mustPayload(t, p)
 		if !strings.HasPrefix(s, "hlekkr://"+string(p.Kind)+"?") {
 			t.Fatalf("unexpected form %s", s)
 		}
@@ -49,7 +59,7 @@ func TestPayloadRoundTrip(t *testing.T) {
 
 func TestPayloadRejects(t *testing.T) {
 	id := newID(t)
-	good := Payload{Kind: KindPair, ID: id.ID, Token: bytes.Repeat([]byte{1}, TokenSize), Addresses: []string{"10.0.0.1:1"}}.String()
+	good := mustPayload(t, Payload{Kind: KindPair, ID: id.ID, Token: bytes.Repeat([]byte{1}, TokenSize), Addresses: []string{"10.0.0.1:1"}})
 	cases := map[string]string{
 		"scheme":  strings.Replace(good, "hlekkr://", "https://", 1),
 		"kind":    strings.Replace(good, "://pair", "://steal", 1),
@@ -62,6 +72,36 @@ func TestPayloadRejects(t *testing.T) {
 		if _, err := Parse(s); err == nil {
 			t.Errorf("%s: accepted %s", name, s)
 		}
+	}
+}
+
+func TestValidAddress(t *testing.T) {
+	for _, address := range []string{"192.168.1.10:22100", "[fe80::1%eth0]:22100", "home.example.net:22100", "host:00080",
+		"hub.example.net:https", "host:kerberos_master"} {
+		if err := ValidAddress(address); err != nil {
+			t.Errorf("valid address %q rejected: %v", address, err)
+		}
+	}
+	for _, address := range []string{"host:a.b", "a,b:80", "host:0", "host:65536", "host:80\n", "host: 80", "host:+80", "host:-80", "host:"} {
+		if err := ValidAddress(address); err == nil {
+			t.Errorf("invalid address %q accepted", address)
+		}
+	}
+}
+
+func TestPayloadValidateRejectsOversized(t *testing.T) {
+	p := Payload{Kind: KindPair, ID: newID(t).ID, Token: bytes.Repeat([]byte{1}, TokenSize), Addresses: make([]string, maxAddresses)}
+	for i := range p.Addresses {
+		p.Addresses[i] = strings.Repeat("a", 240) + ":80"
+	}
+	if err := p.Validate(); err == nil {
+		t.Fatal("oversized payload accepted by Validate")
+	}
+	if _, err := p.Marshal(); err == nil {
+		t.Fatal("oversized payload accepted by Marshal")
+	}
+	if _, err := Parse(p.encode()); err == nil {
+		t.Fatal("oversized payload accepted by Parse")
 	}
 }
 
@@ -79,18 +119,19 @@ func TestTokens(t *testing.T) {
 	if !tk.Active() {
 		t.Fatal("not active")
 	}
-	if _, _, ok := tk.Redeem(bytes.Repeat([]byte{0}, TokenSize)); ok {
+	dev := identity.DeviceID{1}
+	if _, _, ok := tk.Redeem(bytes.Repeat([]byte{0}, TokenSize), dev); ok {
 		t.Fatal("wrong token accepted")
 	}
-	kind, g, ok := tk.Redeem(a)
+	kind, g, ok := tk.Redeem(a, dev)
 	if !ok || kind != KindPair || g.Trust != "untrusted" || g.Folders[0] != "docs" {
 		t.Fatalf("redeem: %v %+v %v", kind, g, ok)
 	}
-	if _, _, ok := tk.Redeem(a); ok {
+	if _, _, ok := tk.Redeem(a, dev); ok {
 		t.Fatal("token used twice")
 	}
 	now = now.Add(TokenTTL)
-	if _, _, ok := tk.Redeem(b); ok {
+	if _, _, ok := tk.Redeem(b, dev); ok {
 		t.Fatal("expired token accepted")
 	}
 	if tk.Active() {
@@ -268,8 +309,10 @@ func TestPostdatedAnnouncementDoesNotBlockRevocation(t *testing.T) {
 	if v := eval(announce(t, evil, evil, pb.TrustLevel_TRUSTED, now.Add(10*365*24*time.Hour))); v != Postdated {
 		t.Fatalf("announcement dated in ten years: %v", v)
 	}
-	if v := eval(mustRevoke(t, evil, a.ID, now.Add(MaxClockSkew+time.Hour))); v != Postdated {
-		t.Fatalf("revocation dated beyond the tolerance: %v", v)
+	// A revocation counts whatever its date: this clock may be the one that
+	// is wrong.
+	if v := eval(mustRevoke(t, a, newID(t).ID, now.Add(10*365*24*time.Hour))); v != Accepted {
+		t.Fatalf("revocation dated in ten years: %v", v)
 	}
 	// Within the tolerance it is recorded, by the revoker as well.
 	ahead := announce(t, evil, evil, pb.TrustLevel_TRUSTED, now.Add(MaxClockSkew))
@@ -469,8 +512,8 @@ func mustRevoke(t testing.TB, issuer *identity.Identity, subject identity.Device
 
 func TestQRDecodes(t *testing.T) {
 	id := newID(t)
-	text := Payload{Kind: KindPair, ID: id.ID, Token: bytes.Repeat([]byte{9}, TokenSize),
-		Addresses: []string{"192.168.1.10:22100", "[2001:db8:1:2:3:4:5:6]:22100"}}.String()
+	text := mustPayload(t, Payload{Kind: KindPair, ID: id.ID, Token: bytes.Repeat([]byte{9}, TokenSize),
+		Addresses: []string{"192.168.1.10:22100", "[2001:db8:1:2:3:4:5:6]:22100"}})
 	q, err := EncodeQR(text)
 	if err != nil {
 		t.Fatal(err)
@@ -510,17 +553,129 @@ func TestQRDecodes(t *testing.T) {
 	}
 }
 
+func TestGroupUnmarshalRejectsBadSignature(t *testing.T) {
+	issuer, subject := newID(t), newID(t)
+	g := NewGroup(KeysOf(issuer))
+	st, err := Announce(issuer, AnnounceInfo{Keys: KeysOf(subject), Trust: pb.TrustLevel_TRUSTED}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.Record(st)
+	raw, err := g.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved stored
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Statements) != 1 || len(saved.Statements[0].Ed) == 0 {
+		t.Fatalf("unexpected stored statements: %+v", saved.Statements)
+	}
+	saved.Statements[0].Ed[0] ^= 1
+	tampered, err := json.Marshal(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded := NewGroup(KeysOf(issuer))
+	if err := reloaded.Unmarshal(tampered); err == nil {
+		t.Fatal("registry with a bad statement signature loaded")
+	}
+	if reloaded.Announcement(subject.ID) != nil {
+		t.Fatal("statement with a bad signature was recorded")
+	}
+}
+
+// A registry read from disk keeps what is correctly signed, whoever signed
+// it: an issuer that is untrusted or unknown since does not count any more,
+// but the devices it revoked stay out and those it brought back stay in.
+func TestGroupRevalidateKeepsSignedStatements(t *testing.T) {
+	me, trusted, untrusted, unknown := newID(t), newID(t), newID(t), newID(t)
+	now := time.Unix(1_700_000_000, 0)
+	g := NewGroup(KeysOf(me))
+	stray := newID(t)
+	g.AddKeys(KeysOf(stray)) // nothing recorded is about it
+	var out, back []*identity.Identity
+	for _, issuer := range []*identity.Identity{trusted, untrusted, unknown} {
+		g.AddKeys(KeysOf(issuer))
+		x, y := newID(t), newID(t)
+		out, back = append(out, x), append(back, y)
+		g.Record(announce(t, me, x, pb.TrustLevel_TRUSTED, now))
+		g.Record(mustRevoke(t, issuer, x.ID, now))
+		rev := mustRevoke(t, trusted, y.ID, now)
+		g.Record(rev)
+		g.Record(reintroduce(t, issuer, y, now.Add(MaxClockSkew+time.Hour), rev))
+	}
+	raw, err := g.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded := NewGroup(KeysOf(me))
+	if err := reloaded.Unmarshal(raw); err != nil {
+		t.Fatal(err)
+	}
+	trust := trustMap{trusted.ID: true, untrusted.ID: false}
+	for range 2 {
+		if _, err := reloaded.Revalidate(trust.fn); err != nil {
+			t.Fatal(err)
+		}
+		for i, issuer := range []string{"trusted", "untrusted", "unknown"} {
+			if !reloaded.Revoked(out[i].ID) {
+				t.Errorf("%s issuer: the device it revoked is back", issuer)
+			}
+			if reloaded.Revoked(back[i].ID) || reloaded.Announcement(back[i].ID) == nil {
+				t.Errorf("%s issuer: the device it brought back is out", issuer)
+			}
+		}
+	}
+	for name, id := range map[string]identity.DeviceID{"trusted": trusted.ID, "untrusted": untrusted.ID, "unknown": unknown.ID, "revoked": out[2].ID} {
+		if _, ok := reloaded.Keys(id); !ok {
+			t.Errorf("the keys of the %s device are gone", name)
+		}
+	}
+	if _, ok := reloaded.Keys(stray.ID); ok {
+		t.Error("keys that nothing needs are kept")
+	}
+	// This device states again what the lost issuers had, and that is all
+	// a newcomer needs.
+	made, err := reloaded.TakeOver(me, identity.DeviceID{}, now)
+	if err != nil || len(made) != 2 {
+		t.Fatalf("%d revocations taken over, want those of the untrusted and the unknown issuer: %v", len(made), err)
+	}
+}
+
+func TestGroupRevalidateRejectsBadSignature(t *testing.T) {
+	me, issuer, subject := newID(t), newID(t), newID(t)
+	g := NewGroup(KeysOf(me))
+	g.AddKeys(KeysOf(issuer))
+	st := announce(t, issuer, subject, pb.TrustLevel_TRUSTED, time.Unix(1_700_000_000, 0))
+	st.Signed.SigEd25519[0] ^= 1
+	g.Record(st)
+	changed, err := g.Revalidate(trustMap{issuer.ID: true}.fn)
+	if err == nil {
+		t.Fatal("bad signature was accepted during revalidation")
+	}
+	if !changed || g.Announcement(subject.ID) != nil {
+		t.Fatal("badly signed announcement remains in the registry")
+	}
+}
+
 func FuzzParsePayload(f *testing.F) {
 	id, _ := identity.Generate()
-	f.Add(Payload{Kind: KindPair, ID: id.ID, Token: make([]byte, TokenSize), Addresses: []string{"1.2.3.4:5"}}.String())
+	seed, _ := (Payload{Kind: KindPair, ID: id.ID, Token: make([]byte, TokenSize), Addresses: []string{"1.2.3.4:5"}}).Marshal()
+	f.Add(seed)
 	f.Add("hlekkr://join?id=&token=")
 	f.Fuzz(func(t *testing.T, s string) {
 		p, err := Parse(s)
 		if err != nil {
 			return
 		}
-		if _, err := Parse(p.String()); err != nil {
-			t.Fatalf("re-parse of %q: %v", p.String(), err)
+		encoded, err := p.Marshal()
+		if err != nil {
+			t.Fatalf("marshal of parsed payload: %v", err)
+		}
+		if _, err := Parse(encoded); err != nil {
+			t.Fatalf("re-parse of %q: %v", encoded, err)
 		}
 	})
 }

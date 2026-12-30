@@ -1,11 +1,14 @@
-// Package fr holds the French labels of the API's machine-readable values,
-// shared by the command-line client and the daemon's desktop notifications.
+// Package fr holds the French labels of the API's machine-readable values and
+// the texts shared by the command-line client, the terminal interface and the
+// daemon's desktop notifications.
 package fr
 
 import (
 	"fmt"
+	"slices"
 
 	"hlekkr/core/brand"
+	"hlekkr/core/node"
 )
 
 // States of the device, folders and problems.
@@ -18,6 +21,7 @@ var State = map[string]string{
 // Problem kinds (SPEC.md §11).
 var Problem = map[string]string{
 	"root-missing":          "racine absente (disque non monté ?)",
+	"no-file-access":        "accès aux fichiers retiré",
 	"folder-error":          "dossier en erreur",
 	"mass-deletion":         "suppression massive en attente de confirmation",
 	"file-error":            "fichier en erreur",
@@ -36,20 +40,100 @@ var Problem = map[string]string{
 	"vault-key-retired":     "clé de dossier refusée par un nœud non fiable",
 	"vault-unreadable":      "entrées d'un nœud non fiable illisibles ici",
 	"no-recovery-sheet":     "fiche de secours à imprimer",
+	"sheet-not-received":    "fiche de secours pas encore reçue par un nœud",
 	"restore-pending":       "restauration en attente d'un nœud",
 	"mobile-data-cap":       "plafond mensuel de données mobiles atteint",
+	"watch-unavailable":     "surveillance des fichiers indisponible",
+	"share-one-sided":       "dossier partagé d'un seul côté",
+	"folder-in-clear":       "dossier resté en clair sur un nœud non fiable",
+	"vault-purge-blocked":   "ancienne clé encore ouverte sur un nœud non fiable",
+	"config-missing":        "configuration disparue, plus rien n'est synchronisé",
+	"config-changed":        "configuration modifiée à la main, redémarrage nécessaire",
+	"config-invalid":        "réglage inutilisable dans la configuration",
+	"new-identity":          "nouvelle identité, appareils à appairer de nouveau",
+	"state-unreadable":      "fichier d'état illisible, mis de côté",
+	"save-failed":           "fichier impossible à enregistrer",
+	"revocation-conflict":   "deux appareils se sont révoqués l'un l'autre",
+	"revocation-kept":       "révocation maintenue après le retrait de son auteur",
+	"clock-skew":            "horloge décalée",
+	"trust-mismatch":        "niveau de confiance différent selon les appareils",
+	"folder-key-missing":    "clé du dossier manquante",
 	"problems-truncated":    "autres problèmes, non transmis",
 }
 
-// Action is the command that resolves a problem; %[1]s is the folder,
-// %[2]s the file name, %[3]s the device, %[4]s the problem kind.
-var Action = map[string]string{
-	"confirm-deletions": brand.CLIName + " confirm-deletions %[1]s",
-	"rescan":            brand.CLIName + " rescan %[1]s",
-	"rotate-key":        brand.CLIName + " rotate-key %[1]s",
-	"resolve-conflict":  brand.CLIName + " resolve %[1]s '%[2]s' --keep original|conflict|both",
-	"dismiss":           brand.CLIName + " dismiss %[4]s",
-	"recovery-sheet":    brand.CLIName + " recovery-sheet > fiche.txt, puis imprimez-la et effacez le fichier",
+// NotSent tells, next to the state of a receive-only folder, how many changes
+// made in it stay there: it has all that the others have, and is not the same
+// as theirs. LocalChanges says it in a sentence.
+func NotSent(changes int) string {
+	if changes > 1 {
+		return fmt.Sprintf("%d changements non envoyés", changes)
+	}
+	return fmt.Sprintf("%d changement non envoyé", changes)
+}
+
+func LocalChanges(changes int) string {
+	if changes > 1 {
+		return fmt.Sprintf("%d changements faits ici ne sont pas envoyés (réception seule)", changes)
+	}
+	return fmt.Sprintf("%d changement fait ici n'est pas envoyé (réception seule)", changes)
+}
+
+// HereOnly tells why a device removed from this one stays in the group, "" if it
+// leaves it. The group follows neither an untrusted node nor a device that it
+// has removed, but against the one that removed it (docs/CRYPTO.md §4).
+func HereOnly(st node.Status, device string) string {
+	if st.Untrusted {
+		return "Cet ordinateur est un nœud non fiable : un appareil se retire du groupe depuis un appareil de confiance."
+	}
+	// Without a device, the notice is of a group that this one left for another.
+	var by []string
+	for _, p := range st.Problems {
+		if p.Kind == "self-revoked" && p.Source == "" && p.Device != "" {
+			by = append(by, p.Device)
+		}
+	}
+	if len(by) == 0 || slices.Contains(by, device) {
+		return ""
+	}
+	return "Cet ordinateur ne fait plus partie du groupe : un appareil retiré d'ici y reste."
+}
+
+// NoSheet is what a recovery sheet is for (SPEC.md §14), said wherever one is
+// asked for or shown.
+const NoSheet = "Sans elle, si vous perdez tous vos appareils de confiance, la copie gardée par un nœud non fiable est illisible pour toujours."
+
+// SheetUnreceived is said of a sheet that was just made when none of its nodes
+// is connected (node.RecoverySheet).
+const SheetUnreceived = "Aucun de ces nœuds n'est connecté : la fiche n'ouvrira rien tant que l'un d'eux n'aura pas revu cet appareil."
+
+// GiveUpNode is what it costs to wait no more for a node of a restoration
+// (the action give-up-node), said before that is done.
+const GiveUpNode = "Les fichiers que lui seul garde ne reviendront pas : il faudra présenter de nouveau la fiche de secours."
+
+// OlderDaemon is said instead of a request that an older daemon would take for
+// something else (node.APIVersion).
+const OlderDaemon = "Le démon en cours est plus ancien que cette commande : redémarrez-le, puis recommencez."
+
+// RestartDaemon is said of a daemon that is not of the version of this program,
+// "" for one that is: an update leaves it running.
+func RestartDaemon(version string) string {
+	if version == "" || version == brand.Version || brand.Version == "dev" {
+		return ""
+	}
+	return brand.CLIName + " " + brand.Version + " : redémarrer le démon"
+}
+
+// SheetEnd is the line below a recovery sheet: none of its characters can
+// belong to the sheet, whose text ends there even in a copy of the whole
+// screen (vault.DecodeSheet).
+const SheetEnd = "----------------------------------------"
+
+// RestoreWarning says what is to be known of the recovery sheet that has just
+// been used (node.RestoreResult).
+var RestoreWarning = map[string]string{
+	"sheet-corrected": "un caractère mal recopié de la fiche a été retrouvé et corrigé.",
+	"sheet-unchecked": "cette fiche, faite par une version plus ancienne, n'a pas de somme de contrôle : une erreur de copie y passe inaperçue. " +
+		"Si des fichiers n'arrivent pas, comparez le texte à la fiche imprimée.",
 }
 
 // Event types worth a sentence.
@@ -61,6 +145,7 @@ var Event = map[string]string{
 	"untrusted-statement":    "déclaration d'un nœud non fiable ignorée",
 	"folder-offered":         "dossier proposé",
 	"folder-offer-ignored":   "dossier proposé ignoré",
+	"share-one-sided":        "dossier partagé d'un seul côté",
 	"conflict":               "conflit",
 	"conflict-resolved":      "conflit résolu",
 	"key-rotation-needed":    "clé de dossier à renouveler",
@@ -71,6 +156,7 @@ var Event = map[string]string{
 	"ddns-failed":            "mise à jour du DNS dynamique en échec",
 	"vault-tampered":         "altération détectée sur un nœud non fiable",
 	"vault-block-corrupt":    "bloc chiffré abîmé sur le disque de ce nœud",
+	"vault-block-repaired":   "blocs chiffrés abîmés reçus de nouveau",
 	"vault-unreadable":       "entrées scellées avec une clé absente ici",
 	"vault-entry-refused":    "entrées refusées par le coffre",
 	"vault-purged":           "anciennes clés oubliées par le coffre",
@@ -80,6 +166,7 @@ var Event = map[string]string{
 	"restore-started":        "restauration commencée",
 	"device-restored":        "appareil restauré depuis une fiche de secours",
 	"remote-problems":        "problèmes signalés par un autre appareil",
+	"events-lost":            "événements manquants",
 }
 
 // Label returns m[k], or k itself.

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -20,7 +21,7 @@ import (
 
 	"hlekkr/core/engine"
 	"hlekkr/core/identity"
-	"hlekkr/core/index"
+	"hlekkr/core/protocol"
 	"hlekkr/core/protocol/pb"
 	"hlekkr/core/vault"
 )
@@ -40,7 +41,8 @@ func (t Trust) String() string {
 	return "trusted"
 }
 
-// ParseTrust parses the configuration spelling.
+// ParseTrust parses the configuration spelling. What it cannot read is never
+// taken for the level that gives access.
 func ParseTrust(s string) (Trust, error) {
 	switch s {
 	case "", "trusted":
@@ -48,7 +50,7 @@ func ParseTrust(s string) (Trust, error) {
 	case "untrusted":
 		return Untrusted, nil
 	}
-	return 0, fmt.Errorf("unknown trust level %q", s)
+	return Untrusted, fmt.Errorf("unknown trust level %q", s)
 }
 
 // Device is a known peer.
@@ -75,7 +77,9 @@ type PeerConn interface {
 	DeviceID() identity.DeviceID
 	// Send queues a message. It may block for backpressure.
 	Send(*pb.Message) error
-	// RequestBlock sends a block request and waits for its response.
+	// RequestBlock sends a block request and waits for its response, or
+	// until ctx ends (the folder is stopped or paused). It does not wait
+	// for a device that went silent.
 	RequestBlock(ctx context.Context, req *pb.BlockRequest) (*pb.BlockResponse, error)
 	Close(reason string)
 	// RemoteAddr describes the transport address, for the API.
@@ -129,9 +133,39 @@ type Hooks struct {
 	// RecoveryRecords receives the recovery records a peer knows.
 	RecoveryRecords func(from identity.DeviceID, records []*pb.RecoveryRecord)
 	// Records returns the recovery records to include in every cluster
-	// configuration.
-	Records func() []*pb.RecoveryRecord
+	// configuration sent to a device.
+	Records func(to identity.DeviceID) []*pb.RecoveryRecord
+	// PurgeAsked is called on an untrusted node before it forgets the keys
+	// that a device names. After an error, it forgets none.
+	PurgeAsked func(from identity.DeviceID, vp *pb.VaultPurge) error
+	// Shares returns every folder of this device, with the devices it shares
+	// each one with, whether the folder is open or not (default: those
+	// registered here).
+	Shares func() map[string][]identity.DeviceID
 }
+
+// Unannounced lists the files of a folder that could not be announced to
+// another device it is shared with, by name: an entry too large for a message,
+// or a content that cannot be read to be sealed. The first ones only.
+func (m *Model) Unannounced(folder string) []engine.FileError {
+	m.mu.Lock()
+	f := m.folders[folder]
+	m.mu.Unlock()
+	if f == nil || f.eng == nil {
+		return nil
+	}
+	list, err := f.eng.DB().Unsent(f.spec.Devices, maxUnannounced)
+	if err != nil {
+		m.log.Warn("entries not sent", "folder", folder, "err", err)
+	}
+	var out []engine.FileError
+	for _, u := range list {
+		out = append(out, engine.FileError{Name: u.Name, Message: u.Reason, Time: u.Since})
+	}
+	return out
+}
+
+const maxUnannounced = 1000
 
 type folder struct {
 	spec  FolderSpec
@@ -142,25 +176,73 @@ type folder struct {
 	held bool
 	// limit: files larger than this are neither pulled nor served for now
 	// (0: no limit, limits.go).
-	limit int64
+	limit  int64
+	noting sync.Mutex // see noteShare
+	// For untrusted nodes (sealed.go). sealing is held while files are read
+	// to be sealed; unknown: a node asked for a block that is not recorded
+	// here; searched: the key for which the files were then gone through.
+	sealing  sync.Mutex
+	unknown  bool
+	searched []byte
 }
 
+// peer is a connected device.
 type peer struct {
-	conn       PeerConn
-	since      time.Time
-	ccReceived bool
-	// lastCC is the peer's latest cluster configuration, replayed when a
-	// folder it shares is added here afterwards.
-	lastCC *pb.ClusterConfig
-	// shared folders, with the last local sequence sent in this session
-	sent   map[string]uint64
-	sendMu sync.Mutex // serializes index sending to this peer
-	// resend: folders for which the next cluster configuration asks the
-	// peer (an untrusted node) for its whole index again.
-	resend map[string]bool
-	// purged: folders whose purge was asked of the peer (an untrusted
-	// node) in this session.
-	purged map[string]bool
+	conn  PeerConn
+	since time.Time
+
+	// listed: the folders of its last cluster configuration, nil before the
+	// first one. shared: every folder it says it shares with this device,
+	// those it cannot exchange for now included; nil when it does not say
+	// (0.14.4 and before).
+	listed map[string]*listing
+	shared map[string]bool
+
+	// told: the folders of the last configuration sent to it, with their
+	// index IDs. order holds back the updates of an index while a
+	// configuration goes.
+	told  map[string]string
+	order sync.Mutex
+	// due: a configuration is to be sent; configuring: a goroutine is at it.
+	due, configuring bool
+	// resend: folders for which the next configuration asks the peer for its
+	// index again; asked: those for which it was asked, until an update that
+	// follows what is known arrives.
+	resend, asked map[string]bool
+	// ignored: the last number of the updates that were not taken, because
+	// the folder was not here or because of unrecorded (follows).
+	ignored map[string]uint64
+	// unrecorded: why the updates of a folder are left aside for now
+	// (unrecorded.go).
+	unrecorded map[string]error
+
+	// words: what is broadcast and not sent to it yet; talking: a goroutine
+	// is at it (Broadcast).
+	words   []*pb.Message
+	talking bool
+
+	// sent: how far the index of each folder was sent, for those it takes;
+	// starts counts the times one was started. sending: the folders whose
+	// index is being sent, true when there may be more by now.
+	sent    map[string]position
+	starts  int
+	sending map[string]bool
+
+	// With an untrusted node (sealed.go), per folder: when what could not be
+	// sent was last tried again, what was last checked for a purge, and when
+	// its index was last read again for the conflicts it holds.
+	retried map[string]time.Time
+	checked map[string]string
+	reread  map[string]time.Time
+}
+
+func newPeer(c PeerConn, now time.Time) *peer {
+	return &peer{
+		conn: c, since: now,
+		resend: map[string]bool{}, asked: map[string]bool{}, ignored: map[string]uint64{}, unrecorded: map[string]error{},
+		told: map[string]string{}, sent: map[string]position{}, sending: map[string]bool{},
+		retried: map[string]time.Time{}, checked: map[string]string{}, reread: map[string]time.Time{},
+	}
 }
 
 // Model is the state of one device.
@@ -175,7 +257,10 @@ type Model struct {
 	devices map[identity.DeviceID]*Device
 	folders map[string]*folder
 	peers   map[identity.DeviceID]*peer
+	left    map[identity.DeviceID]*peer // see lastSaid
 	seen    map[identity.DeviceID]time.Time
+	// receiving: see lockReceiving.
+	receiving map[identity.DeviceID]*sync.Mutex
 	// offered: folders peers list that are not configured here, ignored
 	// ones included (kept to accept them later with the right devices).
 	offered map[string]OfferedFolder
@@ -240,21 +325,30 @@ func New(me identity.DeviceID, name string, now func() time.Time, hooks Hooks, l
 		hooks.RecoveryRecords = func(identity.DeviceID, []*pb.RecoveryRecord) {}
 	}
 	if hooks.Records == nil {
-		hooks.Records = func() []*pb.RecoveryRecord { return nil }
+		hooks.Records = func(identity.DeviceID) []*pb.RecoveryRecord { return nil }
+	}
+	if hooks.PurgeAsked == nil {
+		hooks.PurgeAsked = func(identity.DeviceID, *pb.VaultPurge) error { return nil }
 	}
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	return &Model{
+	m := &Model{
 		me: me, name: name, now: now, hooks: hooks, log: log,
-		devices: map[identity.DeviceID]*Device{},
-		folders: map[string]*folder{},
-		peers:   map[identity.DeviceID]*peer{},
-		seen:    map[identity.DeviceID]time.Time{},
-		offered: map[string]OfferedFolder{},
-		ignored: map[string]bool{},
-		vstats:  map[string]map[identity.DeviceID]*VaultPeer{},
+		devices:   map[identity.DeviceID]*Device{},
+		folders:   map[string]*folder{},
+		peers:     map[identity.DeviceID]*peer{},
+		left:      map[identity.DeviceID]*peer{},
+		seen:      map[identity.DeviceID]time.Time{},
+		receiving: map[identity.DeviceID]*sync.Mutex{},
+		offered:   map[string]OfferedFolder{},
+		ignored:   map[string]bool{},
+		vstats:    map[string]map[identity.DeviceID]*VaultPeer{},
 	}
+	if hooks.Shares == nil {
+		m.hooks.Shares = m.registered
+	}
+	return m
 }
 
 // ID returns this device's ID.
@@ -286,15 +380,11 @@ func (m *Model) RemoveDevice(id identity.DeviceID) {
 	m.mu.Lock()
 	p := m.peers[id]
 	delete(m.devices, id)
-	var engines []*engine.Folder
-	var vaults []*vault.Folder
+	delete(m.left, id)
+	var folders []*folder
 	for fid, f := range m.folders {
-		f.spec.Devices = slices.DeleteFunc(f.spec.Devices, func(d identity.DeviceID) bool { return d == id })
-		if f.vault != nil {
-			vaults = append(vaults, f.vault)
-		} else {
-			engines = append(engines, f.eng)
-		}
+		f.spec.Devices = slices.DeleteFunc(slices.Clone(f.spec.Devices), func(d identity.DeviceID) bool { return d == id })
+		folders = append(folders, f)
 		delete(m.vstats[fid], id)
 	}
 	m.withdrawOffersLocked(id, nil)
@@ -302,11 +392,26 @@ func (m *Model) RemoveDevice(id identity.DeviceID) {
 	if p != nil {
 		p.conn.Close("device removed")
 	}
-	for _, e := range engines {
-		e.DropRemote(id)
+	// An update being recorded comes first; none is taken from now on.
+	defer m.lockReceiving(id)()
+	for _, f := range folders {
+		m.forget(f, id)
 	}
-	for _, v := range vaults {
-		v.Store().DropRemote(id)
+}
+
+// forget drops what a device that a folder is not shared with announced of
+// it: with nobody to give it, it would stay needed for good.
+func (m *Model) forget(f *folder, dev identity.DeviceID) {
+	err := f.dropRemote(dev)
+	if err == nil && f.eng != nil {
+		// It may come back with another trust, under which what it said of
+		// the folder would mean something else.
+		f.noting.Lock()
+		err = f.eng.DB().SetMeta(shareMeta(dev), nil)
+		f.noting.Unlock()
+	}
+	if err != nil {
+		m.log.Error("forget the index of a device", "folder", f.spec.Engine.ID, "device", dev.Short(), "err", err)
 	}
 }
 
@@ -411,36 +516,57 @@ func (m *Model) AddVault(spec FolderSpec, v *vault.Folder) {
 }
 
 func (m *Model) addFolder(f *folder) {
-	spec := f.spec
-	m.mu.Lock()
-	m.folders[spec.Engine.ID] = f
-	delete(m.offered, spec.Engine.ID)
-	var conns []*peer
-	for _, d := range spec.Devices {
-		if p, ok := m.peers[d]; ok {
-			conns = append(conns, p)
-		}
+	id := f.spec.Engine.ID
+	devices, err := f.index().RemoteDevices()
+	if err != nil {
+		m.log.Error("devices of the index", "folder", id, "err", err)
 	}
-	m.mu.Unlock()
-	m.startExchange(conns)
-}
-
-// startExchange opens a folder's exchange with peers already connected:
-// they learn about it through a new cluster configuration; if a peer
-// already offered it, sending our index starts now from what its last
-// configuration said it has.
-func (m *Model) startExchange(conns []*peer) {
-	for _, p := range conns {
-		m.sendClusterConfig(p.conn)
-		m.mu.Lock()
-		cc := p.lastCC
-		m.mu.Unlock()
-		if cc != nil {
-			if err := m.processClusterConfig(p.conn, cc, true); err != nil {
-				m.log.Warn("replay cluster config", "device", p.conn.DeviceID().Short(), "err", err)
+	forget := func(devices []identity.DeviceID) {
+		for _, d := range devices {
+			if !slices.Contains(f.spec.Devices, d) {
+				m.forget(f, d)
 			}
 		}
 	}
+	forget(devices)
+	forget(m.saying(f))
+	m.mu.Lock()
+	for d, p := range m.left {
+		if !slices.Contains(f.spec.Devices, d) {
+			delete(p.told, id) // shared with it again, it has yet to answer (OneSided)
+		}
+	}
+	m.folders[id] = f
+	delete(m.offered, id)
+	peers := m.resumeLocked(f)
+	m.mu.Unlock()
+	for _, p := range peers {
+		m.noteShare(p, f)
+	}
+	m.configure(peers...)
+}
+
+// connected lists the connected devices a folder is shared with (m.mu held).
+func (m *Model) connected(f *folder) []*peer {
+	var out []*peer
+	for _, d := range f.spec.Devices {
+		if p := m.peers[d]; p != nil {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// resumeLocked starts, or starts again, the exchange of a folder with the
+// connected devices, which are to be configured next: they send again what
+// came while the folder was not here, and get what they were not sent.
+func (m *Model) resumeLocked(f *folder) []*peer {
+	peers := m.connected(f)
+	for _, p := range peers {
+		delete(p.told, f.spec.Engine.ID)
+		m.askLocked(p, f.spec.Engine.ID)
+	}
+	return peers
 }
 
 // SetHeld stops or resumes every exchange of a folder (network policy).
@@ -454,22 +580,12 @@ func (m *Model) SetHeld(folderID string, held bool) {
 		return
 	}
 	f.held = held
-	var conns []*peer
-	for _, d := range f.spec.Devices {
-		if p, ok := m.peers[d]; ok {
-			conns = append(conns, p)
-		}
+	peers := m.connected(f)
+	if !held {
+		m.resumeLocked(f)
 	}
 	m.mu.Unlock()
-	if held {
-		for _, p := range conns {
-			m.sendClusterConfig(p.conn)
-		}
-		return
-	}
-	m.startExchange(conns)
-	// Sessions that had started before the hold resume where they were.
-	m.LocalIndexChanged(folderID)
+	m.configure(peers...)
 }
 
 // Held reports whether a folder is held by the network policy.
@@ -498,34 +614,49 @@ func (m *Model) SharingPeers(folderID string) []identity.DeviceID {
 }
 
 // sharingLocked reports whether a connected device shares a folder with
-// us in its latest cluster configuration (m.mu held).
+// us in its latest cluster configuration, in the form that goes with its
+// trust: nothing is exchanged otherwise (m.mu held).
 func (m *Model) sharingLocked(d identity.DeviceID, folderID string) bool {
-	p, ok := m.peers[d]
-	if !ok {
+	p, dev := m.peers[d], m.devices[d]
+	if p == nil || dev == nil {
 		return false
 	}
-	_, ok = p.sent[folderID]
-	return ok
+	l := p.listed[folderID]
+	return l != nil && !otherForm(l.Type, dev.Trust)
 }
 
-// RemoveFolder unregisters a folder. The caller closes its database.
+// RemoveFolder unregisters a folder. The caller closes its database. Unless
+// it is about to start again, the devices that share it offer it from now on.
 func (m *Model) RemoveFolder(id string) {
 	m.mu.Lock()
-	f := m.folders[id]
+	var peers []*peer
+	if f := m.folders[id]; f != nil {
+		peers = m.connected(f)
+	}
 	delete(m.folders, id)
-	var conns []*peer
-	if f != nil {
-		for _, d := range f.spec.Devices {
-			if p, ok := m.peers[d]; ok {
-				delete(p.sent, id)
-				conns = append(conns, p)
-			}
-		}
-	}
 	m.mu.Unlock()
-	for _, p := range conns {
-		m.sendClusterConfig(p.conn)
+	m.configure(peers...)
+	if _, stays := m.hooks.Shares()[id]; stays {
+		return
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	d, ok := m.offererLocked(id, m.me)
+	if _, known := m.offered[id]; ok && !known && m.folders[id] == nil {
+		m.offered[id] = OfferedFolder{ID: id, Label: m.peers[d].listed[id].label, Device: d.String(), Time: m.now()}
+	}
+}
+
+// registered lists the folders registered here, with the devices they are
+// shared with.
+func (m *Model) registered() map[string][]identity.DeviceID {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := map[string][]identity.DeviceID{}
+	for id, f := range m.folders {
+		out[id] = f.spec.Devices
+	}
+	return out
 }
 
 // Folder returns a folder's engine (not for a vault).
@@ -609,9 +740,9 @@ func (m *Model) SetIgnoredOffers(ids []string) {
 // withdrawOffersLocked forgets the offers device d made of folders it no
 // longer lists (still; nil: none). Another trusted peer that still lists
 // one takes the offer over.
-func (m *Model) withdrawOffersLocked(d identity.DeviceID, still map[string]bool) {
+func (m *Model) withdrawOffersLocked(d identity.DeviceID, still map[string]*listing) {
 	for fid, o := range m.offered {
-		if o.Device != d.String() || still[fid] {
+		if o.Device != d.String() || still[fid] != nil {
 			continue
 		}
 		if other, ok := m.offererLocked(fid, d); ok {
@@ -624,22 +755,19 @@ func (m *Model) withdrawOffersLocked(d identity.DeviceID, still map[string]bool)
 }
 
 // offererLocked finds a connected trusted peer, other than except, whose
-// last cluster configuration lists folder.
-func (m *Model) offererLocked(folder string, except identity.DeviceID) (identity.DeviceID, bool) {
+// last cluster configuration lists folder: the one with the lowest ID.
+func (m *Model) offererLocked(folder string, except identity.DeviceID) (id identity.DeviceID, ok bool) {
 	for pid, p := range m.peers {
-		if pid == except || p.lastCC == nil {
-			continue
-		}
-		if d := m.devices[pid]; d == nil || d.Trust != Trusted {
-			continue
-		}
-		for _, cf := range p.lastCC.Folders {
-			if cf.Id == folder {
-				return pid, true
-			}
+		if pid != except && p.listed[folder] != nil && m.isTrusted(pid) && (!ok || bytes.Compare(pid[:], id[:]) < 0) {
+			id, ok = pid, true
 		}
 	}
-	return identity.DeviceID{}, false
+	return id, ok
+}
+
+func (m *Model) isTrusted(id identity.DeviceID) bool {
+	d := m.devices[id]
+	return d != nil && d.Trust == Trusted
 }
 
 // linkKind is what a folder exchanges with a device.
@@ -680,6 +808,9 @@ func (m *Model) EngineEvent(e engine.Event) {
 	if e.Type == engine.EventItemSynced {
 		return // too chatty for the event stream
 	}
+	if e.Type == engine.EventFileError {
+		m.log.Warn("file in error", "folder", e.Folder, "name", e.Name, "err", e.Message)
+	}
 	m.publish(Event{Type: string(e.Type), Time: e.Time, Folder: e.Folder, Name: e.Name, Message: e.Message, Count: e.Count})
 }
 
@@ -687,20 +818,15 @@ func (m *Model) EngineEvent(e engine.Event) {
 // connected peer sharing it.
 func (m *Model) LocalIndexChanged(folderID string) {
 	m.mu.Lock()
-	f, ok := m.folders[folderID]
-	var targets []*peer
-	if ok {
-		for _, d := range f.spec.Devices {
-			if p, ok := m.peers[d]; ok && p.ccReceived {
-				if _, shared := p.sent[folderID]; shared && m.linkOf(f, d) != linkNone {
-					targets = append(targets, p)
-				}
-			}
-		}
+	var peers []*peer
+	if f := m.folders[folderID]; f != nil {
+		peers = m.connected(f)
 	}
 	m.mu.Unlock()
-	for _, p := range targets {
-		m.hooks.Async(func() { m.sendIndex(p, folderID) })
+	for _, p := range peers {
+		if _, _, _, ok := m.sending(p, folderID); ok {
+			m.hooks.Async(func() { m.sendIndex(p, folderID) })
+		}
 	}
 }
 
@@ -721,11 +847,12 @@ func (m *Model) OnConnected(c PeerConn) bool {
 		m.mu.Unlock()
 		return false
 	}
-	m.peers[id] = &peer{conn: c, since: m.now(), sent: map[string]uint64{}, resend: map[string]bool{}, purged: map[string]bool{}}
+	p := newPeer(c, m.now())
+	m.peers[id] = p
 	m.seen[id] = m.now()
 	m.mu.Unlock()
 	m.publish(Event{Type: "device-connected", Device: id.String(), Message: c.RemoteAddr()})
-	m.sendClusterConfig(c)
+	m.configure(p)
 	return true
 }
 
@@ -739,6 +866,9 @@ func (m *Model) OnDisconnected(c PeerConn, reason error) {
 		return
 	}
 	delete(m.peers, id)
+	if p.listed != nil {
+		m.left[id] = &peer{listed: p.listed, shared: p.shared, told: p.told}
+	}
 	m.seen[id] = m.now()
 	m.mu.Unlock()
 	msg := ""
@@ -746,100 +876,6 @@ func (m *Model) OnDisconnected(c PeerConn, reason error) {
 		msg = reason.Error()
 	}
 	m.publish(Event{Type: "device-disconnected", Device: id.String(), Message: msg})
-}
-
-func (m *Model) sendClusterConfig(c PeerConn) {
-	id := c.DeviceID()
-	m.mu.Lock()
-	cc := &pb.ClusterConfig{DeviceName: m.name}
-	type fl struct {
-		id string
-		f  *folder
-	}
-	var list []fl
-	resend := map[string]bool{}
-	for fid, f := range m.folders {
-		if m.linkOf(f, id) != linkNone {
-			list = append(list, fl{fid, f})
-		}
-	}
-	if p := m.peers[id]; p != nil && p.conn == c {
-		for fid := range p.resend {
-			resend[fid] = true
-		}
-		clear(p.resend)
-	}
-	m.mu.Unlock()
-	slices.SortFunc(list, func(a, b fl) int { return bytes.Compare([]byte(a.id), []byte(b.id)) })
-	for _, x := range list {
-		cf, err := m.clusterFolder(id, x.id, x.f)
-		if err != nil {
-			m.log.Error("remote state", "folder", x.id, "err", err)
-			continue
-		}
-		if resend[x.id] {
-			cf.Resend, cf.PeerMaxSequence = true, 0
-		}
-		cc.Folders = append(cc.Folders, cf)
-	}
-	cc.Statements = m.hooks.GroupStatements()
-	cc.Recovery = m.hooks.Records()
-	cc.Addresses, cc.Hub = m.hooks.Advertise()
-	if err := c.Send(&pb.Message{Body: &pb.Message_ClusterConfig{ClusterConfig: cc}}); err != nil {
-		m.log.Debug("send cluster config", "device", id.Short(), "err", err)
-	}
-}
-
-// clusterFolder describes a folder for a peer. An untrusted node gets no
-// label, no device list and no key, and sees an index ID tied to the
-// current key.
-func (m *Model) clusterFolder(to identity.DeviceID, id string, f *folder) (*pb.ClusterFolder, error) {
-	cf := &pb.ClusterFolder{Id: id, Type: folderTypeToPB(f.spec.Engine.Type)}
-	if f.vault != nil {
-		st := f.vault.Store()
-		peerIdx, peerSeq, err := st.RemoteState(to)
-		if err != nil {
-			return nil, err
-		}
-		retired, err := st.Retired()
-		if err != nil {
-			return nil, err
-		}
-		cf.IndexId, cf.PeerIndexId, cf.PeerMaxSequence, cf.RetiredKeys = st.IndexID(), peerIdx, peerSeq, retired
-		return cf, nil
-	}
-	db := f.eng.DB()
-	peerIdx, peerSeq, err := db.RemoteState(to)
-	if err != nil {
-		return nil, err
-	}
-	cf.PeerIndexId, cf.PeerMaxSequence = peerIdx, peerSeq
-	m.mu.Lock()
-	lk := m.linkOf(f, to)
-	cf.MaxFileSize = uint64(max(f.limit, 0))
-	m.mu.Unlock()
-	if lk == linkSealed {
-		cf.IndexId = m.sealedIndexID(f)
-		return cf, nil
-	}
-	cf.IndexId = db.IndexID()
-	cf.Label = f.spec.Engine.Label
-	cf.Keys, cf.KeyGeneration = m.hooks.KeysFor(to, id)
-	for _, d := range f.spec.Devices {
-		cf.Devices = append(cf.Devices, bytes.Clone(d[:]))
-	}
-	return cf, nil
-}
-
-// indexIDOf is the index ID a peer knows this folder by.
-func (m *Model) indexIDOf(f *folder, lk linkKind) []byte {
-	switch {
-	case f.vault != nil:
-		return f.vault.Store().IndexID()
-	case lk == linkSealed:
-		return m.sealedIndexID(f)
-	}
-	return f.eng.DB().IndexID()
 }
 
 func folderTypeToPB(t engine.FolderType) pb.FolderType {
@@ -877,233 +913,129 @@ func (m *Model) OnMessage(c PeerConn, msg *pb.Message) error {
 	case *pb.Message_Ping, *pb.Message_Close:
 		return nil
 	case *pb.Message_PairRequest:
-		// A device we already know tries to pair: it reads our cluster
-		// configuration as "already paired" (docs/CRYPTO.md §5).
+		// The node answers it (docs/CRYPTO.md §5): nothing here is about it.
 		return nil
 	default:
 		return fmt.Errorf("unexpected message %T", msg.Body)
 	}
 }
 
-func (m *Model) handleClusterConfig(c PeerConn, cc *pb.ClusterConfig) error {
-	return m.processClusterConfig(c, cc, false)
-}
-
-// processClusterConfig applies a peer's cluster configuration. A replay
-// (folder added after the configuration was received) skips the statements:
-// they were handled when the configuration arrived, and the replay may run
-// while they are being applied.
-func (m *Model) processClusterConfig(c PeerConn, cc *pb.ClusterConfig, replay bool) error {
-	id := c.DeviceID()
-	m.mu.Lock()
-	p, ok := m.peers[id]
-	if !ok || p.conn != c {
-		m.mu.Unlock()
-		return errors.New("cluster config from an unregistered session")
-	}
-	if d := m.devices[id]; d != nil && cc.DeviceName != "" && d.Name == "" {
-		d.Name = cc.DeviceName
-	}
-	type start struct {
-		folder string
-		seq    uint64
-	}
-	type keys struct {
-		folder string
-		keys   []*pb.FolderKey
-		gen    uint32
-	}
-	var starts []start
-	var received []keys
-	var drops []func() error
-	var offers []string
-	var relaxed []string // started folders whose size limit was lifted or raised
-	peerTrusted := m.devices[id] != nil && m.devices[id].Trust == Trusted
-	remoteFolders := map[string]bool{}
-	for _, cf := range cc.Folders {
-		remoteFolders[cf.Id] = true
-		f, ok := m.folders[cf.Id]
-		lk := linkNone
-		if ok {
-			lk = m.linkOf(f, id)
-		}
-		if lk == linkNone {
-			offers = append(offers, cf.Id)
-		}
-		if !ok {
-			// A folder offered by an untrusted node is not offered to the
-			// user: its keys only ever come from trusted devices.
-			if _, known := m.offered[cf.Id]; !known && peerTrusted {
-				m.offered[cf.Id] = OfferedFolder{ID: cf.Id, Label: cf.Label, Device: id.String(), Time: m.now()}
-				if !m.ignored[cf.Id] {
-					defer m.publish(Event{Type: "folder-offered", Folder: cf.Id, Device: id.String(), Message: cf.Label})
-				}
-			}
-			continue
-		}
-		if lk == linkNone {
-			continue
-		}
-		if lk == linkPlain && len(cf.Keys) > 0 {
-			received = append(received, keys{cf.Id, cf.Keys, cf.KeyGeneration})
-		}
-		if lk == linkSealed && f.vault == nil {
-			m.vaultPeer(cf.Id, id).Retired = slices.Clone(cf.RetiredKeys)
-		}
-		if _, started := p.sent[cf.Id]; started && !cf.Resend {
-			if old := m.peerLimitLocked(id, cf.Id); old > 0 && (cf.MaxFileSize == 0 || int64(min(cf.MaxFileSize, 1<<62)) > old) {
-				relaxed = append(relaxed, cf.Id)
-			}
-			continue
-		}
-		// The peer reset its index: forget what it announced before.
-		if f.vault != nil {
-			st := f.vault.Store()
-			if storedIdx, _, err := st.RemoteState(id); err == nil && storedIdx != nil && !bytes.Equal(storedIdx, cf.IndexId) {
-				drops = append(drops, func() error { return st.DropRemote(id) })
-			}
-		} else if storedIdx, _, err := f.eng.DB().RemoteState(id); err == nil && storedIdx != nil && !bytes.Equal(storedIdx, cf.IndexId) {
-			eng := f.eng
-			drops = append(drops, func() error { return eng.ResetRemote(id) })
-		}
-		seq := cf.PeerMaxSequence
-		if !bytes.Equal(cf.PeerIndexId, m.indexIDOf(f, lk)) {
-			seq = 0
-		}
-		starts = append(starts, start{cf.Id, seq})
-	}
-	// Folders the peer no longer shares with us.
-	for fid := range p.sent {
-		if !remoteFolders[fid] {
-			delete(p.sent, fid)
-		}
-	}
-	// Nor offers: a folder stopped there is no longer proposed here.
-	m.withdrawOffersLocked(id, remoteFolders)
-	p.ccReceived = true
-	p.lastCC = cc
-	for _, s := range starts {
-		p.sent[s.folder] = s.seq
-	}
-	m.mu.Unlock()
-	if len(cc.Statements) > 0 && !replay {
-		m.hooks.Statements(id, cc.Statements)
-	}
-	if !replay {
-		m.hooks.Advertised(id, cc.Addresses, cc.Hub)
-		if len(cc.Recovery) > 0 {
-			m.hooks.RecoveryRecords(id, cc.Recovery)
-		}
-	}
-	for _, k := range received {
-		m.hooks.FolderKeys(id, k.folder, k.keys, k.gen)
-	}
-	for _, drop := range drops {
-		if err := drop(); err != nil {
-			return err
-		}
-	}
-	if !replay {
-		for _, fid := range offers {
-			m.hooks.FolderOffered(id, fid)
-		}
-	}
-	for _, fid := range relaxed {
-		m.hooks.FolderNeedsPull(fid)
-	}
-	for _, s := range starts {
-		folderID := s.folder
-		m.hooks.Async(func() { m.sendIndex(p, folderID) })
-		// The peer shares the folder (again): needs left without a source,
-		// already in the index, can be served now rather than at the next
-		// retry (the peer resends nothing it already announced).
-		m.hooks.FolderNeedsPull(folderID)
-	}
-	return nil
-}
-
-// indexBatch and indexBatchBytes bound the entries per IndexUpdate message.
+// indexBatch and indexBatchBytes bound the entries per IndexUpdate message:
+// up to version 0.14.4, a device gives up on a message that takes more than
+// two minutes to go through.
 const (
 	indexBatch      = 1000
-	indexBatchBytes = 4 << 20
+	indexBatchBytes = 1 << 20
 )
 
-func (m *Model) sendIndex(p *peer, folderID string) {
-	p.sendMu.Lock()
-	defer p.sendMu.Unlock()
-	m.mu.Lock()
-	f, ok := m.folders[folderID]
-	lk := linkNone
-	if ok {
-		lk = m.linkOf(f, p.conn.DeviceID())
-	}
-	m.mu.Unlock()
-	switch {
-	case lk == linkSealed && f.vault != nil:
-		m.sendVaultIndex(p, folderID)
-		return
-	case lk == linkSealed:
-		m.sendSealedIndex(p, folderID)
-		return
-	case lk == linkNone:
-		return
-	}
+// sendPlainIndex sends local entries to a trusted device.
+func (m *Model) sendPlainIndex(p *peer, folderID string) {
+	dev := p.conn.DeviceID()
+	skipped := false
 	for {
-		m.mu.Lock()
-		f, ok := m.folders[folderID]
-		from, shared := p.sent[folderID]
-		cur, live := m.peers[p.conn.DeviceID()]
-		m.mu.Unlock()
-		if !ok || !shared || !live || cur != p || f.eng == nil {
+		f, _, at, ok := m.sending(p, folderID)
+		if !ok {
 			return
 		}
-		files, err := f.eng.DB().LocalSince(from, indexBatch)
+		files, err := f.eng.DB().LocalSince(at.sent, indexBatch)
 		if err != nil {
-			m.log.Error("read local index", "folder", folderID, "err", err)
+			m.notRead(f, err)
 			return
 		}
 		if len(files) == 0 {
-			return
+			break
 		}
-		// Keep each message well below the frame limit: an entry for a
-		// large file carries one hash per MiB.
-		size := 0
-		for i, fi := range files {
-			size += proto.Size(fi)
-			if i > 0 && size > indexBatchBytes {
-				files = files[:i]
-				break
+		batch, last := m.plainBatch(f, dev, files)
+		reached := at.reached
+		if len(batch) > 0 {
+			if err := m.sendUpdate(p, folderID, at.index, &pb.Message{Body: &pb.Message_IndexUpdate{IndexUpdate: &pb.IndexUpdate{
+				Folder: folderID, IndexId: []byte(at.index), Files: batch, PrevSequence: proto.Uint64(reached),
+			}}}); err != nil {
+				return
 			}
+			reached = batch[len(batch)-1].Sequence
 		}
-		msg := &pb.Message{Body: &pb.Message_IndexUpdate{IndexUpdate: &pb.IndexUpdate{
-			Folder: folderID, IndexId: f.eng.DB().IndexID(), Files: files,
-		}}}
-		if err := p.conn.Send(msg); err != nil {
-			return
-		}
-		m.activity.Add(1)
-		m.mu.Lock()
-		if p.sent[folderID] == from {
-			p.sent[folderID] = files[len(files)-1].Sequence
-		}
-		m.mu.Unlock()
+		skipped = skipped || reached < last
+		m.sentUpTo(p, folderID, at, last, reached)
+	}
+	if skipped {
+		// The peer waits for the end of the index that was announced to it,
+		// which will not come: it learns the real one.
+		m.configure(p)
 	}
 }
 
-func (m *Model) handleIndexUpdate(c PeerConn, iu *pb.IndexUpdate) error {
-	id := c.DeviceID()
+// notRead reports that an index could not be read to be sent, unless the
+// folder was stopped meanwhile.
+func (m *Model) notRead(f *folder, err error) {
+	id := f.spec.Engine.ID
 	m.mu.Lock()
-	f, ok := m.folders[iu.Folder]
-	shared := ok && m.linkOf(f, id) == linkPlain
+	stopped := m.folders[id] != f
 	m.mu.Unlock()
-	if !shared {
-		// Not an error: the folder may have just been removed here.
+	if !stopped {
+		m.log.Error("read local index", "folder", id, "err", err)
+	}
+}
+
+// maxPlainEntry bounds the entry of one file: with the rest of its message,
+// it has to fit in a frame.
+const maxPlainEntry = protocol.MaxMessageSize - 1<<10
+
+// plainBatch takes the first of the given entries, as many as one message
+// carries: an entry for a large file carries one hash per MiB. It returns
+// the sequence number up to which they were dealt with. An entry that fits
+// in no message is recorded as not sent and does not hold back the others.
+func (m *Model) plainBatch(f *folder, dev identity.DeviceID, files []*pb.FileInfo) (batch []*pb.FileInfo, last uint64) {
+	unsent := m.newUnsentNotes(f, dev)
+	size := 0
+	for _, fi := range files {
+		n := proto.Size(fi)
+		if len(batch) > 0 && size+n > indexBatchBytes {
+			break
+		}
+		last = fi.Sequence
+		if n > maxPlainEntry {
+			unsent.note(fi.Name, "not sent to the other devices: the file is too large for one index entry")
+			continue
+		}
+		unsent.note(fi.Name, "")
+		batch = append(batch, fi)
+		size += n
+	}
+	return batch, last
+}
+
+// unsentNotes records which entries could not be sent to a device, writing
+// only what changes.
+type unsentNotes struct {
+	m     *Model
+	f     *folder
+	dev   identity.DeviceID
+	known map[string]string
+}
+
+func (m *Model) newUnsentNotes(f *folder, dev identity.DeviceID) *unsentNotes {
+	u := &unsentNotes{m: m, f: f, dev: dev, known: map[string]string{}}
+	list, err := f.eng.DB().UnsentTo(dev)
+	if err != nil {
+		m.notRead(f, err)
+	}
+	for _, e := range list {
+		u.known[e.Name] = e.Reason
+	}
+	return u
+}
+
+func (u *unsentNotes) note(name, reason string) error {
+	if u.known[name] == reason {
 		return nil
 	}
-	if err := f.eng.ApplyRemote(id, iu.IndexId, iu.Files); err != nil {
+	err := u.f.eng.DB().SetUnsent(u.dev, name, reason, u.m.now())
+	if err != nil {
+		u.m.log.Error("record entry not sent", "folder", u.f.spec.Engine.ID, "err", err)
 		return err
 	}
-	m.hooks.FolderNeedsPull(iu.Folder)
+	u.known[name] = reason
 	return nil
 }
 
@@ -1144,6 +1076,9 @@ func (m *Model) HandleBlockRequest(from identity.DeviceID, req *pb.BlockRequest)
 		}
 	}
 	data, err := f.eng.ReadBlock(req.Name, req.Offset, req.Size, req.Hash)
+	if errors.Is(err, engine.ErrOutdated) {
+		m.hooks.FolderNeedsPull(req.Folder) // which starts with the scan it needs
+	}
 	if err != nil {
 		resp.Error = pb.BlockError_BLOCK_NOT_FOUND
 		return resp
@@ -1153,43 +1088,64 @@ func (m *Model) HandleBlockRequest(from identity.DeviceID, req *pb.BlockRequest)
 	return resp
 }
 
-// Broadcast sends a message to every connected peer except one.
+// Broadcast sends a message to every connected peer except one. Each peer gets
+// what is broadcast in the order of the calls: a revocation comes before the
+// announcement that lifts it, which would be refused otherwise.
 func (m *Model) Broadcast(msg *pb.Message, except identity.DeviceID) {
 	m.mu.Lock()
-	var conns []PeerConn
+	var idle []*peer
 	for id, p := range m.peers {
-		if id != except {
-			conns = append(conns, p.conn)
+		if id == except {
+			continue
+		}
+		p.words = append(p.words, msg)
+		if !p.talking {
+			p.talking = true
+			idle = append(idle, p)
 		}
 	}
 	m.mu.Unlock()
-	for _, c := range conns {
+	for _, p := range idle {
 		m.hooks.Async(func() {
-			if err := c.Send(msg); err != nil {
-				m.log.Debug("broadcast", "device", c.DeviceID().Short(), "err", err)
+			for msg := m.nextWord(p); msg != nil; msg = m.nextWord(p) {
+				if err := p.conn.Send(msg); err != nil {
+					m.log.Debug("broadcast", "device", p.conn.DeviceID().Short(), "err", err)
+				}
 			}
 		})
 	}
+}
+
+// nextWord takes the next message broadcast to a peer, nil if there is none.
+func (m *Model) nextWord(p *peer) *pb.Message {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(p.words) == 0 {
+		p.talking = false
+		return nil
+	}
+	msg := p.words[0]
+	p.words = p.words[1:]
+	return msg
 }
 
 // ResendClusterConfig sends a fresh cluster configuration to every connected
 // peer (folder keys or statements changed).
 func (m *Model) ResendClusterConfig() {
 	m.mu.Lock()
-	var conns []PeerConn
-	for _, p := range m.peers {
-		conns = append(conns, p.conn)
-	}
+	peers := slices.Collect(maps.Values(m.peers))
 	m.mu.Unlock()
-	for _, c := range conns {
-		m.hooks.Async(func() { m.sendClusterConfig(c) })
-	}
+	slices.SortFunc(peers, func(a, b *peer) int {
+		x, y := a.conn.DeviceID(), b.conn.DeviceID()
+		return bytes.Compare(x[:], y[:])
+	})
+	m.configure(peers...)
 }
 
 // ---------------------------------------------------------------- blocks
 
 // Fetch implements engine.BlockSource over the connected peers.
-func (m *Model) Fetch(devices []identity.DeviceID, folder, name string, off int64, size uint32, hash []byte) ([]byte, error) {
+func (m *Model) Fetch(ctx context.Context, devices []identity.DeviceID, folder, name string, off int64, size uint32, hash []byte) ([]byte, error) {
 	m.mu.Lock()
 	var trusted, nodes []fetcher
 	f := m.folders[folder]
@@ -1203,7 +1159,7 @@ func (m *Model) Fetch(devices []identity.DeviceID, folder, name string, off int6
 		switch m.linkOf(f, d) {
 		case linkPlain:
 			trusted = append(trusted, func() ([]byte, bool, bool) {
-				resp, err := requestBlock(c, req)
+				resp, err := c.RequestBlock(ctx, req)
 				if err != nil {
 					return nil, false, false
 				}
@@ -1212,13 +1168,16 @@ func (m *Model) Fetch(devices []identity.DeviceID, folder, name string, off int6
 		case linkSealed:
 			// Untrusted nodes come last: a trusted device serves plaintext
 			// without decryption, and a node may withhold data.
-			nodes = append(nodes, func() ([]byte, bool, bool) { return m.fetchFromNode(c, f, name, off, size, hash) })
+			nodes = append(nodes, func() ([]byte, bool, bool) { return m.fetchFromNode(ctx, c, f, name, off, size, hash) })
 		}
 	}
 	m.mu.Unlock()
-	if data, ok := fetchRetrying(append(trusted, nodes...)); ok {
+	if data, ok := fetchRetrying(ctx, append(trusted, nodes...)); ok {
 		m.activity.Add(1)
 		return data, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err // stopped, not without a source
 	}
 	return nil, engine.ErrNoSource
 }
@@ -1227,16 +1186,10 @@ func (m *Model) Fetch(devices []identity.DeviceID, folder, name string, off int6
 // and whether it succeeded.
 type fetcher func() (data []byte, busy, ok bool)
 
-func requestBlock(c PeerConn, req *pb.BlockRequest) (*pb.BlockResponse, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	return c.RequestBlock(ctx, req)
-}
-
 // fetchRetrying tries every source in order; a busy source is retried a few
 // times with a growing pause, any other failure moves on to the next.
-func fetchRetrying(sources []fetcher) ([]byte, bool) {
-	for attempt := 0; attempt < 5 && len(sources) > 0; attempt++ {
+func fetchRetrying(ctx context.Context, sources []fetcher) ([]byte, bool) {
+	for attempt := 0; attempt < 5 && len(sources) > 0 && ctx.Err() == nil; attempt++ {
 		busy := false
 		for _, s := range sources {
 			data, b, ok := s()
@@ -1248,34 +1201,32 @@ func fetchRetrying(sources []fetcher) ([]byte, bool) {
 		if !busy {
 			break
 		}
-		time.Sleep(time.Duration(attempt+1) * 200 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Duration(attempt+1) * 200 * time.Millisecond):
+		}
 	}
 	return nil, false
 }
 
 // ---------------------------------------------------------------- helpers
 
-// NeedSources reports, for a folder, the devices whose entries are needed and
-// which of them are disconnected; used for "waiting for an absent device".
-//
-// It runs on every status read: while every device of the folder is
-// connected (a sync in progress) it reads nothing, and otherwise reads the
-// entries of the absent devices in one query.
-func (m *Model) NeedSources(folderID string) (waiting map[identity.DeviceID]int, err error) {
+// NeedSources counts, for the devices of a folder that exchange nothing with
+// this one now, the needed items that they have; for those that exchange
+// files only up to a size for now (a phone on mobile data), the larger ones.
+// Used for "waiting for an absent device".
+func (m *Model) NeedSources(folderID string) (map[identity.DeviceID]int, error) {
 	m.mu.Lock()
 	f, ok := m.folders[folderID]
-	var absent []identity.DeviceID
-	// limited: connected devices that exchange files only up to a size
-	// for now (a phone on mobile data): absent for the larger ones.
-	limited := map[identity.DeviceID]int64{}
+	absent := map[identity.DeviceID]int64{} // and the limit of those that have one
 	if ok {
 		// A connected device that does not share the folder for now
 		// (network policy) is as absent as a disconnected one.
 		for _, d := range f.spec.Devices {
 			if !m.sharingLocked(d, folderID) {
-				absent = append(absent, d)
+				absent[d] = 0
 			} else if l := m.peerLimitLocked(d, folderID); l > 0 {
-				absent, limited[d] = append(absent, d), l
+				absent[d] = l
 			}
 		}
 	}
@@ -1283,26 +1234,20 @@ func (m *Model) NeedSources(folderID string) (waiting map[identity.DeviceID]int,
 	if !ok {
 		return nil, fmt.Errorf("unknown folder %s", folderID)
 	}
-	waiting = map[identity.DeviceID]int{}
-	if len(absent) == 0 || f.eng == nil {
+	waiting := map[identity.DeviceID]int{}
+	if f.eng == nil {
 		return waiting, nil
 	}
-	needed, err := f.eng.DB().NeededFrom(absent)
-	if err != nil {
-		return nil, err
-	}
-	for _, n := range needed {
-		for _, r := range n.Remotes {
-			if l, ok := limited[r.Device]; ok && r.File.Size <= l {
-				continue
-			}
-			if n.Local == nil {
-				waiting[r.Device]++
-				continue
-			}
-			if c := index.Compare(r.File.Version, n.Local.Version); c == index.Greater || c == index.Concurrent {
-				waiting[r.Device]++
-			}
+	for d, limit := range absent {
+		within, beyond, err := f.eng.DB().NeedsFrom(d, limit)
+		if err != nil {
+			return nil, err
+		}
+		if limit > 0 {
+			within = 0
+		}
+		if n := within + beyond; n > 0 {
+			waiting[d] = n
 		}
 	}
 	return waiting, nil

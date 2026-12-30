@@ -70,9 +70,10 @@ message PairRequest {
   string device_name = 2;
   repeated string addresses = 3;
   bool hub = 4;
-  // "join" direction only: the redeemer is the group member. Trust granted
-  // to the token's creator, and statements describing the group, including
-  // the member's announcement of the creator.
+  // "join" direction: the redeemer is the group member. Trust granted to the
+  // token's creator, and statements describing the group, including the
+  // member's announcement of the creator. "pair" direction: no trust, and the
+  // statements about a removal of the redeemer, if any.
   TrustLevel trust = 5;
   repeated SignedStatement statements = 6;
 }
@@ -82,7 +83,9 @@ message PairResponse {
   // Trust granted to the redeeming device, decided by the token's creator.
   TrustLevel trust = 2;
   // Signed statements describing the group: every known member, including an
-  // announcement of the redeeming device by the token's creator.
+  // announcement of the redeeming device by the token's creator. With a
+  // refusal, that of a creator that its group removed. "join" direction: the
+  // statements about a removal of the creator, if any.
   repeated SignedStatement statements = 3;
   string device_name = 4;
   repeated string addresses = 5;
@@ -114,9 +117,14 @@ message StatementBody {
   repeated string addresses = 9;
   int64 issued_at = 10; // Unix seconds
   bytes nonce = 11;
-  // Announcements: SHA-256 of the body of each revocation of the subject
-  // this announcement overrides (docs/CRYPTO.md §4).
+  // SHA-256 of the body of each recorded revocation of the subject that this
+  // statement overrides (announcement) or takes over (revocation), see
+  // docs/CRYPTO.md §4.
   repeated bytes supersedes = 12;
+  // What the statement carries on from earlier ones, same form: revocations
+  // lifted before (announcement), decisions that are only repeated
+  // (revocation). Unknown to versions up to 0.14.4.
+  repeated bytes restates = 13;
 }
 
 message DeviceAnnounce {
@@ -158,13 +166,19 @@ message ClusterFolder {
   uint32 key_generation = 9;
   // Sent by an untrusted node: key IDs it no longer accepts (§6.6).
   repeated bytes retired_keys = 10;
-  // The sender asks for the recipient's whole index again, from
-  // peer_max_sequence (it can now read entries it could not, §6.6).
+  // The sender asks for the recipient's index again, from
+  // peer_max_sequence: it missed an update, or can now read entries it could
+  // not (§6.6).
   bool resend = 11;
   // For now the sender neither serves nor requests files larger than this
   // (a phone on mobile data, SPEC.md §10); 0: no limit. The recipient does
   // not request them from the sender, and counts it as absent for them.
   uint64 max_file_size = 12;
+  // The highest sequence number among the entries the sender will send for
+  // this folder: the recipient has its whole index once it received every
+  // update up to it. Absent from a device that does not say (0.14.4 and
+  // before), and from what a trusted device says to an untrusted node.
+  optional uint64 max_sequence = 13;
 }
 
 message ClusterConfig {
@@ -177,6 +191,14 @@ message ClusterConfig {
   repeated SignedStatement statements = 5;
   // Public records of the recovery sheets known to the sender (§6.7).
   repeated RecoveryRecord recovery = 6;
+  // Every folder the sender shares with the recipient, those that it does not
+  // exchange for now included (network policy, folder that does not open).
+  // Absent from a device that does not say (0.14.4 and before).
+  FolderList shared = 7;
+}
+
+message FolderList {
+  repeated string ids = 1;
 }
 
 // ---------------------------------------------------------------- index
@@ -188,7 +210,7 @@ enum FileType {
 }
 
 message Counter {
-  uint64 id = 1; // short device ID (first 8 bytes of the DeviceID)
+  uint64 id = 1; // names a device and its index (docs/CRYPTO.md §1); a short device ID up to 0.14.4
   uint64 value = 2;
 }
 
@@ -228,6 +250,11 @@ message IndexUpdate {
   string folder = 1;
   bytes index_id = 2;
   repeated FileInfo files = 3;
+  // The sequence number of the last entry sent before this update, or the
+  // one the recipient asked to resume from: a recipient that did not get that
+  // far missed an update. Absent from a device that does not say (0.14.4 and
+  // before).
+  optional uint64 prev_sequence = 4;
 }
 
 // ---------------------------------------------------------- sealed index
@@ -255,19 +282,39 @@ message SealedFile {
   uint64 sequence = 3; // sender's sequence number, outside the envelope
 }
 
+// WithdrawnFile names a file that the sender may have announced and does not
+// offer any more (docs/CRYPTO.md §6.4).
+message WithdrawnFile {
+  bytes file_id = 1;
+  uint64 sequence = 2; // of the entry that is not for the others
+}
+
 message SealedIndexUpdate {
   string folder = 1;
   bytes index_id = 2;
   repeated SealedFile files = 3;
+  // As in IndexUpdate.
+  optional uint64 prev_sequence = 4;
+  // From a trusted device: the node expects nothing more of these files from
+  // it, and keeps what it has.
+  repeated WithdrawnFile withdrawn = 5;
 }
 
-// Asks an untrusted node to forget every entry sealed with another key than
-// keep_key_id whose generation is at most the given one, and to refuse such
-// keys from then on (docs/CRYPTO.md §6.6).
+// Asks an untrusted node to forget the entries sealed with some older keys,
+// and to refuse those keys from then on (docs/CRYPTO.md §6.6).
 message VaultPurge {
   string folder = 1;
+  // The current key of the sender.
   uint32 generation = 2;
   bytes keep_key_id = 3;
+  // The keys whose every entry the sender opened and found again under
+  // keep_key_id: only those are forgotten. Empty from a device that does not
+  // say (0.14.4 and before): the request is then refused.
+  repeated bytes forget_key_ids = 4;
+  // The sequence number up to which the sender read the node's index, and
+  // that index: a key that sealed anything later is not forgotten.
+  uint64 max_sequence = 5;
+  bytes index_id = 6;
 }
 
 // ---------------------------------------------------------------- problems
@@ -278,11 +325,15 @@ message VaultPurge {
 message ProblemReport {
   // The device whose problems these are (32 bytes).
   bytes device = 1;
-  // When it listed them, in Unix nanoseconds of its clock.
+  // When it listed them, in Unix nanoseconds of its clock; after its list
+  // before that one all the same when the clock was set back.
   int64 generated = 2;
   repeated Problem problems = 3;
   // The last contact of device with each other device it knows (D64).
   repeated Contact contacts = 4;
+  // The clock of device when it sends the list itself, in Unix nanoseconds.
+  // Absent from a relayed list, and from a version up to 0.14.4.
+  int64 clock = 5;
 }
 
 // Contact says when the device of a ProblemReport last was in contact with
@@ -306,6 +357,8 @@ message Problem {
   int64 since = 7;
   // A notice: the device forgets it when asked (DismissProblems).
   bool dismissable = 8;
+  // When this one sums up others that were left out of the list: how many.
+  uint32 more = 9;
 }
 
 // DismissProblems asks target to forget its notices of a kind, and of a
@@ -327,6 +380,17 @@ message RecoveryRecord {
   bytes mldsa_public = 2;
   int64 created_ns = 3;
   repeated CoveredKey keys = 4;
+  // The untrusted nodes printed on the sheet (32 bytes each). Empty from a
+  // device that does not say (0.14.4 and before).
+  repeated bytes nodes = 5;
+  // Those that are known to have this record: they would accept the sheet.
+  // Absent from a device that does not say (0.14.4 and before), and from what
+  // is sent to an untrusted node.
+  DeviceList held_by = 6;
+}
+
+message DeviceList {
+  repeated bytes ids = 1; // 32 bytes each
 }
 
 message CoveredKey {
@@ -340,6 +404,10 @@ message RecoverySheet {
   repeated SheetFolder folders = 2;
   repeated SheetNode nodes = 3;
   int64 created_ns = 4;
+  // First 8 bytes of the SHA-256 of the serialized sheet before this field,
+  // which is always written last: a mistyped sheet is recognized. Absent
+  // from the sheets printed by 0.14.4 and before.
+  bytes check = 5;
 }
 
 message SheetFolder {

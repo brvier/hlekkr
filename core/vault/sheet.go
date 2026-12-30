@@ -5,11 +5,8 @@ import (
 	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base32"
 	"errors"
-	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -19,108 +16,23 @@ import (
 	"hlekkr/core/protocol/pb"
 )
 
-// Recovery sheets (docs/CRYPTO.md §6.7).
+// Recovery sheets (docs/CRYPTO.md §6.7): what they hold, and the proof they
+// give to a node. Their text is in sheettext.go.
 
-// SheetPrefix starts the text of a recovery sheet.
-const SheetPrefix = brand.RecoveryPrefix + ":"
-
-// MaxRecords bounds the recovery records a device keeps.
-const MaxRecords = 16
+// MaxRecords bounds the recovery records a device keeps, maxHolders the nodes
+// noted for one that does not say which nodes its sheet lists.
+const (
+	MaxRecords = 16
+	maxHolders = 64
+)
 
 const secretSize = 32
-
-var sheetEncoding = base32.StdEncoding.WithPadding(base32.NoPadding)
 
 // NewSecret returns a fresh restoration secret.
 func NewSecret() ([]byte, error) {
 	s := make([]byte, secretSize)
 	_, err := rand.Read(s)
 	return s, err
-}
-
-// EncodeSheet returns the text of a sheet, upper case so that a QR code can
-// use its compact alphanumeric mode.
-func EncodeSheet(s *pb.RecoverySheet) (string, error) {
-	b, err := marshal(s)
-	if err != nil {
-		return "", err
-	}
-	return strings.ToUpper(SheetPrefix) + sheetEncoding.EncodeToString(b), nil
-}
-
-// ErrSheet reports an unreadable recovery sheet.
-var ErrSheet = errors.New("invalid recovery sheet")
-
-// SheetLayout lays a sheet's text out for printing and retyping: groups of
-// six characters, eight groups per line (spaces and case do not matter when
-// typed back). The command-line client and the terminal interface show it.
-func SheetLayout(text string) string {
-	prefix, body, _ := strings.Cut(text, ":")
-	var b strings.Builder
-	b.WriteString(prefix + ":\n")
-	for i := 0; i < len(body); i += 6 {
-		b.WriteString(body[i:min(i+6, len(body))])
-		switch {
-		case i+6 >= len(body):
-			b.WriteString("\n")
-		case (i/6)%8 == 7:
-			b.WriteString("\n")
-		default:
-			b.WriteString(" ")
-		}
-	}
-	return b.String()
-}
-
-// DecodeSheet reads a sheet's text. Case, spaces, line breaks and any text
-// before the prefix are ignored, so that a retyped sheet, or the whole
-// output of the command that printed it, still reads.
-func DecodeSheet(text string) (*pb.RecoverySheet, error) {
-	t := strings.Map(func(r rune) rune {
-		if r == ' ' || r == '\n' || r == '\r' || r == '\t' {
-			return -1
-		}
-		return r
-	}, text)
-	t = strings.ToUpper(t)
-	prefix := strings.ToUpper(SheetPrefix)
-	// The sheet may come with the text printed above it.
-	i := strings.Index(t, prefix)
-	if i < 0 {
-		return nil, fmt.Errorf("%w: %s not found", ErrSheet, SheetPrefix)
-	}
-	// The body ends at the first character outside the base32 alphabet:
-	// the QR code printed below the text, for instance.
-	body := t[i+len(prefix):]
-	if end := strings.IndexFunc(body, func(r rune) bool {
-		return (r < 'A' || r > 'Z') && (r < '2' || r > '7')
-	}); end >= 0 {
-		body = body[:end]
-	}
-	b, err := sheetEncoding.DecodeString(body)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrSheet, err)
-	}
-	s := &pb.RecoverySheet{}
-	if err := proto.Unmarshal(b, s); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrSheet, err)
-	}
-	if len(s.Secret) != secretSize {
-		return nil, fmt.Errorf("%w: no restoration secret", ErrSheet)
-	}
-	for _, f := range s.Folders {
-		for _, k := range f.Keys {
-			if _, err := NewKey(f.Id, k.Generation, k.Key); err != nil {
-				return nil, fmt.Errorf("%w: folder %s: %v", ErrSheet, f.Id, err)
-			}
-		}
-	}
-	for _, n := range s.Nodes {
-		if _, err := identity.DeviceIDFromBytes(n.DeviceId); err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrSheet, err)
-		}
-	}
-	return s, nil
 }
 
 // RecoveryIdentity derives the key pair of a restoration secret.
@@ -140,8 +52,8 @@ func RecoveryIdentity(secret []byte) (*identity.Identity, error) {
 	return identity.FromSeeds(ed, ml)
 }
 
-// Record returns the public record of a sheet: its recovery public keys
-// and the folder keys it covers.
+// Record returns the public record of a sheet: its recovery public keys, the
+// folder keys it covers and the nodes it lists.
 func Record(s *pb.RecoverySheet) (*pb.RecoveryRecord, error) {
 	id, err := RecoveryIdentity(s.Secret)
 	if err != nil {
@@ -156,6 +68,9 @@ func Record(s *pb.RecoverySheet) (*pb.RecoveryRecord, error) {
 			}
 			r.Keys = append(r.Keys, &pb.CoveredKey{Folder: f.Id, KeyId: key.ID})
 		}
+	}
+	for _, n := range s.Nodes {
+		r.Nodes = append(r.Nodes, bytes.Clone(n.DeviceId))
 	}
 	return r, nil
 }
@@ -213,7 +128,7 @@ func VerifyProof(records []*pb.RecoveryRecord, proof, ekm []byte) (*pb.RecoveryR
 
 // ValidRecord checks the shape of a record received from a peer.
 func ValidRecord(r *pb.RecoveryRecord) bool {
-	if len(r.GetEd25519Public()) != 32 || len(r.MldsaPublic) != 1952 || len(r.Keys) > 4096 {
+	if len(r.GetEd25519Public()) != 32 || len(r.MldsaPublic) != 1952 || len(r.Keys) > 4096 || len(r.Nodes) > 4096 {
 		return false
 	}
 	for _, k := range r.Keys {
@@ -221,11 +136,18 @@ func ValidRecord(r *pb.RecoveryRecord) bool {
 			return false
 		}
 	}
+	for _, n := range r.Nodes {
+		if _, err := identity.DeviceIDFromBytes(n); err != nil {
+			return false
+		}
+	}
 	return true
 }
 
 // MergeRecords adds records to a set, keeping the most recent MaxRecords
-// and one record per public key. It reports whether the set changed.
+// and one record per public key, which has the nodes that any of its copies
+// says to have it. It reports whether the set changed. The records of set are
+// not modified.
 func MergeRecords(set []*pb.RecoveryRecord, add ...*pb.RecoveryRecord) ([]*pb.RecoveryRecord, bool) {
 	out := slices.Clone(set)
 	for _, r := range add {
@@ -233,10 +155,12 @@ func MergeRecords(set []*pb.RecoveryRecord, add ...*pb.RecoveryRecord) ([]*pb.Re
 			continue
 		}
 		i := slices.IndexFunc(out, func(o *pb.RecoveryRecord) bool { return bytes.Equal(o.Ed25519Public, r.Ed25519Public) })
-		if i >= 0 {
-			continue
+		if i < 0 {
+			c := proto.Clone(r).(*pb.RecoveryRecord)
+			c.HeldBy = nil
+			i, out = len(out), append(out, c)
 		}
-		out = append(out, proto.Clone(r).(*pb.RecoveryRecord))
+		out[i] = withHolders(out[i], r.HeldBy)
 	}
 	slices.SortStableFunc(out, func(a, b *pb.RecoveryRecord) int {
 		switch {
@@ -252,23 +176,77 @@ func MergeRecords(set []*pb.RecoveryRecord, add ...*pb.RecoveryRecord) ([]*pb.Re
 	}
 	// Changed only if the kept set differs: a record added then dropped as
 	// the oldest changes nothing (and must not be sent around again).
-	changed := !slices.EqualFunc(out, set, func(a, b *pb.RecoveryRecord) bool { return bytes.Equal(a.Ed25519Public, b.Ed25519Public) })
-	if !changed {
+	if slices.Equal(out, set) {
 		return set, false
 	}
 	return out, true
 }
 
+// withHolders returns a record with more nodes known to have it, or the same
+// one if that tells nothing new. What does not name a node of the sheet is left
+// aside, and never makes the record invalid: a sheet would open nothing.
+func withHolders(r *pb.RecoveryRecord, more *pb.DeviceList) *pb.RecoveryRecord {
+	if more == nil {
+		return r
+	}
+	ids := slices.Clone(r.GetHeldBy().GetIds())
+	for _, id := range more.Ids {
+		if _, err := identity.DeviceIDFromBytes(id); err == nil && !holds(ids, id) && len(ids) < maxHolders && (len(r.Nodes) == 0 || holds(r.Nodes, id)) {
+			ids = append(ids, bytes.Clone(id))
+		}
+	}
+	if r.HeldBy != nil && len(ids) == len(r.HeldBy.Ids) {
+		return r
+	}
+	r = proto.Clone(r).(*pb.RecoveryRecord)
+	r.HeldBy = &pb.DeviceList{Ids: ids}
+	return r
+}
+
+func holds(ids [][]byte, id []byte) bool {
+	return slices.ContainsFunc(ids, func(b []byte) bool { return bytes.Equal(b, id) })
+}
+
+// HeldBy reports whether a node is known to have a record. Nothing is known of
+// one without this field, which comes from version 0.14.4 or before.
+func HeldBy(r *pb.RecoveryRecord, node identity.DeviceID) bool {
+	return holds(r.GetHeldBy().GetIds(), node[:])
+}
+
 // Covers reports whether a record covers a folder key.
 func Covers(records []*pb.RecoveryRecord, folder string, keyID []byte) bool {
+	return Covering(records, folder, keyID) != nil
+}
+
+// Covering returns the first record that covers a folder key: the latest one,
+// as MergeRecords sorts them.
+func Covering(records []*pb.RecoveryRecord, folder string, keyID []byte) *pb.RecoveryRecord {
 	for _, r := range records {
 		for _, k := range r.Keys {
 			if k.Folder == folder && bytes.Equal(k.KeyId, keyID) {
-				return true
+				return r
 			}
 		}
 	}
-	return false
+	return nil
+}
+
+// Listing returns the records of the sheets that list one of these nodes. One
+// of an earlier version does not say which nodes its sheet lists: it is
+// returned too.
+func Listing(records []*pb.RecoveryRecord, nodes []identity.DeviceID) []*pb.RecoveryRecord {
+	var out []*pb.RecoveryRecord
+	for _, r := range records {
+		if slices.ContainsFunc(nodes, func(id identity.DeviceID) bool { return Lists(r, id) }) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// Lists reports whether the sheet of a record lists a node, as far as it says.
+func Lists(r *pb.RecoveryRecord, node identity.DeviceID) bool {
+	return len(r.Nodes) == 0 || holds(r.Nodes, node[:])
 }
 
 // NewSheet assembles a sheet; created is its production time.

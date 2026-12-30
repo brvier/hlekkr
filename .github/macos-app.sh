@@ -2,7 +2,7 @@
 # macos-app.sh VERSION DIR PICTURES: on a Mac, builds the desktop application
 # with the Qt that QT names (qt-macos.sh), puts the daemon and hlekkrctl
 # (make build-macos), Qt and the licenses inside it, signs it and writes
-# DIR/hlekkr-VERSION-macos.dmg (D58, D69).
+# DIR/hlekkr-VERSION-macos.dmg (D58, D241).
 #   SIGN    the "Developer ID Application" identity of the keychain to sign
 #           with; without it, signed by nobody;
 #   NOTARY  the notarytool profile of the keychain with which to have Apple

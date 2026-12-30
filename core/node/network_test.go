@@ -70,11 +70,11 @@ func TestNetworkPolicyAndCopies(t *testing.T) {
 		t.Fatal("a held folder keeps the phone from settling")
 	}
 	// The policy changes at once, without restarting the folder.
-	must(phone.SetFolderNetwork("docs", config.NetworkWiFiOnly))
+	must(phone.SetFolderNetwork("docs", config.NetworkWiFiOnly, nil))
 	if st, _ := phone.Folder("docs"); st.Network != config.NetworkWiFiOnly || !st.WaitingNetwork {
 		t.Fatalf("docs after the policy change: network %q, waiting %v", st.Network, st.WaitingNetwork)
 	}
-	must(phone.SetFolderNetwork("docs", config.NetworkAny))
+	must(phone.SetFolderNetwork("docs", config.NetworkAny, nil))
 	if st, _ := phone.Folder("docs"); st.Network != config.NetworkAny || st.WaitingNetwork {
 		t.Fatalf("docs back to any network: network %q, waiting %v", st.Network, st.WaitingNetwork)
 	}
@@ -100,7 +100,8 @@ func TestNetworkPolicyAndCopies(t *testing.T) {
 	must(phone.Rescan("camera"))
 	waitFor(t, "both photos on the hub and the node", 30*time.Second, func() bool {
 		p, err := phone.FolderFiles("camera", "", 0)
-		if err != nil || len(p.Files) != 2 {
+		// A scan may have met the second one created and not written yet.
+		if err != nil || len(p.Files) != 2 || p.Files[1].Size != int64(len("second photo")) {
 			return false
 		}
 		for _, f := range p.Files {

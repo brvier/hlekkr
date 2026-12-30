@@ -102,7 +102,8 @@ func newStore(t *testing.T) testStore {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := OpenStore("f", filepath.Join(dir, "vault.db"), fs, index.Options{})
+	// At this clock, sequence numbers follow each other from 1.
+	s, err := OpenStore("f", filepath.Join(dir, "vault.db"), fs, index.Options{Now: func() time.Time { return time.Unix(0, 0) }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +114,7 @@ func newStore(t *testing.T) testStore {
 // src serves encrypted blocks from a map, as a trusted device would.
 type src map[string][]byte
 
-func (s src) FetchSealed(_ []identity.DeviceID, _ string, id []byte, _ uint32) ([]byte, error) {
+func (s src) FetchSealed(_ context.Context, _ []identity.DeviceID, _ string, id []byte, _ uint32) ([]byte, error) {
 	if b, ok := s[string(id)]; ok {
 		return b, nil
 	}
@@ -140,7 +141,7 @@ func TestStoreFollowsDominatingVersions(t *testing.T) {
 
 	_, v1 := sealedFile(t, k, "x", []byte("first"), 1)
 	v1.Sequence = 1
-	if err := f.ApplyRemote(devA, []byte("A"), []*pb.SealedFile{v1}); err != nil {
+	if _, err := f.ApplyRemote(devA, []byte("A"), nil, []*pb.SealedFile{v1}); err != nil {
 		t.Fatal(err)
 	}
 	// Without the blocks, nothing is adopted.
@@ -162,14 +163,14 @@ func TestStoreFollowsDominatingVersions(t *testing.T) {
 	cEnv.Version.Counters[0].Id = 8
 	cb, _ := marshal(cEnv)
 	c.Envelope = cb // sealed part no longer matches, the node cannot tell
-	f.ApplyRemote(devB, []byte("B"), []*pb.SealedFile{c})
+	f.ApplyRemote(devB, []byte("B"), nil, []*pb.SealedFile{c})
 	if n, _ := st.Needs(nil, 10); len(n) != 0 {
 		t.Fatal("concurrent version needed")
 	}
 	// A dominating version replaces it; the old blocks become unreferenced.
 	_, v2 := sealedFile(t, k, "x", []byte("second"), 2)
 	v2.Sequence = 2
-	f.ApplyRemote(devA, []byte("A"), []*pb.SealedFile{v2})
+	f.ApplyRemote(devA, []byte("A"), nil, []*pb.SealedFile{v2})
 	if s, _ := f.Pull(context.Background(), blocksOf(t, k, []byte("second"))); s.Applied != 1 {
 		t.Fatalf("pull v2: %+v", s)
 	}
@@ -177,7 +178,7 @@ func TestStoreFollowsDominatingVersions(t *testing.T) {
 		t.Fatalf("remote sequence %d", seq)
 	}
 	// An older one is ignored.
-	f.ApplyRemote(devB, []byte("B"), []*pb.SealedFile{v1})
+	f.ApplyRemote(devB, []byte("B"), nil, []*pb.SealedFile{v1})
 	if n, _ := st.Needs(nil, 10); len(n) != 0 {
 		t.Fatal("older version needed")
 	}
@@ -197,7 +198,7 @@ func TestStoreFollowsDominatingVersions(t *testing.T) {
 		t.Fatalf("GC deleted %d blocks", n)
 	}
 	// Invalid envelopes are refused and reported.
-	f.ApplyRemote(devA, []byte("A"), []*pb.SealedFile{{Envelope: []byte("junk"), Sealed: v2.Sealed, Sequence: 3}})
+	f.ApplyRemote(devA, []byte("A"), nil, []*pb.SealedFile{{Envelope: []byte("junk"), Sealed: v2.Sealed, Sequence: 3}})
 	if len(events) == 0 || events[len(events)-1].Type != "vault-entry-refused" {
 		t.Fatalf("events %+v", events)
 	}
@@ -212,7 +213,7 @@ func TestStorePurge(t *testing.T) {
 	_, old := sealedFile(t, k1, "x", []byte("old key"), 1)
 	_, cur := sealedFile(t, k2, "x", []byte("new key"), 1)
 	old.Sequence, cur.Sequence = 1, 2
-	f.ApplyRemote(dev, []byte("A"), []*pb.SealedFile{old, cur})
+	f.ApplyRemote(dev, []byte("A"), nil, []*pb.SealedFile{old, cur})
 	all := src{}
 	for k, v := range blocksOf(t, k1, []byte("old key")) {
 		all[k] = v
@@ -223,7 +224,7 @@ func TestStorePurge(t *testing.T) {
 	if s, _ := f.Pull(context.Background(), all); s.Applied != 2 {
 		t.Fatalf("pull %+v", s)
 	}
-	n, err := st.Purge(k2.ID, 2)
+	n, err := st.Purge(&pb.VaultPurge{KeepKeyId: k2.ID, Generation: 2, ForgetKeyIds: [][]byte{k1.ID}, IndexId: st.IndexID(), MaxSequence: 2})
 	if err != nil || n != 1 {
 		t.Fatalf("purge removed %d: %v", n, err)
 	}
@@ -234,12 +235,15 @@ func TestStorePurge(t *testing.T) {
 	if len(retired) != 1 || !bytes.Equal(retired[0], k1.ID) {
 		t.Fatal("retired keys")
 	}
-	// The retired key, or any older generation, is refused from now on.
+	// The retired key is refused from now on. Another key, however old, is
+	// not: what it seals may be the only copy of something, and no device
+	// has found it again under the current one.
 	_, again := sealedFile(t, k1, "y", []byte("late"), 1)
 	_, older := sealedFile(t, testKey(t, "f", 1, 3), "z", []byte("late"), 1)
-	rej, _ := st.PutRemote(dev, []byte("A"), []*pb.SealedFile{again, older})
-	if len(rej) != 2 {
-		t.Fatalf("refused %d", len(rej))
+	again.Sequence, older.Sequence = 3, 4
+	rej, _, _ := st.PutRemote(dev, []byte("A"), nil, []*pb.SealedFile{again, older})
+	if len(rej) != 1 || rej[0].Sequence != 3 {
+		t.Fatalf("refused %+v", rej)
 	}
 }
 
@@ -255,14 +259,14 @@ func FuzzDecodeSheet(f *testing.F) {
 		if err != nil {
 			return
 		}
-		again, err := EncodeSheet(got)
+		again, err := EncodeSheet(got.RecoverySheet)
 		if err != nil {
 			t.Fatalf("decoded sheet does not encode: %v", err)
 		}
 		if _, err := DecodeSheet(again); err != nil {
 			t.Fatalf("re-encoded sheet does not decode: %v", err)
 		}
-		if _, err := Record(got); err != nil {
+		if _, err := Record(got.RecoverySheet); err != nil {
 			t.Fatalf("decoded sheet gives no record: %v", err)
 		}
 	})
@@ -277,10 +281,10 @@ type stepped struct {
 	step    chan struct{}
 }
 
-func (g *stepped) FetchSealed(devs []identity.DeviceID, folder string, id []byte, size uint32) ([]byte, error) {
+func (g *stepped) FetchSealed(ctx context.Context, devs []identity.DeviceID, folder string, id []byte, size uint32) ([]byte, error) {
 	g.waiting <- struct{}{}
 	<-g.step
-	return g.src.FetchSealed(devs, folder, id, size)
+	return g.src.FetchSealed(ctx, devs, folder, id, size)
 }
 
 // TestPullProgressWhileRunning: an entry adopted and a block received count
@@ -297,7 +301,7 @@ func TestPullProgressWhileRunning(t *testing.T) {
 	_, a := sealedFile(t, k, "a", nil, 1) // adopted without a block
 	_, b := sealedFile(t, k, "b", large, 1)
 	a.Sequence, b.Sequence = 1, 2
-	if err := f.ApplyRemote(dev, []byte("A"), []*pb.SealedFile{a, b}); err != nil {
+	if _, err := f.ApplyRemote(dev, []byte("A"), nil, []*pb.SealedFile{a, b}); err != nil {
 		t.Fatal(err)
 	}
 	g := &stepped{src: blocksOf(t, k, large), waiting: make(chan struct{}), step: make(chan struct{})}
@@ -342,7 +346,7 @@ func TestProgressStartsWhenSomethingAppears(t *testing.T) {
 		t.Helper()
 		_, sf := sealedFile(t, k, name, []byte(name), 1)
 		sf.Sequence = seq
-		if err := f.ApplyRemote(dev, []byte("A"), []*pb.SealedFile{sf}); err != nil {
+		if _, err := f.ApplyRemote(dev, []byte("A"), nil, []*pb.SealedFile{sf}); err != nil {
 			t.Fatal(err)
 		}
 	}

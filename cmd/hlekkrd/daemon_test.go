@@ -9,12 +9,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"hlekkr/core/node"
 )
 
 func TestJournalHandler(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "journal.sock")
+	sock := filepath.Join(shortDir(t), "journal.sock")
 	srv, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: sock, Net: "unixgram"})
 	if err != nil {
 		t.Fatal(err)
@@ -52,6 +53,14 @@ func TestJournalHandler(t *testing.T) {
 	}
 }
 
+func TestNotifierRejectsBlankCommand(t *testing.T) {
+	for _, command := range []string{"", "   ", "\t\n"} {
+		if nt := newNotifier(command, slog.New(slog.DiscardHandler)); nt != nil {
+			t.Fatalf("blank command %q created a notifier", command)
+		}
+	}
+}
+
 func TestNotifierNotifiesNewProblemsOnce(t *testing.T) {
 	dir := t.TempDir()
 	out := filepath.Join(dir, "sent")
@@ -61,12 +70,15 @@ func TestNotifierNotifiesNewProblemsOnce(t *testing.T) {
 		t.Skip("no shell")
 	}
 	nt := newNotifier(script, slog.New(slog.DiscardHandler))
+	now := time.Now()
+	nt.now = func() time.Time { return now }
 	conflict := node.Problem{Level: "warning", Kind: "conflict", Folder: "docs", Name: "a.conflict-X.txt", Message: "conflict copy"}
 	root := node.Problem{Level: "error", Kind: "root-missing", Folder: "photos", Message: "folder root missing"}
 	nt.check([]node.Problem{conflict})       // first sight: not yet
 	nt.check([]node.Problem{conflict, root}) // conflict notified
 	nt.check([]node.Problem{conflict, root}) // root notified, conflict not again
 	nt.check(nil)                            // both gone
+	now = now.Add(quiet)
 	nt.check([]node.Problem{root})
 	nt.check([]node.Problem{root}) // back: notified again
 	// The same problem on another device is another notification.

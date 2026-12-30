@@ -9,6 +9,15 @@ import (
 	"time"
 )
 
+func testNonce(t *testing.T) []byte {
+	t.Helper()
+	b, err := newNonce()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
 // tcpPair returns both ends of a loopback TCP connection. Which end was
 // accepted does not matter to the preamble: only what each side says.
 func tcpPair(t *testing.T) (net.Conn, net.Conn) {
@@ -113,9 +122,9 @@ func TestPreambleOtherDevice(t *testing.T) {
 
 	// Raw: a preamble for another ID, or one with a wrong tag, gets no byte.
 	for _, p := range [][]byte{
-		preamble(roleDial, other.ID, newNonce()),
-		preamble(roleAccept, a.ID, newNonce()),
-		append(newNonce(), make([]byte, preambleSize-nonceSize)...),
+		preamble(roleDial, other.ID, testNonce(t)),
+		preamble(roleAccept, a.ID, testNonce(t)),
+		append(testNonce(t), make([]byte, preambleSize-nonceSize)...),
 	} {
 		x, y := tcpPair(t)
 		errc := make(chan error, 1)

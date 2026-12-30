@@ -175,20 +175,21 @@ func TestPairingBetweenDaemons(t *testing.T) {
 		t.Fatalf("devices:\n%s", out)
 	}
 
-	// An untrusted device cannot remove anyone: its revocation is ignored
-	// and reported.
-	c.mustCtl("device", "remove", "beta")
-	waitProblem(t, a, "untrusted-statement", "", "nœud non fiable")
-	if _, ok := a.device(b.id); !ok {
-		t.Fatal("alpha applied a revocation issued by an untrusted device")
+	// An untrusted device cannot remove anyone, and says so.
+	if out, err := c.ctl("device", "remove", "beta"); err == nil || !strings.Contains(out, "untrusted node") {
+		t.Fatalf("device remove on an untrusted device: %v\n%s", err, out)
 	}
-	if out := a.mustCtl("dismiss", "untrusted-statement"); !strings.Contains(out, "effacé") {
+	if _, ok := c.device(b.id); !ok {
+		t.Fatal("gamma removed beta all the same")
+	}
+
+	// A trusted member revokes gamma, which is told: beta applies it.
+	a.mustCtl("device", "remove", "gamma")
+	waitProblem(t, c, "self-revoked", "", "cet appareil a été révoqué")
+	if out := c.mustCtl("dismiss", "self-revoked"); !strings.Contains(out, "effacé") {
 		t.Fatalf("dismiss: %s", out)
 	}
-	waitNoProblem(t, a, "untrusted-statement", "")
-
-	// A trusted member revokes gamma: beta applies it.
-	a.mustCtl("device", "remove", "gamma")
+	waitNoProblem(t, c, "self-revoked", "")
 	waitFor(t, "beta applying the revocation", 30*time.Second, func() bool {
 		_, ok := b.device(c.id)
 		return !ok
@@ -258,18 +259,60 @@ func TestProblemStates(t *testing.T) {
 	})
 
 	t.Run("root-missing", func(t *testing.T) {
-		moved := b.folder + ".unmounted"
-		if err := os.Rename(b.folder, moved); err != nil {
-			t.Fatal(err)
+		rename := func(from, to string) {
+			t.Helper()
+			if err := os.Rename(from, to); err != nil {
+				t.Fatal(err)
+			}
 		}
+		moved := b.folder + ".unmounted"
+		rename(b.folder, moved)
 		b.mustCtl("rescan", "f")
 		waitProblem(t, b, "root-missing", "f", "racine absente")
 		if _, err := os.Stat(b.folder); err == nil {
 			t.Fatal("the folder root was recreated")
 		}
-		os.Rename(moved, b.folder)
+
+		rename(moved, b.folder)
 		b.mustCtl("rescan", "f")
 		waitNoProblem(t, b, "root-missing", "f")
+
+		// Away again, leaving its mount point, which is an empty directory:
+		// found so while the daemon runs, then when it starts.
+		had := tree(a.folder)
+		rename(b.folder, moved)
+		if err := os.Mkdir(b.folder, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		os.WriteFile(filepath.Join(a.folder, "meanwhile.txt"), []byte("written while the disk was away"), 0o644)
+		had["meanwhile.txt"] = entry{kind: "file", hash: hashOf("written while the disk was away"), mode: 0o644}
+		a.mustCtl("rescan", "f")
+		for _, restarted := range []bool{false, true} {
+			if restarted {
+				b.stop()
+				b.start()
+				waitConnected(t, a, b)
+			}
+			b.mustCtl("rescan", "f")
+			waitProblem(t, b, "root-missing", "f", "racine absente")
+			time.Sleep(3 * time.Second) // time for a deletion to reach alpha
+			if d := diff(had, tree(a.folder)); len(had) < 2 || len(d) > 0 {
+				t.Fatalf("restarted %v: alpha's files changed: %v", restarted, d)
+			}
+			if left, err := os.ReadDir(b.folder); err != nil || len(left) > 0 {
+				t.Fatalf("restarted %v: written on the mount point: %v %v", restarted, left, err)
+			}
+		}
+		if err := os.Remove(b.folder); err != nil {
+			t.Fatal(err)
+		}
+		rename(moved, b.folder)
+		b.mustCtl("rescan", "f")
+		waitNoProblem(t, b, "root-missing", "f")
+		waitSame(t, a, b, 30*time.Second)
+		if d := diff(had, tree(a.folder)); len(d) > 0 {
+			t.Fatalf("once the disk is back: %v", d)
+		}
 	})
 
 	t.Run("waiting-peer-and-stale-device", func(t *testing.T) {

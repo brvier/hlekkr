@@ -133,7 +133,9 @@ func (f *Folder) isLost(fi *pb.FileInfo, ctime int64) bool {
 // recorded with the change time ctime: Btrfs does after a power cut, for what
 // it could not write, and a repair of the filesystem. A program can too,
 // writing twice within one step of the clock: only what was recorded before
-// this start is judged so, unless the file is known to be damaged.
+// this start is judged so, unless the file is known to be damaged. Nor is a
+// file that has grown: a scan during a long write records what is there so far,
+// and the whole file has the same times (D242).
 func (f *Folder) cutShort(fi *pb.FileInfo, ctime int64, st fs.FileInfo) bool {
 	if fi.Type != pb.FileType_FILE || fi.Size == st.Size() ||
 		fsys.ChangeTime(st) != ctime || !f.sameDate(fi.ModifiedNs, modified(st)) {
@@ -141,6 +143,9 @@ func (f *Folder) cutShort(fi *pb.FileInfo, ctime int64, st fs.FileInfo) bool {
 	}
 	if f.isLost(fi, ctime) {
 		return true
+	}
+	if st.Size() > fi.Size {
+		return false
 	}
 	s := f.storage.Load()
 	f.stMu.Lock()

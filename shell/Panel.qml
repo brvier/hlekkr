@@ -22,6 +22,11 @@ Panel {
   readonly property var ov: sync.overview
   property double now: Date.now()
 
+  // The places typed for the offered folders, by their ID: the rows are made
+  // anew each time the list changes.
+  property var typedPaths: ({})
+  property string copiedCode: ""
+
   function tr(key, fallback) { return catalog.t(key) || fallback || key }
 
   // openManager shows the management window (Manager.qml), on the same
@@ -35,6 +40,7 @@ Panel {
   readonly property string stateText: {
     switch (sync.syncState) {
     case "offline": return tr("state.offline")
+    case "silent": return tr("state.silent")
     case "problem": return catalog.tn("state.problem", sync.problemCount).arg(fmt(sync.problemCount))
     case "syncing": return tr("state.syncing")
     }
@@ -47,6 +53,15 @@ Panel {
   onOpenedChanged: {
     sync.panelOpen = opened
     if (opened) Qt.callLater(function() { if (panel.loadedContent) panel.loadedContent.forceActiveFocus() })
+    else leave()
+  }
+
+  // leave: no question and no pairing code stays behind a panel that is gone,
+  // but for a code that was copied: the click that pastes it somewhere is what
+  // closes the panel.
+  function leave() {
+    if (panel.loadedContent) panel.loadedContent.question.opened = false
+    if (!sync.offer || sync.offer.payload !== copiedCode) sync.dropCode()
   }
 
   Commons.Translations {
@@ -75,7 +90,7 @@ Panel {
     function hide(): void { root.close() }
     function toggle(): void { root.toggle() }
     function refresh(): string { sync.refresh(); return "ok" }
-    function pair(): string { root.open(); sync.pair(false); return "ok" }
+    function pair(): string { root.open(); sync.showCode(false); return "ok" }
     // status answers in English for scripts: state and problem count.
     function status(): string { return sync.syncState + " " + sync.problemCount }
   }
@@ -87,7 +102,7 @@ Panel {
     text: Model.barGlyph(sync.syncState)
     labelText: sync.problemCount > 0 ? root.fmt(sync.problemCount) : ""
     active: sync.hasErrors
-    dimmed: sync.syncState === "offline"
+    dimmed: !sync.online
     tooltipText: root.stateText
     onPressed: function(code) {
       if (code === Qt.RightButton) sync.refresh()
@@ -114,19 +129,22 @@ Panel {
     contentHeight: panel.fittedContentHeight(panel.loadedContentHeight, Style.space(640))
 
     content: PanelKeyCatcher {
-      implicitHeight: column.implicitHeight
+      id: keyCatcher
+      property alias question: question
+      implicitHeight: column.implicitHeight + panelFlick.anchors.bottomMargin
       anchors.fill: parent
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onTextKey: function(t) {
         if (t === "r" || t === "R") sync.refresh()
-        else if (t === "p" || t === "P") sync.pair(false)
+        else if ((t === "p" || t === "P") && !sync.busy) sync.showCode(false)
         else if (t === "m" || t === "M") root.openManager()
       }
 
       Flickable {
         id: panelFlick
         anchors.fill: parent
+        anchors.bottomMargin: report.visible ? report.height + Style.space(8) : 0
         contentWidth: width
         contentHeight: column.implicitHeight
         clip: true
@@ -147,33 +165,20 @@ Panel {
             fontFamily: root.fontFamily
             iconOpacity: sync.online ? 1.0 : 0.5
             iconComponent: Component {
-              Text {
-                text: Model.barGlyph(sync.syncState)
-                color: sync.hasErrors ? root.urgent : root.foreground
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.display
-              }
+              Symbol { text: Model.barGlyph(sync.syncState); color: sync.hasErrors ? root.urgent : root.foreground }
             }
           }
 
           Message {
-            visible: text !== ""
-            text: sync.lastError !== "" ? sync.lastError : sync.actionStatus
-            color: sync.lastError !== "" ? root.urgent : root.dim
-          }
-
-          Message {
             visible: sync.loaded && !sync.online
-            text: root.tr("state.offlineHelp").arg(Model.CLI.replace("ctl", "d"))
+            text: root.tr(sync.silent ? "state.silentHelp" : "state.offlineHelp").arg(Model.CLI.replace("ctl", "d"))
           }
 
-          Button {
+          Act {
             visible: sync.online
             width: parent.width
             text: root.tr("manager.open")
             iconText: Model.GLYPHS.manage
-            foreground: root.foreground
-            fontFamily: root.fontFamily
             onClicked: root.openManager()
           }
 
@@ -182,7 +187,7 @@ Panel {
             visible: sync.problemCount > 0
             title: root.tr("section.problems")
             Repeater {
-              model: sync.online ? root.ov.status.problems : []
+              model: sync.online ? Model.shownProblems(root.ov.status.problems) : []
               ProblemRow { required property var modelData; problem: modelData; width: parent.width }
             }
           }
@@ -227,6 +232,29 @@ Panel {
           }
         }
       }
+
+      // Under the rows, always in sight, and without moving them.
+      Report {
+        id: report
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        service: sync
+        foreground: root.foreground
+        dim: root.dim
+        urgent: root.urgent
+        fontFamily: root.fontFamily
+      }
+
+      Question {
+        id: question
+        anchors.fill: parent
+        z: 10
+        service: sync
+        keyboard: keyCatcher
+        foreground: root.foreground
+        fontFamily: root.fontFamily
+      }
     }
   }
 
@@ -237,6 +265,28 @@ Panel {
     font.family: root.fontFamily
     font.pixelSize: Style.font.bodySmall
     wrapMode: Text.Wrap
+  }
+
+  // Refusal: why the daemon did not take a form, next to it.
+  component Refusal: Message {
+    required property Submission form
+    visible: text !== ""
+    text: Model.clean(form.error)
+    color: root.urgent
+  }
+
+  // Symbol: a glyph of the font.
+  component Symbol: Text {
+    textFormat: Text.PlainText
+    color: root.foreground
+    font.family: root.fontFamily
+    font.pixelSize: Style.font.display
+  }
+
+  component Act: Button {
+    foreground: root.foreground
+    fontFamily: root.fontFamily
+    opacity: enabled ? 1 : 0.5
   }
 
   component Section: Column {
@@ -271,10 +321,9 @@ Panel {
       anchors.rightMargin: Style.space(6)
       spacing: Style.space(8)
 
-      Text {
+      Symbol {
         text: row.glyph
         color: row.glyphColor
-        font.family: root.fontFamily
         font.pixelSize: Style.font.icon
         Layout.alignment: Qt.AlignVCenter
       }
@@ -324,22 +373,26 @@ Panel {
     property var problem: ({})
     glyph: problem.level === "error" ? Model.GLYPHS.error : Model.GLYPHS.warning
     glyphColor: problem.level === "error" ? root.urgent : root.foreground
-    title: Model.problemHeading(problem, root.ov.devices, root.tr)
+    title: Model.problemHeading(problem, root.ov.devices, root.tr, root.fmt)
     meta: Model.problemMeta(problem, root.now, root.tr, root.fmt)
 
     Repeater {
       // An action shown by the desktop application needs it installed.
-      model: Model.problemActions(problem).filter(function(a) { return a.args || sync.hasApp })
+      model: Model.problemActions(problem).filter(function(a) { return !a.view || sync.hasApp })
       Action {
         required property var modelData
         iconText: modelData.glyph
         tooltipText: root.tr(modelData.tip)
         onClicked: {
-          if (modelData.args) {
-            sync.run(modelData.args)
-          } else {
+          if (modelData.view) {
             root.close()
             sync.openView(modelData.view)
+          } else if (modelData.args) {
+            sync.run(modelData.args, { name: Model.named(root.tr(modelData.tip), Model.problemWhere(problem, root.ov.devices)) })
+          } else if (modelData.id === "giveUp") {
+            panel.loadedContent.question.askGiveUp(problem)
+          } else {
+            panel.loadedContent.question.askDeletions(problem.folder)
           }
         }
       }
@@ -356,6 +409,7 @@ Panel {
     Action {
       iconText: Model.GLYPHS.open
       tooltipText: root.tr("action.open")
+      enabled: true
       onClicked: sync.openFolder(folder)
     }
     Action {
@@ -370,11 +424,22 @@ Panel {
     property var folder: ({})
     spacing: Style.space(4)
 
+    function accept() {
+      if (acceptButton.enabled) acceptance.send(Model.acceptArgs(offered.folder.id, offeredPath.text))
+    }
+
+    Submission {
+      id: acceptance
+      service: sync
+      name: Model.named(root.tr("action.accept"), Model.folderTitle(offered.folder))
+      onAccepted: sync.say(root.tr("done"))
+    }
+
     Row2 {
       width: parent.width
       glyph: Model.GLYPHS.folder
-      title: folder.label || folder.id
-      meta: Model.deviceName(folder.device, root.ov.devices)
+      title: Model.folderTitle(offered.folder)
+      meta: Model.deviceName(offered.folder.device, root.ov.devices)
     }
     RowLayout {
       width: parent.width
@@ -382,43 +447,72 @@ Panel {
       TextField {
         id: offeredPath
         Layout.fillWidth: true
-        text: Model.suggestedPath(offered.folder.label, offered.folder.id)
         foreground: root.foreground
         font.family: root.fontFamily
-        onAccepted: sync.acceptOffered(offered.folder, text)
+        // The place to suggest is given once, and never over what was typed.
+        Component.onCompleted: text = offered.folder.id in root.typedPaths ? root.typedPaths[offered.folder.id]
+          : Model.suggestedPath(offered.folder.label, offered.folder.id)
+        onTextEdited: root.typedPaths[offered.folder.id] = text
+        onAccepted: offered.accept()
       }
       Action {
+        id: acceptButton
         iconText: Model.GLYPHS.confirm
         tooltipText: root.tr("action.accept")
-        onClicked: sync.acceptOffered(offered.folder, offeredPath.text)
+        enabled: !sync.busy && offeredPath.text.trim() !== ""
+        onClicked: offered.accept()
       }
     }
+    Refusal { form: acceptance }
   }
 
-  component AddFolderRow: RowLayout {
-    spacing: Style.space(6)
-    TextField {
-      id: newPath
-      Layout.fillWidth: true
-      placeholderText: root.tr("addFolder.path")
-      foreground: root.foreground
-      font.family: root.fontFamily
-      onAccepted: { sync.addFolder(text); text = "" }
+  component AddFolderRow: Column {
+    id: adding
+    spacing: Style.space(4)
+
+    function submit() {
+      if (addButton.enabled) addition.send(Model.addFolderArgs(newPath.text, "", "sendreceive", [], Model.randomTail()))
     }
-    Action {
-      iconText: Model.GLYPHS.add
-      tooltipText: root.tr("addFolder.button")
-      enabled: newPath.text.trim() !== "" && !sync.busy
-      onClicked: { sync.addFolder(newPath.text); newPath.text = "" }
+
+    Submission {
+      id: addition
+      service: sync
+      name: Model.named(root.tr("addFolder.button"), newPath.text)
+      onAccepted: {
+        newPath.text = ""
+        sync.say(root.tr("done"))
+      }
     }
+
+    RowLayout {
+      width: parent.width
+      spacing: Style.space(6)
+      TextField {
+        id: newPath
+        Layout.fillWidth: true
+        readOnly: addition.waiting
+        placeholderText: root.tr("addFolder.path")
+        foreground: root.foreground
+        font.family: root.fontFamily
+        onAccepted: adding.submit()
+      }
+      Action {
+        id: addButton
+        iconText: Model.GLYPHS.add
+        tooltipText: root.tr("addFolder.button")
+        enabled: !sync.busy && newPath.text.trim() !== ""
+        onClicked: adding.submit()
+      }
+    }
+    Refusal { form: addition }
   }
 
   component DeviceRow: Row2 {
     property var device: ({})
     glyph: device.connected ? Model.GLYPHS.device : Model.GLYPHS.deviceOff
     glyphColor: device.problem ? root.urgent : (device.connected ? root.foreground : root.dim)
-    title: device.name || Model.deviceName(device.id, [])
-    meta: Model.deviceMeta(device, root.now, root.tr, root.fmt) + (device.problem ? " — " + device.problem : "")
+    title: Model.deviceTitle(device)
+    meta: Model.deviceMeta(device, root.now, root.tr, root.fmt) + (device.problem ? " · " + device.problem : "")
   }
 
   component PairBlock: Column {
@@ -430,21 +524,17 @@ Panel {
       visible: !sync.offer
       width: parent.width
       spacing: Style.space(8)
-      Button {
+      Act {
         Layout.fillWidth: true
         text: root.tr("pair.button")
         iconText: Model.GLYPHS.pair
-        foreground: root.foreground
-        fontFamily: root.fontFamily
         enabled: !sync.busy
-        onClicked: sync.pair(false)
+        onClicked: sync.showCode(false)
       }
-      Button {
+      Act {
         text: root.tr("pair.untrusted")
-        foreground: root.foreground
-        fontFamily: root.fontFamily
         enabled: !sync.busy
-        onClicked: sync.pair(true)
+        onClicked: sync.showCode(true)
       }
     }
 
@@ -489,17 +579,16 @@ Panel {
       RowLayout {
         anchors.horizontalCenter: parent.horizontalCenter
         spacing: Style.space(8)
-        Button {
+        Act {
           text: root.tr("pair.copy")
-          foreground: root.foreground
-          fontFamily: root.fontFamily
-          onClicked: { sync.copy(sync.offer.payload); sync.actionStatus = root.tr("pair.copied") }
+          onClicked: {
+            root.copiedCode = sync.offer.payload
+            sync.copy(root.copiedCode)
+          }
         }
-        Button {
+        Act {
           text: root.tr("pair.cancel")
-          foreground: root.foreground
-          fontFamily: root.fontFamily
-          onClicked: sync.cancelPairing()
+          onClicked: sync.dropCode()
         }
       }
     }

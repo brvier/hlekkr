@@ -29,8 +29,6 @@ Item {
   property string view: ""
   property string viewId: ""
 
-  // A destructive action waiting for confirmation: { message, confirmText, action }.
-  property var pending: null
   property double now: Date.now()
 
   readonly property color foreground: Commons.Color.foreground
@@ -42,13 +40,13 @@ Item {
   readonly property var ov: sync.overview
   readonly property string pluginId: (manifest && manifest.id) || "fr.rvier.hlekkr"
 
-  readonly property var folder: view === "folder" ? find(ov.folders, viewId) : null
-  readonly property var device: view === "device" ? find(ov.devices, viewId) : null
-  readonly property var offered: view === "offered" ? find(ov.status.offered, viewId) : null
+  readonly property var folder: view === "folder" ? Model.byId(ov.folders, viewId) : null
+  readonly property var device: view === "device" ? Model.byId(ov.devices, viewId) : null
 
   readonly property string stateText: {
     switch (sync.syncState) {
     case "offline": return tr("state.offline")
+    case "silent": return tr("state.silent")
     case "problem": return catalog.tn("state.problem", sync.problemCount).arg(fmt(sync.problemCount))
     case "syncing": return tr("state.syncing")
     }
@@ -58,31 +56,23 @@ Item {
   function tr(key, fallback) { return catalog.t(key) || fallback || key }
   function fmt(v, d) { return Commons.I18n.formatNumber(v, d) }
 
-  function find(list, id) {
-    for (var i = 0; i < (list || []).length; i++)
-      if (list[i].id === id) return list[i]
-    return null
-  }
-
+  // show opens a view, made anew each time, so that nothing typed for one
+  // folder stays for the next. The one on show stays as it is, with what is
+  // typed in it.
   function show(kind, id) {
-    view = kind
+    if (kind === view && (id || "") === viewId) return
+    view = ""
     viewId = id || ""
+    view = kind
     detailFlick.contentY = 0
   }
 
   function deviceTitle(d, id) {
-    return d ? (d.name || Model.shortId(d.id)) : Model.shortId(id)
+    return d ? Model.deviceTitle(d) : Model.shortId(id)
   }
 
   function typeLabel(type) {
     return tr("type." + type, type)
-  }
-
-  // ask shows the confirmation dialog, cancel selected, for an action that
-  // is hard to undo.
-  function ask(message, confirmText, action) {
-    confirm.selectedIndex = 0
-    pending = { message: message, confirmText: confirmText, action: action }
   }
 
   function open(payloadJson) {
@@ -98,13 +88,15 @@ Item {
     Qt.callLater(function() { if (root.opened) keys.forceActiveFocus() })
   }
 
-  // Host-initiated close (shell hide): it already knows.
+  // Host-initiated close (shell hide): it already knows. No question and no
+  // pairing code stays behind a window that is gone.
   function close() {
     closingFromHost = true
     window.visible = false
     closingFromHost = false
     opened = false
-    pending = null
+    question.opened = false
+    sync.dropCode()
   }
 
   // User-initiated close (Escape, the window's close button): tell the
@@ -150,10 +142,6 @@ Item {
       focus: true
 
       Keys.onPressed: function(event) {
-        if (confirm.opened) {
-          event.accepted = confirm.handleKey(event)
-          return
-        }
         if (event.key === Qt.Key_Escape) {
           root.requestClose()
           event.accepted = true
@@ -166,6 +154,7 @@ Item {
       RowLayout {
         anchors.fill: parent
         anchors.margins: Style.space(16)
+        anchors.bottomMargin: Style.space(16) + (report.visible ? report.height + Style.space(8) : 0)
         spacing: Style.space(16)
 
         // ------------------------------------------------------ the list
@@ -192,18 +181,13 @@ Item {
               fontFamily: root.fontFamily
               iconOpacity: sync.online ? 1.0 : 0.5
               iconComponent: Component {
-                Text {
-                  text: Model.barGlyph(sync.syncState)
-                  color: sync.hasErrors ? root.urgent : root.foreground
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.display
-                }
+                Symbol { text: Model.barGlyph(sync.syncState); color: sync.hasErrors ? root.urgent : root.foreground }
               }
             }
 
             Message {
               visible: sync.loaded && !sync.online
-              text: root.tr("state.offlineHelp").arg(Model.CLI.replace("ctl", "d"))
+              text: root.tr(sync.silent ? "state.silentHelp" : "state.offlineHelp").arg(Model.CLI.replace("ctl", "d"))
             }
 
             Header { visible: sync.online; text: root.tr("section.folders") }
@@ -288,20 +272,16 @@ Item {
             width: detailFlick.width - Style.space(12)
             spacing: Style.space(12)
 
-            Message {
-              visible: text !== ""
-              text: sync.lastError !== "" ? sync.lastError : sync.actionStatus
-              color: sync.lastError !== "" ? root.urgent : root.dim
-            }
-
+            // Only hidden while the daemon is away: what is typed in a form
+            // is still there when it is back.
             Loader {
               width: parent.width
-              active: sync.online
+              visible: sync.online
               sourceComponent: {
                 switch (root.view) {
                 case "folder": return root.folder ? folderView : goneView
                 case "device": return root.device ? deviceView : goneView
-                case "offered": return root.offered ? offeredView : goneView
+                case "offered": return offeredView
                 case "new-folder": return newFolderView
                 case "pair": return pairView
                 }
@@ -312,23 +292,28 @@ Item {
         }
       }
 
-      ConfirmDialog {
-        id: confirm
+      Report {
+        id: report
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.margins: Style.space(16)
+        service: sync
+        foreground: root.foreground
+        dim: root.dim
+        urgent: root.urgent
+        fontFamily: root.fontFamily
+      }
+
+      Question {
+        id: question
         anchors.fill: parent
         z: 10
-        opened: root.pending !== null
-        message: root.pending ? root.pending.message : ""
-        confirmText: root.pending ? root.pending.confirmText : ""
-        cancelText: root.tr("pair.cancel")
+        service: sync
+        keyboard: keys
         background: root.background
         foreground: root.foreground
         fontFamily: root.fontFamily
-        onCanceled: root.pending = null
-        onConfirmed: {
-          var action = root.pending ? root.pending.action : null
-          root.pending = null
-          if (action) action()
-        }
       }
     }
   }
@@ -352,9 +337,13 @@ Item {
       readonly property var f: root.folder || ({})
       readonly property var shared: Model.folderDevices(f, root.ov.devices)
       readonly property var candidates: Model.shareCandidates(f, root.ov.devices)
-      readonly property var conflicts: Array.isArray(f.conflicts) ? f.conflicts : []
-      readonly property var errors: Array.isArray(f.errors) ? f.errors : []
+      readonly property var conflicts: Model.firstOf(f.conflicts || [])
+      readonly property var errors: Model.firstOf(f.errors || [])
       spacing: Style.space(10)
+
+      function resolve(name, keep, label) {
+        sync.run(Model.resolveArgs(root.folder.id, name, keep), { name: Model.named(label, Model.clean(name)) })
+      }
 
       PanelHero {
         width: parent.width
@@ -363,28 +352,25 @@ Item {
         foreground: root.foreground
         fontFamily: root.fontFamily
         iconComponent: Component {
-          Text {
-            text: Model.folderGlyph(root.folder)
-            color: root.folder && root.folder.state === "error" ? root.urgent : root.foreground
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.display
-          }
+          Symbol { text: Model.folderGlyph(root.folder); color: root.folder && root.folder.state === "error" ? root.urgent : root.foreground }
         }
       }
 
-      Message { text: f.path; color: root.foreground }
+      Message { text: Model.clean(f.path); color: root.foreground }
       Message { text: root.tr("manager.folderInfo").arg(f.id).arg(root.typeLabel(f.type)) }
+      Message { visible: (f.receiveOnlyChanges || 0) > 0; text: root.tr("manager.typeHelp.receiveonly") }
 
       Flow {
         width: parent.width
         spacing: Style.space(8)
         Act {
           text: root.tr("action.open")
+          enabled: true
           onClicked: sync.openFolder(root.folder)
         }
         Act {
           text: root.tr("action.rescan")
-          onClicked: sync.run(["rescan", root.folder.id])
+          onClicked: sync.run(["rescan", root.folder.id], { name: Model.named(text, Model.folderTitle(root.folder)) })
         }
         Act {
           text: root.folder.paused ? root.tr("action.resume") : root.tr("action.pause")
@@ -394,7 +380,7 @@ Item {
           text: root.tr("manager.stop")
           onClicked: {
             var id = root.folder.id
-            root.ask(root.tr("manager.stopConfirm").arg(Model.folderTitle(root.folder)), root.tr("manager.stopButton"),
+            question.ask(root.tr("manager.stopConfirm").arg(Model.folderTitle(root.folder)), root.tr("manager.stopButton"),
               function() { sync.removeFolder(id); root.show("", "") })
           }
         }
@@ -410,7 +396,7 @@ Item {
         }
         Act {
           text: root.tr("action.confirmDeletions")
-          onClicked: sync.run(["confirm-deletions", root.folder.id])
+          onClicked: question.askDeletions(root.folder.id)
         }
       }
 
@@ -449,42 +435,41 @@ Item {
         }
       }
 
-      Header { visible: conflicts.length > 0; text: root.tr("manager.conflicts") }
+      Header { visible: conflicts.shown.length > 0; text: root.tr("manager.conflicts") }
       Repeater {
-        model: conflicts
+        model: conflicts.shown
         Line {
-          required property var modelData
+          id: conflict
+          required property string modelData
+          readonly property bool alone: (f.originalsGone || []).indexOf(modelData) >= 0
           glyph: Model.GLYPHS.warning
-          title: String(modelData)
-          Small {
-            iconText: Model.GLYPHS.keepOriginal
-            tooltipText: root.tr("action.keepOriginal")
-            onClicked: sync.run(["resolve", root.folder.id, String(modelData), "--keep", "original"])
-          }
-          Small {
-            iconText: Model.GLYPHS.keepConflict
-            tooltipText: root.tr("action.keepConflict")
-            onClicked: sync.run(["resolve", root.folder.id, String(modelData), "--keep", "conflict"])
-          }
-          Small {
-            iconText: Model.GLYPHS.keepBoth
-            tooltipText: root.tr("action.keepBoth")
-            onClicked: sync.run(["resolve", root.folder.id, String(modelData), "--keep", "both"])
+          title: Model.clean(modelData)
+          meta: alone ? root.tr("conflict.alone") : ""
+          Repeater {
+            model: Model.conflictChoices(conflict.alone)
+            Small {
+              required property var modelData
+              iconText: modelData.glyph
+              tooltipText: root.tr(modelData.tip)
+              onClicked: resolve(conflict.modelData, modelData.id, tooltipText)
+            }
           }
         }
       }
+      Message { visible: conflicts.more > 0; text: Model.moreText(conflicts.more, root.tr, root.fmt) }
 
-      Header { visible: errors.length > 0; text: root.tr("manager.errors") }
+      Header { visible: errors.shown.length > 0; text: root.tr("manager.errors") }
       Repeater {
-        model: errors
+        model: errors.shown
         Line {
           required property var modelData
           glyph: Model.GLYPHS.error
           glyphColor: root.urgent
-          title: String(modelData.name || "")
-          meta: String(modelData.message || "")
+          title: Model.clean(modelData.name)
+          meta: Model.clean(modelData.message)
         }
       }
+      Message { visible: errors.more > 0; text: Model.moreText(errors.more, root.tr, root.fmt) }
     }
   }
 
@@ -495,6 +480,7 @@ Item {
       readonly property var d: root.device || ({})
       readonly property var folders: Model.deviceFolders(d.id, root.ov.folders)
       readonly property var others: Model.deviceFolders(d.id, root.ov.folders, false)
+      readonly property string hereOnly: Model.hereOnly(root.ov.status, d.id, root.tr)
       spacing: Style.space(10)
 
       PanelHero {
@@ -504,12 +490,7 @@ Item {
         foreground: root.foreground
         fontFamily: root.fontFamily
         iconComponent: Component {
-          Text {
-            text: root.device && root.device.connected ? Model.GLYPHS.device : Model.GLYPHS.deviceOff
-            color: root.foreground
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.display
-          }
+          Symbol { text: root.device && root.device.connected ? Model.GLYPHS.device : Model.GLYPHS.deviceOff }
         }
       }
 
@@ -541,7 +522,8 @@ Item {
       }
       Act {
         text: root.tr("manager.copyId")
-        onClicked: { sync.copy(root.device.id); sync.actionStatus = root.tr("pair.copied") }
+        enabled: true
+        onClicked: sync.copy(root.device.id)
       }
 
       Header { text: root.tr("manager.deviceFolders") }
@@ -579,13 +561,14 @@ Item {
       }
 
       PanelSeparator { width: parent.width; foreground: root.foreground }
-      Message { text: root.tr("manager.revokeHelp") }
+      Message { text: hereOnly || root.tr("manager.revokeHelp") }
       Act {
-        text: root.tr("manager.revoke")
+        text: root.tr(hereOnly ? "manager.revokeHere" : "manager.revoke")
         foreground: root.urgent
         onClicked: {
           var id = root.device.id
-          root.ask(root.tr("manager.revokeConfirm").arg(root.deviceTitle(root.device, id)), root.tr("manager.revokeButton"),
+          var words = root.tr(hereOnly ? "manager.revokeHereConfirm" : "manager.revokeConfirm")
+          question.ask(Model.fill(words, root.deviceTitle(root.device, id), hereOnly), root.tr("manager.revokeButton"),
             function() { sync.revoke(id); root.show("", "") })
         }
       }
@@ -596,51 +579,58 @@ Item {
   Component {
     id: offeredView
     Column {
-      readonly property var o: root.offered || ({})
+      id: offer
+      readonly property var proposal: Model.byId(root.ov.status.offered, root.viewId)
+      readonly property var o: proposal || ({ id: root.viewId })
       spacing: Style.space(10)
+
+      function accept() {
+        if (acceptButton.enabled) acceptance.send(Model.acceptArgs(offer.o.id, offeredPath.text))
+      }
+
+      // The place to suggest is given once: what is typed over it is the
+      // person's, whatever the daemon says in the meantime.
+      Component.onCompleted: offeredPath.text = Model.suggestedPath(offer.o.label, offer.o.id)
+
+      Submission {
+        id: acceptance
+        service: sync
+        name: Model.named(root.tr("action.accept"), Model.folderTitle(offer.o))
+        onAccepted: root.show("folder", root.viewId)
+      }
 
       PanelHero {
         width: parent.width
-        title: o.label || o.id
-        meta: root.tr("manager.offeredBy").arg(Model.deviceName(o.device, root.ov.devices))
+        title: Model.folderTitle(offer.o)
+        meta: offer.proposal ? root.tr("manager.offeredBy").arg(Model.deviceName(offer.o.device, root.ov.devices)) : ""
         foreground: root.foreground
         fontFamily: root.fontFamily
-        iconComponent: Component {
-          Text {
-            text: Model.GLYPHS.offered
-            color: root.foreground
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.display
-          }
-        }
+        iconComponent: Component { Symbol { text: Model.GLYPHS.offered } }
       }
-      Message { text: root.tr("manager.offeredHelp") }
+      Message { text: root.tr(offer.proposal ? "manager.offeredHelp" : "manager.gone") }
       TextField {
         id: offeredPath
         width: parent.width
-        text: Model.suggestedPath(o.label, o.id)
         foreground: root.foreground
         font.family: root.fontFamily
-        onAccepted: accept.clicked()
+        onAccepted: offer.accept()
       }
+      Refusal { form: acceptance }
       Act {
-        id: accept
+        id: acceptButton
         text: root.tr("action.accept")
-        enabled: !sync.busy && offeredPath.text.trim() !== ""
-        onClicked: {
-          var id = root.offered.id
-          sync.acceptOffered(root.offered, offeredPath.text)
-          root.show("folder", id)
-        }
+        enabled: !!offer.proposal && !sync.busy && offeredPath.text.trim() !== ""
+        onClicked: offer.accept()
       }
 
       PanelSeparator { width: parent.width; foreground: root.foreground }
-      Message { text: root.tr("manager.ignoreHelp").arg(Model.CLI + " folder add " + o.id) }
+      Message { text: root.tr("manager.ignoreHelp").arg(Model.CLI + " folder add " + offer.o.id) }
       Act {
         text: root.tr("manager.ignore")
+        enabled: !!offer.proposal && !sync.busy
         onClicked: {
-          var folder = root.offered
-          root.ask(root.tr("manager.ignoreConfirm").arg(Model.folderTitle(folder)), root.tr("manager.ignoreButton"),
+          var folder = offer.proposal
+          question.ask(root.tr("manager.ignoreConfirm").arg(Model.folderTitle(folder)), root.tr("manager.ignoreButton"),
             function() { sync.ignoreOffered(folder); root.show("", "") })
         }
       }
@@ -654,6 +644,7 @@ Item {
       id: form
       property string type: "sendreceive"
       property var chosen: []
+      property string newId: ""
       spacing: Style.space(10)
 
       function toggle(id) {
@@ -662,19 +653,25 @@ Item {
           : form.chosen.concat([id])
       }
 
+      function create() {
+        var args = Model.addFolderArgs(newPath.text, newLabel.text, form.type, form.chosen, Model.randomTail())
+        form.newId = args[2]
+        creation.send(args)
+      }
+
+      Submission {
+        id: creation
+        service: sync
+        name: Model.named(root.tr("manager.create"), newPath.text)
+        onAccepted: root.show("folder", form.newId)
+      }
+
       PanelHero {
         width: parent.width
         title: root.tr("manager.newFolder")
         foreground: root.foreground
         fontFamily: root.fontFamily
-        iconComponent: Component {
-          Text {
-            text: Model.GLYPHS.folder
-            color: root.foreground
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.display
-          }
-        }
+        iconComponent: Component { Symbol { text: Model.GLYPHS.folder } }
       }
       Message { text: root.tr("manager.newFolderHelp") }
 
@@ -689,7 +686,7 @@ Item {
         id: newLabel
         width: parent.width
         placeholderText: newPath.text.trim() !== ""
-          ? root.tr("manager.nameDefault").arg(Model.labelFromPath(newPath.text))
+          ? root.tr("manager.nameDefault").arg(Model.unmarked(Model.labelFromPath(newPath.text)))
           : root.tr("manager.name")
         foreground: root.foreground
         font.family: root.fontFamily
@@ -722,13 +719,11 @@ Item {
         }
       }
 
+      Refusal { form: creation }
       Act {
         text: root.tr("manager.create")
         enabled: !sync.busy && newPath.text.trim() !== ""
-        onClicked: {
-          var id = sync.createFolder(newPath.text, newLabel.text, form.type, form.chosen)
-          if (id) root.show("folder", id)
-        }
+        onClicked: form.create()
       }
     }
   }
@@ -750,55 +745,77 @@ Item {
           : pairForm.grant.concat([id])
       }
 
+      function adopt() {
+        if (!adoptButton.enabled) return
+        var text = Model.joinString(joinText.text)
+        if (text !== "") adoption.send(Model.adoptArgs(pairForm.untrusted, pairForm.grant), true, text)
+        else adoption.error = root.tr("manager.badJoin")
+      }
+
+      // A code opens the group to whoever has it: none stays valid once the
+      // view is gone.
+      Component.onDestruction: sync.dropCode()
+
+      Submission {
+        id: adoption
+        service: sync
+        name: root.tr("manager.adopt")
+        onAccepted: function(reply) {
+          var device = {}
+          try { device = JSON.parse(reply) || {} } catch (e) {}
+          joinText.text = ""
+          sync.say(device.name ? Model.fill(root.tr("pair.done"), Model.clean(device.name)) : root.tr("done"))
+        }
+      }
+
       PanelHero {
         width: parent.width
         title: root.tr("manager.addDevice")
         foreground: root.foreground
         fontFamily: root.fontFamily
-        iconComponent: Component {
-          Text {
-            text: Model.GLYPHS.pair
-            color: root.foreground
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.display
+        iconComponent: Component { Symbol { text: Model.GLYPHS.pair } }
+      }
+
+      // What a device is given is chosen before its code is shown: a choice
+      // made under a code would look like it changes that code.
+      Column {
+        visible: !sync.offer
+        width: parent.width
+        spacing: pairForm.spacing
+
+        Header { text: root.tr("manager.trust") }
+        ButtonGroup {
+          options: [
+            { value: "trusted", label: root.tr("manager.trusted") },
+            { value: "untrusted", label: root.tr("manager.untrusted") }
+          ]
+          value: pairForm.untrusted ? "untrusted" : "trusted"
+          foreground: root.foreground
+          background: root.background
+          fontFamily: root.fontFamily
+          onChanged: function(value) { pairForm.untrusted = value === "untrusted" }
+        }
+        Message { text: pairForm.untrusted ? root.tr("manager.untrustedHelp") : root.tr("manager.trustedHelp") }
+
+        Header { visible: pairForm.grantable.length > 0; text: root.tr("manager.grant") }
+        Repeater {
+          model: pairForm.grantable
+          Toggle {
+            required property var modelData
+            width: pairForm.width
+            label: Model.folderTitle(modelData)
+            description: Model.clean(modelData.path)
+            checked: Model.contains(pairForm.grant, modelData.id)
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            onClicked: pairForm.toggle(modelData.id)
           }
         }
-      }
 
-      Header { text: root.tr("manager.trust") }
-      ButtonGroup {
-        options: [
-          { value: "trusted", label: root.tr("manager.trusted") },
-          { value: "untrusted", label: root.tr("manager.untrusted") }
-        ]
-        value: pairForm.untrusted ? "untrusted" : "trusted"
-        foreground: root.foreground
-        background: root.background
-        fontFamily: root.fontFamily
-        onChanged: function(value) { pairForm.untrusted = value === "untrusted" }
-      }
-      Message { text: pairForm.untrusted ? root.tr("manager.untrustedHelp") : root.tr("manager.trustedHelp") }
-
-      Header { visible: pairForm.grantable.length > 0; text: root.tr("manager.grant") }
-      Repeater {
-        model: pairForm.grantable
-        Toggle {
-          required property var modelData
-          width: pairForm.width
-          label: Model.folderTitle(modelData)
-          description: modelData.path || ""
-          checked: Model.contains(pairForm.grant, modelData.id)
-          foreground: root.foreground
-          fontFamily: root.fontFamily
-          onClicked: pairForm.toggle(modelData.id)
+        Act {
+          text: root.tr("manager.showCode")
+          onClicked: sync.showCode(pairForm.untrusted, pairForm.grant)
         }
-      }
-
-      Act {
-        visible: !sync.offer
-        text: root.tr("manager.showCode")
-        enabled: !sync.busy
-        onClicked: sync.pair(pairForm.untrusted, pairForm.grant)
       }
 
       Column {
@@ -832,33 +849,41 @@ Item {
           spacing: Style.space(8)
           Act {
             text: root.tr("pair.copy")
-            onClicked: { sync.copy(sync.offer.payload); sync.actionStatus = root.tr("pair.copied") }
+            enabled: true
+            onClicked: sync.copy(sync.offer.payload)
           }
           Act {
             text: root.tr("pair.cancel")
-            onClicked: sync.cancelPairing()
+            enabled: true
+            onClicked: sync.dropCode()
           }
         }
       }
 
-      PanelSeparator { width: parent.width; foreground: root.foreground }
-      Header { text: root.tr("manager.headless") }
-      Message { text: root.tr("manager.headlessHelp").arg(Model.CLI) }
-      TextField {
-        id: joinText
+      Column {
+        visible: !sync.offer
         width: parent.width
-        placeholderText: root.tr("manager.joinPlaceholder")
-        foreground: root.foreground
-        font.family: root.fontFamily
-        onAccepted: adopt.clicked()
-      }
-      Act {
-        id: adopt
-        text: root.tr("manager.adopt")
-        enabled: !sync.busy && joinText.text.trim() !== ""
-        onClicked: {
-          if (sync.adopt(joinText.text, pairForm.untrusted, pairForm.grant)) joinText.text = ""
-          else sync.lastError = root.tr("manager.badJoin")
+        spacing: pairForm.spacing
+
+        PanelSeparator { width: parent.width; foreground: root.foreground }
+        Header { text: root.tr("manager.headless") }
+        Message { text: root.tr("manager.headlessHelp").arg(Model.CLI) }
+        TextField {
+          id: joinText
+          width: parent.width
+          readOnly: adoption.waiting
+          placeholderText: root.tr("manager.joinPlaceholder")
+          foreground: root.foreground
+          font.family: root.fontFamily
+          onAccepted: pairForm.adopt()
+        }
+        Refusal { form: adoption }
+        Message { visible: adoption.waiting; text: root.tr("pair.meeting") }
+        Act {
+          id: adoptButton
+          text: root.tr("manager.adopt")
+          enabled: !sync.busy && joinText.text.trim() !== ""
+          onClicked: pairForm.adopt()
         }
       }
     }
@@ -873,6 +898,22 @@ Item {
     font.family: root.fontFamily
     font.pixelSize: Style.font.bodySmall
     wrapMode: Text.Wrap
+  }
+
+  // Refusal: why the daemon did not take a form, next to it.
+  component Refusal: Message {
+    required property Submission form
+    visible: text !== ""
+    text: Model.clean(form.error)
+    color: root.urgent
+  }
+
+  // Symbol: a glyph of the font.
+  component Symbol: Text {
+    textFormat: Text.PlainText
+    color: root.foreground
+    font.family: root.fontFamily
+    font.pixelSize: Style.font.display
   }
 
   component Header: PanelSectionHeader {
@@ -903,10 +944,9 @@ Item {
       anchors.rightMargin: Style.space(8)
       spacing: Style.space(8)
 
-      Text {
+      Symbol {
         text: entry.glyph
         color: entry.glyphColor
-        font.family: root.fontFamily
         font.pixelSize: Style.font.icon
         Layout.alignment: Qt.AlignVCenter
       }
@@ -962,10 +1002,9 @@ Item {
       anchors.leftMargin: Style.space(4)
       spacing: Style.space(8)
 
-      Text {
+      Symbol {
         text: line.glyph
         color: line.glyphColor
-        font.family: root.fontFamily
         font.pixelSize: Style.font.icon
         Layout.alignment: Qt.AlignVCenter
       }
@@ -1012,5 +1051,6 @@ Item {
     fontFamily: root.fontFamily
     bordered: true
     enabled: !sync.busy
+    opacity: enabled ? 1 : 0.5
   }
 }

@@ -38,10 +38,12 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,12 +87,23 @@ fun HomeScreen(core: Core, nav: Nav) {
     val ctx = LocalContext.current
     val chrome = LocalChrome.current
     val scope = rememberCoroutineScope()
-    val st = polled { JSONObject(core.api("GET", "/status")) }
-    val folders = polled { JSONArray(core.api("GET", "/folders")).objects() }
-    val devices = polled(every = 5000) { JSONArray(core.api("GET", "/devices")).objects() }
+    val st = polled(chrome.acted) { JSONObject(core.api("GET", "/status")) }
+    val folders = polled(chrome.acted) { JSONArray(core.api("GET", "/folders")).objects() }
+    val devices = polled(chrome.acted, every = 5000) { JSONArray(core.api("GET", "/devices")).objects() }
     val requested = stringResource(R.string.sync_requested)
     var menu by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
+    // What is asked about a problem, with the ID of its folder or of its node:
+    // the problems listed may change under the question. It goes away with its
+    // problem, which needs no answer any more.
+    var rotating by rememberSaveable { mutableStateOf<String?>(null) }
+    var givingUp by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(st) {
+        if (st == null) return@LaunchedEffect // not read yet, as after a rotation
+        val problems = st.optJSONArray("problems")?.objects().orEmpty()
+        if (problems.none { it.callsFor("rotate-key") && it.optString("folder") == rotating }) rotating = null
+        if (problems.none { it.callsFor("give-up-node") && it.optString("device") == givingUp }) givingUp = null
+    }
     val scroll = TopAppBarDefaults.pinnedScrollBehavior()
     val hasCamera = folders?.any { it.optString("path") == cameraDir } ?: true
     Scaffold(
@@ -156,7 +169,9 @@ fun HomeScreen(core: Core, nav: Nav) {
                 if (st == null) return@LazyColumn
                 item { Hero(st, devices, stringResource(R.string.app_name), nav) }
                 item { Permissions(compact = true) }
-                items(st.optJSONArray("problems")?.objects().orEmpty()) { p -> ProblemCard(core, p, nav) }
+                items(keyed(st.optJSONArray("problems")?.objects().orEmpty()), key = { it.first }) { (_, p) ->
+                    ProblemCard(core, p, folders, nav, onRotateKey = { rotating = it }, onGiveUpNode = { givingUp = it })
+                }
                 if (folders != null) {
                     item { Heading(stringResource(R.string.tab_folders)) }
                     item { Folders(folders, st, devices, hasCamera, nav) }
@@ -169,6 +184,45 @@ fun HomeScreen(core: Core, nav: Nav) {
                 }
             }
         }
+    }
+    rotating?.let { folder ->
+        val title = folderTitle(folders, folder)
+        ConfirmDialog(
+            stringResource(R.string.rotate_key_title, title),
+            stringResource(R.string.rotate_key_text),
+            stringResource(R.string.rotate_key),
+            onConfirm = {
+                chrome.act(said = { chrome.text(R.string.rotate_key_done, title) }) { core.api("POST", "/folders/$folder/rotate-key") }
+            },
+            onDismiss = { rotating = null },
+        )
+    }
+    givingUp?.let { node ->
+        val name = deviceName(devices?.firstOrNull { it.optString("id") == node }, node)
+        ConfirmDialog(
+            stringResource(R.string.give_up_title, name),
+            stringResource(R.string.give_up_text),
+            stringResource(R.string.give_up_node),
+            onConfirm = {
+                chrome.act(said = { chrome.text(R.string.give_up_done, name) }) {
+                    core.api("POST", "/problems/dismiss", JSONObject().put("kind", "restore-pending").put("device", node))
+                }
+            },
+            onDismiss = { givingUp = null },
+        )
+    }
+}
+
+/**
+ * The problems, each with a key of its own: a card stays where it is read, and
+ * under the finger, when others come before it. The list refuses the same key
+ * twice, and two problems can be alike: their rank tells them apart.
+ */
+private fun keyed(problems: List<JSONObject>): List<Pair<String, JSONObject>> {
+    val ranks = mutableMapOf<String, Int>()
+    return problems.map { p ->
+        val key = listOf("source", "kind", "folder", "device", "other", "name").joinToString("\n") { p.optString(it) }
+        "$key\n${ranks.merge(key, 1, Int::plus)}" to p
     }
 }
 
@@ -346,10 +400,13 @@ private fun Folders(folders: List<JSONObject>, st: JSONObject, devices: List<JSO
         folders.forEach { f ->
             val tone = folderTone(f)
             val type = f.optString("type")
+            val files = f.optInt("localFiles")
             val detail = listOfNotNull(
                 folderState(f),
                 if (type != "sendreceive") label("type_", type) else null,
-                f.optInt("localFiles").let { pluralStringResource(R.plurals.folder_files_short, it, it, size(f.optLong("localBytes"))) },
+                // Of a folder that cannot be opened, the files are not known.
+                if (files == 0 && f.optString("state") == "error") null
+                else pluralStringResource(R.plurals.folder_files_short, files, files, size(f.optLong("localBytes"))),
             ).joinToString(" · ")
             Item(
                 folderTitle(f),
@@ -386,7 +443,8 @@ private fun Folders(folders: List<JSONObject>, st: JSONObject, devices: List<JSO
             val by = devices?.firstOrNull { it.optString("id") == o.optString("device") }
             Item(
                 o.optString("label").ifEmpty { id },
-                stringResource(R.string.ignored_by, deviceName(by, o.optString("device"))),
+                if (st.optBoolean("untrusted")) stringResource(R.string.vault_removed)
+                else stringResource(R.string.ignored_by, deviceName(by, o.optString("device"))),
                 icon = { Tile(Glyphs.Folder, TileStyle.NEUTRAL) },
                 onClick = { nav.open("accept/$id") },
             )
@@ -435,18 +493,31 @@ private fun DeviceCard(d: JSONObject, modifier: Modifier, onClick: () -> Unit) {
     }
 }
 
-/** A problem: what, where, from which device, and the action it calls for. */
+/** Whether a problem calls for this action here: those of another device are dealt with there. */
+private fun JSONObject.callsFor(action: String) = optString("source").isEmpty() && optString("action") == action
+
+/**
+ * A problem: what, where, what to do about it, from which device, and the
+ * action it calls for. The core's own words come last, for whoever looks
+ * further. The screen asks before a key is renewed or a node given up: a card
+ * may leave its place, or the screen, under a question.
+ */
 @Composable
-private fun ProblemCard(core: Core, p: JSONObject, nav: Nav) {
-    val ctx = LocalContext.current
+private fun ProblemCard(
+    core: Core, p: JSONObject, folders: List<JSONObject>?, nav: Nav,
+    onRotateKey: (folder: String) -> Unit, onGiveUpNode: (node: String) -> Unit,
+) {
     val chrome = LocalChrome.current
-    val scope = rememberCoroutineScope()
     val tone = if (p.optString("level") == "error") Tone.BAD else Tone.ATTENTION
     // Another device's problem (a hub without a screen, say): its name, and
     // when it made its list.
     val source = p.optString("source")
     val folder = p.optString("folder")
+    val title = folderTitle(folders, folder)
+    val kind = p.optString("kind")
     val action = p.optString("action")
+    // The core lists the first problems of a kind in a folder, then one that stands for the others.
+    val more = p.optInt("more")
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
@@ -458,12 +529,18 @@ private fun ProblemCard(core: Core, p: JSONObject, nav: Nav) {
                 Badge(tone.glyph(), tone)
                 Spacer(Modifier.size(16.dp))
                 Column(Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(label("problem_", p.optString("kind")), style = MaterialTheme.typography.titleMedium)
-                    val place = listOf(folder, p.optString("name")).filter { it.isNotEmpty() }.joinToString(" › ")
+                    Text(label("problem_", kind), style = MaterialTheme.typography.titleMedium)
+                    val place = listOf(title, p.optString("name")).filter { it.isNotEmpty() }.joinToString(" › ")
                     if (place.isNotEmpty()) Text(place, style = MaterialTheme.typography.labelLarge, color = tone.color())
-                    if (p.optString("message").isNotEmpty()) {
-                        Text(p.optString("message"), style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    // Of a kind this version does not know, the core's words are all there is.
+                    val help = if (more > 0) pluralStringResource(R.plurals.problem_more, more, more)
+                    else label("help_", kind).takeIf { it != kind }
+                    if (help != null) {
+                        Text(help, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (more == 0 && p.optString("message").isNotEmpty()) {
+                        Text(p.optString("message"), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = if (help != null) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium)
                     }
                     if (source.isNotEmpty()) {
                         val who = p.optString("sourceName").ifEmpty { source.take(7) }
@@ -474,20 +551,26 @@ private fun ProblemCard(core: Core, p: JSONObject, nav: Nav) {
                 }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                if (source.isEmpty() && folder.isNotEmpty() && action in setOf("rescan", "confirm-deletions", "resolve-conflict")) {
+                if (source.isEmpty() && folder.isNotEmpty() &&
+                    (more > 0 || action in setOf("rescan", "confirm-deletions", "resolve-conflict"))
+                ) {
                     TextButton(onClick = { nav.open("folder/$folder") }) { Text(stringResource(R.string.open_folder)) }
                 }
                 if (action == "dismiss") {
                     TextButton(onClick = {
-                        scope.launch {
-                            runCatching {
-                                core.api("POST", "/problems/dismiss", JSONObject().put("kind", p.optString("kind"))
-                                    .put("folder", folder).put("device", p.optString("device")).put("source", source))
-                            }.onFailure { chrome.say(friendly(ctx, it)) }
+                        chrome.act {
+                            core.api("POST", "/problems/dismiss", JSONObject().put("kind", kind)
+                                .put("folder", folder).put("device", p.optString("device")).put("source", source))
                         }
                     }) { Text(stringResource(R.string.dismiss)) }
                 }
-                if (p.optString("kind") == "no-recovery-sheet" && source.isEmpty()) {
+                if (p.callsFor("rotate-key")) {
+                    TextButton(onClick = { onRotateKey(folder) }) { Text(stringResource(R.string.rotate_key)) }
+                }
+                if (p.callsFor("give-up-node")) {
+                    TextButton(onClick = { onGiveUpNode(p.optString("device")) }) { Text(stringResource(R.string.give_up_node)) }
+                }
+                if (p.callsFor("recovery-sheet")) {
                     TextButton(onClick = { nav.open("sheet") }) { Text(stringResource(R.string.sheet_create)) }
                 }
             }

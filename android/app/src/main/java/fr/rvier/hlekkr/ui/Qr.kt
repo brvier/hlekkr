@@ -1,13 +1,9 @@
 package fr.rvier.hlekkr.ui
 
 import android.Manifest
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.provider.Settings
 import android.util.Log
 import android.util.Size
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -28,10 +24,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -52,7 +48,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import androidx.core.net.toUri
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
@@ -65,6 +61,7 @@ import fr.rvier.hlekkr.R
 import fr.rvier.hlekkr.TAG
 import org.json.JSONArray
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /** A QR code from the core: one string of 0 and 1 per row, quiet zone included. */
@@ -96,9 +93,11 @@ fun QrScanner(onCode: (String) -> Unit, modifier: Modifier = Modifier) {
     val callback = rememberUpdatedState(onCode)
     val last = remember { AtomicReference<String?>(null) }
     val executor = remember { Executors.newSingleThreadExecutor() }
+    val closed = remember { AtomicBoolean() }
     val provider = remember { AtomicReference<ProcessCameraProvider?>() }
     DisposableEffect(Unit) {
         onDispose {
+            closed.set(true)
             provider.get()?.unbindAll()
             executor.shutdown()
         }
@@ -112,8 +111,9 @@ fun QrScanner(onCode: (String) -> Unit, modifier: Modifier = Modifier) {
             }
             val future = ProcessCameraProvider.getInstance(ctx)
             future.addListener({
-                val p = future.get()
-                provider.set(p)
+                // The provider may take a second to come: attached then to a
+                // scanner already closed, the camera would stay on.
+                if (closed.get()) return@addListener
                 val preview = Preview.Builder().build().also { it.setSurfaceProvider(view.surfaceProvider) }
                 // The pairing codes are dense (addresses and a token): the
                 // default 640×480 is too coarse to read them from a screen.
@@ -131,10 +131,13 @@ fun QrScanner(onCode: (String) -> Unit, modifier: Modifier = Modifier) {
                     image.close()
                     if (text != null && last.getAndSet(text) != text) view.post { callback.value(text) }
                 }
-                p.unbindAll()
                 // No camera, or taken by another app: the preview stays black.
-                runCatching { p.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis) }
-                    .onFailure { Log.w(TAG, "camera: ${it.message}") }
+                runCatching {
+                    val p = future.get()
+                    provider.set(p)
+                    p.unbindAll()
+                    p.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
+                }.onFailure { Log.w(TAG, "camera: ${it.message}") }
             }, ContextCompat.getMainExecutor(ctx))
             view
         })
@@ -143,22 +146,26 @@ fun QrScanner(onCode: (String) -> Unit, modifier: Modifier = Modifier) {
 }
 
 /**
- * Shows [content] once the camera is allowed: asks at once, and explains,
- * with the way to the system settings if the person said no.
+ * Shows [content] once the camera is allowed: asks at once, and otherwise
+ * explains, with a button that asks again or opens the system settings.
  */
 @Composable
 fun WithCamera(content: @Composable () -> Unit) {
     val ctx = LocalContext.current
-    var granted by remember {
-        mutableStateOf(ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+    var granted by remember { mutableStateOf<Boolean?>(null) }
+    var asked by rememberSaveable { mutableStateOf(false) }
+    val ask = rememberAsk(Manifest.permission.CAMERA)
+    // Read again after Android's question, and back from the settings.
+    LifecycleResumeEffect(Unit) {
+        granted = ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        if (granted == false && !asked) {
+            asked = true
+            ask(false)
+        }
+        onPauseOrDispose {}
     }
-    var refused by remember { mutableStateOf(false) }
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        granted = it
-        refused = !it
-    }
-    LaunchedEffect(Unit) { if (!granted) permission.launch(Manifest.permission.CAMERA) }
-    if (granted) {
+    if (granted == null) return
+    if (granted == true) {
         content()
         return
     }
@@ -169,13 +176,7 @@ fun WithCamera(content: @Composable () -> Unit) {
             icon = { Badge(Glyphs.Camera, Tone.ATTENTION) },
         )
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.End) {
-            TextButton(onClick = {
-                if (refused) {
-                    ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${ctx.packageName}".toUri()))
-                } else {
-                    permission.launch(Manifest.permission.CAMERA)
-                }
-            }) { Text(stringResource(if (refused) R.string.open_settings else R.string.grant)) }
+            TextButton(onClick = { ask(true) }) { Text(stringResource(R.string.grant)) }
         }
     }
 }

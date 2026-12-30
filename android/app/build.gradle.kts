@@ -152,7 +152,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
     // Already brought by the libraries above: declared because the app calls it.
     implementation("androidx.core:core-ktx:1.19.1")
-    // Background synchronization: MediaStore trigger, network constraints.
+    // Background synchronization: periodic wake, network constraints.
     implementation("androidx.work:work-runtime-ktx:2.12.0")
     // QR code scanning without Google services (SPEC.md §10).
     implementation("androidx.camera:camera-camera2:1.7.0")

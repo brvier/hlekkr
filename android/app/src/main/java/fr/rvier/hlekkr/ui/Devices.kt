@@ -17,10 +17,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -29,13 +27,12 @@ import androidx.compose.ui.unit.dp
 import fr.rvier.hlekkr.R
 import fr.rvier.hlekkr.api
 import fr.rvier.hlekkr.core.mobile.Core
-import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
 @Composable
 fun DevicesScreen(core: Core, nav: Nav) {
-    val devices = polled { JSONArray(core.api("GET", "/devices")).objects() }
+    val devices = polled(LocalChrome.current.acted) { JSONArray(core.api("GET", "/devices")).objects() }
     Page(
         stringResource(R.string.tab_devices),
         onBack = nav::back,
@@ -103,27 +100,18 @@ fun DeviceItem(d: JSONObject, onClick: (() -> Unit)? = null, trailing: (@Composa
  * removal from the group.
  */
 @Composable
-fun DeviceScreen(core: Core, id: String, nav: Nav) {
+fun DeviceScreen(core: Core, screen: Screen, nav: Nav) {
+    val id = screen.arg
     val ctx = LocalContext.current
     val chrome = LocalChrome.current
-    val scope = rememberCoroutineScope()
-    // Bumped after an action, to read the lists again at once.
-    var tick by remember(id) { mutableIntStateOf(0) }
-    var removing by remember(id) { mutableStateOf(false) }
-    var sharing by remember(id) { mutableStateOf(false) }
-    var unsharing by remember(id) { mutableStateOf<JSONObject?>(null) }
-    val devices = polled(id, tick) { JSONArray(core.api("GET", "/devices")).objects() }
-    val folders = polled(id, tick) { JSONArray(core.api("GET", "/folders")).objects() }
+    var removing by rememberSaveable { mutableStateOf(false) }
+    var sharing by rememberSaveable { mutableStateOf(false) }
+    // The ID of the folder to stop sharing.
+    var unsharing by rememberSaveable { mutableStateOf<String?>(null) }
+    val devices = polled(chrome.acted) { JSONArray(core.api("GET", "/devices")).objects() }
+    val folders = polled(chrome.acted) { JSONArray(core.api("GET", "/folders")).objects() }
     val d = devices?.firstOrNull { it.optString("id") == id }
     val who = deviceName(d, id)
-    fun act(done: String, block: suspend () -> Unit) {
-        scope.launch {
-            runCatching { block() }
-                .onSuccess { chrome.say(done) }
-                .onFailure { chrome.say(friendly(ctx, it)) }
-            tick++
-        }
-    }
     val copied = stringResource(R.string.copied)
     val shared = folders.orEmpty().filter { id in it.optJSONArray("devices").strings() }
     val others = folders.orEmpty().filter { id !in it.optJSONArray("devices").strings() && it.optString("type") != "vault" }
@@ -164,7 +152,7 @@ fun DeviceScreen(core: Core, id: String, nav: Nav) {
                             icon = { Badge(Glyphs.Folder, tone) },
                             onClick = { nav.open("folder/" + f.optString("id")) },
                             trailing = {
-                                IconButton(onClick = { unsharing = f }) { Icon(Glyphs.Close, stringResource(R.string.unshare)) }
+                                IconButton(onClick = { unsharing = f.optString("id") }) { Icon(Glyphs.Close, stringResource(R.string.unshare)) }
                             },
                         )
                     }
@@ -186,15 +174,14 @@ fun DeviceScreen(core: Core, id: String, nav: Nav) {
             }
         }
     }
-    unsharing?.let { f ->
+    folders?.firstOrNull { it.optString("id") == unsharing }?.let { f ->
         val title = folderTitle(f)
-        val done = stringResource(R.string.unshared_done, title, who)
         ConfirmDialog(
             stringResource(R.string.unshare_title, title, who),
             stringResource(R.string.unshare_text, who),
             stringResource(R.string.unshare_confirm),
             onConfirm = {
-                act(done) {
+                chrome.act(said = { chrome.text(R.string.unshared_done, title, who) }) {
                     core.api("DELETE", "/folders/" + f.optString("id") + "/devices/" + id)
                 }
             },
@@ -204,10 +191,9 @@ fun DeviceScreen(core: Core, id: String, nav: Nav) {
     if (sharing) {
         PickDialog(stringResource(R.string.share_pick_device_title, who), onDismiss = { sharing = false }) {
             others.forEach { f ->
-                val done = stringResource(R.string.shared_done, folderTitle(f), who)
                 Item(folderTitle(f), prettyPath(f.optString("path")), icon = { Badge(Glyphs.Folder, Tone.IDLE) }, onClick = {
                     sharing = false
-                    act(done) {
+                    chrome.act(said = { chrome.text(R.string.shared_done, folderTitle(f), who) }) {
                         core.api("POST", "/folders/" + f.optString("id") + "/devices", JSONObject().put("device", id))
                     }
                 })
@@ -215,16 +201,13 @@ fun DeviceScreen(core: Core, id: String, nav: Nav) {
         }
     }
     if (removing) {
-        val done = stringResource(R.string.device_removed, who)
         ConfirmDialog(
             stringResource(R.string.device_remove_title, who),
             stringResource(R.string.device_remove_text),
             stringResource(R.string.device_remove_confirm),
             onConfirm = {
-                scope.launch {
-                    runCatching { core.api("DELETE", "/devices/$id") }
-                        .onSuccess { chrome.say(done); nav.back() }
-                        .onFailure { chrome.say(friendly(ctx, it)) }
+                chrome.act(said = { chrome.text(R.string.device_removed, who) }, then = { nav.leave(screen) }) {
+                    core.api("DELETE", "/devices/$id")
                 }
             },
             onDismiss = { removing = false },

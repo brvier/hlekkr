@@ -26,6 +26,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -66,7 +69,7 @@ object Connected {
     fun ensure(context: Context) {
         when (mode(context)) {
             OFF -> return
-            WIFI -> if (metered(context)) {
+            WIFI -> if (NetworkMonitor.metered(context)) {
                 resumeOnWifi(context)
                 return
             }
@@ -84,15 +87,6 @@ object Connected {
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED).build())
             .build()
         WorkManager.getInstance(context).enqueueUniqueWork(RESUME, ExistingWorkPolicy.REPLACE, req)
-    }
-
-    fun metered(caps: NetworkCapabilities?): Boolean =
-        caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-
-    private fun metered(context: Context): Boolean {
-        val cm = context.getSystemService(ConnectivityManager::class.java)
-        return metered(cm.activeNetwork?.let { cm.getNetworkCapabilities(it) })
     }
 }
 
@@ -117,25 +111,29 @@ class ConnectedService : Service() {
             if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0,
         )
         scope.launch {
-            runCatching { withContext(Dispatchers.IO) { CoreHolder.get(this@ConnectedService) } }
-                .onFailure {
-                    Log.w(TAG, "stay connected: core not started", it)
-                    stopSelf()
-                    return@launch
-                }
-            // Files to receive: a synchronization keeps the phone awake for
-            // the transfer, and shows it.
-            CoreHolder.events.collect { e ->
-                if (e.optString("type") == "folder-state" && e.optString("message") == "syncing") {
-                    Scheduler.syncNow(this@ConnectedService)
-                }
+            val core = try {
+                withContext(Dispatchers.IO) { CoreHolder.get(this@ConnectedService) }
+            } catch (e: Exception) {
+                ensureActive()
+                Log.w(TAG, "stay connected: core not started", e)
+                stopSelf()
+                return@launch
             }
+            // Files to receive: a synchronization keeps the phone awake for
+            // the transfer, and shows it. The core says "syncing" at each new
+            // attempt, also at what cannot move for now: not again for that.
+            CoreHolder.events
+                .filter { it.optString("type") == "folder-state" && it.optString("message") == "syncing" }
+                .conflate()
+                .collect {
+                    if (withContext(Dispatchers.IO) { core.syncDue() }) Scheduler.syncNow(this@ConnectedService)
+                }
         }
         if (Connected.mode(this) == Connected.WIFI) {
             val cm = getSystemService(ConnectivityManager::class.java)
             val cb = object : ConnectivityManager.NetworkCallback() {
                 override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                    if (Connected.metered(caps)) {
+                    if (NetworkMonitor.metered(this@ConnectedService)) {
                         Connected.resumeOnWifi(this@ConnectedService)
                         stopSelf()
                     }

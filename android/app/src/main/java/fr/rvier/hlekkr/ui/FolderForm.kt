@@ -18,8 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -27,21 +26,21 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import fr.rvier.hlekkr.R
-import fr.rvier.hlekkr.Scheduler
 import fr.rvier.hlekkr.api
 import fr.rvier.hlekkr.core.mobile.Core
+import fr.rvier.hlekkr.core.mobile.Mobile
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.nio.file.Files
 import java.text.Normalizer
 import kotlin.random.Random
 
-/** Where a folder goes by default: at the root of the shared storage. */
+/** Where a folder goes by default: at the root of the shared storage, under a name it accepts. */
 private fun defaultPath(label: String): String =
-    File(Environment.getExternalStorageDirectory(), label.replace('/', '_').trim().ifEmpty { "Dossier" }).path
+    File(Environment.getExternalStorageDirectory(), Mobile.storageName(label.trim()).ifEmpty { "Dossier" }).path
 
 /** A folder ID from its name (config.ValidFolderID), unique enough to share. */
 private fun newID(label: String): String {
@@ -51,43 +50,53 @@ private fun newID(label: String): String {
     return "$slug-$tail"
 }
 
+/** Whether a directory holds anything; its first entry is enough to know. */
+private fun hasFiles(dir: File): Boolean =
+    runCatching { Files.newDirectoryStream(dir.toPath()).use { it.iterator().hasNext() } }.getOrDefault(false)
+
 /**
- * Accepts a folder offered by another device ([offered]: its ID) or creates
- * a new one to share. Accepting is one step: the place and the options have
- * sensible defaults, shown in words and changed only if wanted.
+ * Accepts a folder offered by another device (its ID is in the route) or
+ * creates a new one to share. Accepting is one step: the place and the
+ * options have sensible defaults, shown in words and changed only if wanted.
  */
 @Composable
-fun FolderForm(core: Core, offered: String?, nav: Nav) {
+fun FolderForm(core: Core, screen: Screen, nav: Nav) {
+    val offered = screen.arg.ifEmpty { null }
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val chrome = LocalChrome.current
     val status = polled(every = 5000) { JSONObject(core.api("GET", "/status")) }
     val devices = polled(every = 5000) { JSONArray(core.api("GET", "/devices")).objects() }
     val allFiles = polled(every = 1500) { Environment.isExternalStorageManager() }
     // An ignored folder can still be accepted (D45): it is found among those set aside.
     val proposed = status?.optJSONArray("offered")?.objects()?.firstOrNull { it.optString("id") == offered }
     val offer = proposed ?: status?.optJSONArray("ignored")?.objects()?.firstOrNull { it.optString("id") == offered }
-    val chrome = LocalChrome.current
-    var ignoring by remember { mutableStateOf(false) }
-    var label by remember { mutableStateOf("") }
-    var path by remember { mutableStateOf("") }
-    var browsing by remember { mutableStateOf(false) }
-    var options by remember { mutableStateOf(false) }
-    var type by remember { mutableStateOf("sendreceive") }
-    var chosen by remember { mutableStateOf(setOf<String>()) }
-    var wifiOnly by remember { mutableStateOf(false) }
-    var maxSize by remember { mutableLongStateOf(DEFAULT_MOBILE_MAX) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
+    // On an untrusted node, it is a vault that was removed: it is taken back as
+    // it was, and has no place to choose.
+    val vault = offered != null && status?.optBoolean("untrusted") == true
+    var ignoring by rememberSaveable { mutableStateOf(false) }
+    var label by rememberSaveable { mutableStateOf("") }
+    var path by rememberSaveable { mutableStateOf("") }
+    var browsing by rememberSaveable { mutableStateOf(false) }
+    var options by rememberSaveable { mutableStateOf(false) }
+    var type by rememberSaveable { mutableStateOf("sendreceive") }
+    var chosen by rememberSaveable { mutableStateOf(setOf<String>()) }
+    var wifiOnly by rememberSaveable { mutableStateOf(false) }
+    var maxSize by rememberSaveable { mutableLongStateOf(DEFAULT_MOBILE_MAX) }
     LaunchedEffect(offer != null) {
         if (offer != null && path.isEmpty()) path = defaultPath(offer.optString("label").ifEmpty { offer.optString("id") })
     }
+    val filled = polled(path, every = 5000) { withContext(Dispatchers.IO) { hasFiles(File(path)) } }
     val name = offer?.optString("label")?.ifEmpty { offered } ?: offered.orEmpty()
     if (browsing) {
         FolderPicker(path, if (offered != null) name else label, onPick = { path = it; browsing = false }, onDismiss = { browsing = false })
         return
     }
     Page(
-        if (offered != null) stringResource(R.string.folder_accept_title, name) else stringResource(R.string.folder_new),
+        when {
+            vault -> stringResource(R.string.vault_again_title, name)
+            offered != null -> stringResource(R.string.folder_accept_title, name)
+            else -> stringResource(R.string.folder_new)
+        },
         onBack = nav::back,
     ) { padding ->
         Column(
@@ -96,8 +105,19 @@ fun FolderForm(core: Core, offered: String?, nav: Nav) {
         ) {
             if (offered != null) {
                 if (offer == null) {
-                    // Accepted meanwhile, or withdrawn.
-                    Group { Note(stringResource(R.string.offer_gone)) }
+                    // Accepted meanwhile, or withdrawn; or not read yet, or
+                    // being accepted right now.
+                    if (status != null && !screen.busy) Group { Note(stringResource(R.string.offer_gone)) }
+                    return@Column
+                }
+                if (vault) {
+                    Text(stringResource(R.string.vault_again_text), style = MaterialTheme.typography.bodyLarge)
+                    ErrorText(screen.error)
+                    Button(enabled = !screen.busy, modifier = Modifier.fillMaxWidth(), onClick = {
+                        chrome.submit(then = { nav.replace(screen, "folder/$offered") }) {
+                            core.api("POST", "/folders", JSONObject().put("id", offered).put("type", "vault"))
+                        }
+                    }) { Text(stringResource(R.string.vault_again)) }
                     return@Column
                 }
                 val by = devices?.firstOrNull { it.optString("id") == offer.optString("device") }
@@ -117,9 +137,11 @@ fun FolderForm(core: Core, offered: String?, nav: Nav) {
                     onClick = { browsing = true },
                     trailing = { TextButton(onClick = { browsing = true }) { Text(stringResource(R.string.change)) } },
                 )
+                if (filled == true && type != "receiveonly") Note(stringResource(R.string.folder_filled), Tone.ATTENTION.color())
             }
-            val shared = path.startsWith(Environment.getExternalStorageDirectory().path)
-            if (shared && allFiles == false) Permissions(compact = true, only = setOf("files"))
+            // Anywhere but in the app's own directory, on an SD card too.
+            val closed = allFiles != true && !File(path.trim()).startsWith(ctx.dataDir)
+            if (closed) Permissions(compact = true, only = setOf("files"))
             if (offered == null) {
                 Group(stringResource(R.string.folder_devices)) {
                     if (devices.isNullOrEmpty()) Note(stringResource(R.string.camera_no_device))
@@ -155,24 +177,18 @@ fun FolderForm(core: Core, offered: String?, nav: Nav) {
                 }
                 Group { NetworkPolicyItem(wifiOnly, maxSize) { w, m -> wifiOnly = w; maxSize = m } }
             }
-            ErrorText(error)
-            val ready = !busy && path.isNotBlank() && !(shared && allFiles == false) &&
+            ErrorText(screen.error)
+            val ready = !screen.busy && path.isNotBlank() && !closed &&
                 (offered != null || (label.isNotBlank() && chosen.isNotEmpty()))
             Button(enabled = ready, modifier = Modifier.fillMaxWidth(), onClick = {
-                busy = true
-                error = null
-                scope.launch {
-                    runCatching {
-                        val id = offered ?: newID(label)
-                        val body = JSONObject().put("id", id).put("path", path.trim()).put("type", type)
-                            .put("network", if (wifiOnly) "wifi-only" else "any")
-                            .put("mobileMaxFileSize", if (wifiOnly) 0 else maxSize)
-                        if (offered == null) body.put("label", label.trim()).put("devices", JSONArray(chosen.toList()))
-                        core.api("POST", "/folders", body)
-                        withContext(Dispatchers.IO) { Scheduler.armAll(ctx, core) }
-                        id
-                    }.onSuccess { nav.replace("folder/$it") }.onFailure { error = friendly(ctx, it) }
-                    busy = false
+                chrome.submit(then = { nav.replace(screen, "folder/$it") }) {
+                    val id = offered ?: newID(label)
+                    val body = JSONObject().put("id", id).put("path", path.trim()).put("type", type)
+                        .put("network", if (wifiOnly) "wifi-only" else "any")
+                        .put("mobileMaxFileSize", if (wifiOnly) 0 else maxSize)
+                    if (offered == null) body.put("label", label.trim()).put("devices", JSONArray(chosen.toList()))
+                    core.api("POST", "/folders", body)
+                    id
                 }
             }) { Text(stringResource(if (offered != null) R.string.accept else R.string.folder_create)) }
             if (proposed != null) {
@@ -183,16 +199,13 @@ fun FolderForm(core: Core, offered: String?, nav: Nav) {
         }
     }
     if (ignoring && offered != null) {
-        val done = stringResource(R.string.offer_ignored, name)
         ConfirmDialog(
             stringResource(R.string.offer_ignore_title, name),
             stringResource(R.string.offer_ignore_text),
             stringResource(R.string.offer_ignore_confirm),
             onConfirm = {
-                scope.launch {
-                    runCatching { core.api("POST", "/offered/$offered/ignore") }
-                        .onSuccess { chrome.say(done); nav.back() }
-                        .onFailure { error = friendly(ctx, it) }
+                chrome.act(said = { chrome.text(R.string.offer_ignored, name) }, then = { nav.leave(screen) }) {
+                    core.api("POST", "/offered/$offered/ignore")
                 }
             },
             onDismiss = { ignoring = false },

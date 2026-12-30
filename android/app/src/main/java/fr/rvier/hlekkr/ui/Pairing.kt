@@ -3,6 +3,7 @@ package fr.rvier.hlekkr.ui
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
+import android.content.Context
 import android.os.Build
 import android.os.PersistableBundle
 import android.view.WindowManager
@@ -32,10 +33,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -45,11 +45,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.core.net.toUri
 import fr.rvier.hlekkr.CoreHolder
 import fr.rvier.hlekkr.R
 import fr.rvier.hlekkr.api
 import fr.rvier.hlekkr.core.mobile.Core
+import fr.rvier.hlekkr.core.mobile.Mobile
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -60,17 +60,109 @@ import java.time.OffsetDateTime
 // Pairing (SPEC.md §5). A person "adds a device": either this phone scans
 // the code another device shows, or it shows one for another device to scan.
 
-/** "pair" or "join" for one of this app's codes, else null. */
-private fun codeKind(code: String): String? {
-    val u = runCatching { code.trim().toUri() }.getOrNull() ?: return null
-    if (u.scheme != CoreHolder.brand.optString("urlScheme")) return null
-    return u.host?.takeIf { it == "pair" || it == "join" }
+/** A pairing code: its [kind], "pair" or "join", and the start of the ID of the [device] that made it. */
+class Code(val text: String, val kind: String, val device: String)
+
+/** Reads a code that was scanned, typed or received in a link; null for any other text. */
+fun pairingCode(text: String): Code? =
+    try {
+        val c = JSONObject(Mobile.pairingCode(text))
+        Code(text.trim(), c.getString("kind"), c.getString("device"))
+    } catch (e: Exception) {
+        null
+    }
+
+/** The use of a code, kept by its screen; it goes on, once, even if the screen is left. */
+class Join(val code: Code) : AutoCloseable {
+    enum class Phase { ASK, WORKING, DONE, FAILED }
+
+    var phase by mutableStateOf(Phase.ASK)
+        private set
+    var result: JSONObject? = null
+        private set
+    var error: Throwable? = null
+        private set
+    var trust by mutableStateOf("trusted")
+    var shared by mutableStateOf(setOf<String>())
+    private var left = false
+
+    /** The name of the other device, known once it has answered. */
+    val name: String get() = result?.optString("name").orEmpty().ifEmpty { code.device }
+
+    fun use(core: Core, chrome: Chrome) {
+        if (phase == Phase.WORKING || phase == Phase.DONE) return
+        phase = Phase.WORKING
+        actions.launch {
+            val body = JSONObject().put("payload", code.text)
+            if (code.kind == "join") body.put("trust", trust).put("folders", JSONArray(shared.toList()))
+            // How it ended is said when the screen is no longer there to show it.
+            attempt { JSONObject(core.api("POST", "/pairing/use", body)) }.onSuccess {
+                result = it
+                phase = Phase.DONE
+                if (left) chrome.say(chrome.text(R.string.paired_with, name))
+            }.onFailure {
+                error = it
+                phase = Phase.FAILED
+                if (left) chrome.say(chrome.text(R.string.pair_failed_why, chrome.words(it)))
+            }
+        }
+    }
+
+    override fun close() {
+        left = true
+    }
 }
 
-/** The start of the ID of the device that made a code, as the CLI shows it: "PD4E-X3". */
-private fun codeDevice(code: String): String {
-    val id = runCatching { code.trim().toUri().getQueryParameter("id") }.getOrNull().orEmpty()
-    return if (id.length >= 6) id.take(4) + "-" + id.substring(4, 6) else id
+/**
+ * A code this phone shows, kept by its screen. It is single-use and
+ * short-lived, and cancelled when the screen is left.
+ */
+class ShownCode(private val core: Core) : AutoCloseable {
+    var trust by mutableStateOf("trusted")
+    var shared by mutableStateOf(setOf<String>())
+    var busy by mutableStateOf(false)
+        private set
+    var offer by mutableStateOf<JSONObject?>(null)
+        private set
+
+    /** The name of the device that used the code. */
+    var paired by mutableStateOf<String?>(null)
+        private set
+    private var left = false
+    private val listening = actions.launch {
+        CoreHolder.events.collect { e ->
+            if (offer != null && e.optString("type") == "device-paired") {
+                paired = e.optString("name").ifEmpty { e.optString("device").take(7) }
+            }
+        }
+    }
+
+    fun make(chrome: Chrome) {
+        if (busy) return
+        busy = true
+        actions.launch {
+            val body = JSONObject().put("kind", "pair").put("trust", trust).put("folders", JSONArray(shared.toList()))
+            attempt { JSONObject(core.api("POST", "/pairing", body)) }
+                .onSuccess { offer = it; if (left) cancel() }
+                .onFailure { chrome.say(chrome.words(it)) }
+            busy = false
+        }
+    }
+
+    /** Back to the choices, to make another code. */
+    fun again() {
+        offer = null
+    }
+
+    private suspend fun cancel() {
+        attempt { core.api("DELETE", "/pairing") } // if it fails, the code expires by itself
+    }
+
+    override fun close() {
+        left = true
+        listening.cancel()
+        if (offer != null && paired == null) actions.launch { cancel() }
+    }
 }
 
 @Composable
@@ -102,11 +194,22 @@ fun AddDeviceScreen(nav: Nav) {
 }
 
 @Composable
-fun ScanScreen(nav: Nav) {
-    var notOurs by remember { mutableStateOf(false) }
-    var typing by remember { mutableStateOf(false) }
-    var text by remember { mutableStateOf("") }
+fun ScanScreen(core: Core, screen: Screen, nav: Nav) {
+    val chrome = LocalChrome.current
+    var notOurs by rememberSaveable { mutableStateOf(false) }
+    var typing by rememberSaveable { mutableStateOf(false) }
+    var text by screen.hold { mutableStateOf("") }
+    val typed = remember(text) { pairingCode(text) }
     val brand = CoreHolder.brand
+    // A code to join a group is used at once: scanning or typing it was the
+    // choice. One that adds a device asks what to entrust to it.
+    val use = { code: Code ->
+        if (nav.isOpen(screen)) {
+            val join = Join(code)
+            nav.replace(screen, "join", join)
+            if (code.kind == "pair") join.use(core, chrome)
+        }
+    }
     Page(stringResource(R.string.scan_title), onBack = nav::back) { padding ->
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(padding).padding(16.dp),
@@ -114,8 +217,9 @@ fun ScanScreen(nav: Nav) {
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             WithCamera {
-                QrScanner({ code ->
-                    if (codeKind(code) != null) nav.replace("joining/${code.trim()}") else notOurs = true
+                QrScanner({ read ->
+                    val code = pairingCode(read)
+                    if (code != null) use(code) else notOurs = true
                 }, Modifier.fillMaxWidth())
                 Text(
                     stringResource(if (notOurs) R.string.scan_not_ours else R.string.scan_hint, brand.optString("displayName")),
@@ -140,16 +244,14 @@ fun ScanScreen(nav: Nav) {
                 OutlinedTextField(
                     text, { text = it }, Modifier.fillMaxWidth(),
                     label = { Text(stringResource(R.string.pair_paste)) },
-                    isError = text.isNotBlank() && codeKind(text) == null,
-                    supportingText = if (text.isNotBlank() && codeKind(text) == null) {
+                    isError = text.isNotBlank() && typed == null,
+                    supportingText = if (text.isNotBlank() && typed == null) {
                         { Text(stringResource(R.string.scan_not_ours, brand.optString("displayName"))) }
                     } else null,
                 )
-                Button(
-                    enabled = codeKind(text) != null,
-                    onClick = { nav.replace("joining/${text.trim()}") },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text(stringResource(R.string.next)) }
+                Button(enabled = typed != null, onClick = { typed?.let(use) }, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.next))
+                }
             }
         }
     }
@@ -158,82 +260,64 @@ fun ScanScreen(nav: Nav) {
 /**
  * Uses a code: joins the group of the device that showed a "pair" code, or
  * adds the device that showed a "join" code. A link opened from elsewhere
- * asks first; a code just scanned starts at once ([start]).
+ * asks first; a "pair" code just scanned is already in use.
  */
 @Composable
-fun JoinScreen(core: Core, code: String, nav: Nav, start: Boolean) {
-    val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val kind = codeKind(code)
-    val who = codeDevice(code)
-    // The phase: "ask", "working", "done", "failed".
-    var phase by remember { mutableStateOf(if (start && kind == "pair") "working" else "ask") }
-    var result by remember { mutableStateOf<JSONObject?>(null) }
-    var error by remember { mutableStateOf<Throwable?>(null) }
-    var attempt by remember { mutableIntStateOf(0) }
-    var trust by remember { mutableStateOf("trusted") }
-    var shared by remember { mutableStateOf(setOf<String>()) }
-    LaunchedEffect(phase, attempt) {
-        if (phase != "working") return@LaunchedEffect
-        runCatching {
-            val body = JSONObject().put("payload", code.trim())
-            if (kind == "join") body.put("trust", trust).put("folders", JSONArray(shared.toList()))
-            JSONObject(core.api("POST", "/pairing/use", body))
-        }.onSuccess { result = it; phase = "done" }.onFailure { error = it; phase = "failed" }
-    }
-    val title = stringResource(if (kind == "join") R.string.adopt_title else R.string.join_title)
-    Page(title, onBack = nav::back) { padding ->
+fun JoinScreen(core: Core, screen: Screen, nav: Nav) {
+    val chrome = LocalChrome.current
+    val join = screen.held as Join
+    val code = join.code
+    val adopting = code.kind == "join"
+    val use = { join.use(core, chrome) }
+    Page(stringResource(if (adopting) R.string.adopt_title else R.string.join_title), onBack = nav::back) { padding ->
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(padding).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            when {
-                kind == null -> Outcome(Glyphs.Error, Tone.BAD, stringResource(R.string.err_payload), null)
-                phase == "ask" && kind == "pair" -> {
-                    Outcome(Glyphs.Devices, Tone.GOOD, stringResource(R.string.join_ask, who), stringResource(R.string.join_ask_text))
-                    Button(onClick = { phase = "working" }, Modifier.fillMaxWidth()) { Text(stringResource(R.string.join)) }
+            when (join.phase) {
+                Join.Phase.ASK -> {
+                    if (adopting) {
+                        Outcome(Glyphs.Devices, Tone.GOOD, stringResource(R.string.adopt_ask, code.device), stringResource(R.string.adopt_ask_text))
+                        GrantChoices(core, join.trust, { join.trust = it }, join.shared, { join.shared = it })
+                    } else {
+                        Outcome(Glyphs.Devices, Tone.GOOD, stringResource(R.string.join_ask, code.device), stringResource(R.string.join_ask_text))
+                    }
+                    Button(onClick = use, Modifier.fillMaxWidth()) { Text(stringResource(if (adopting) R.string.adopt else R.string.join)) }
                 }
-                phase == "ask" -> {
-                    Outcome(Glyphs.Devices, Tone.GOOD, stringResource(R.string.adopt_ask, who), stringResource(R.string.adopt_ask_text))
-                    GrantChoices(core, trust, { trust = it }, shared, { shared = it })
-                    Button(onClick = { phase = "working" }, Modifier.fillMaxWidth()) { Text(stringResource(R.string.adopt)) }
-                }
-                phase == "working" -> {
+                Join.Phase.WORKING -> {
                     Column(
                         Modifier.fillMaxWidth().padding(vertical = 48.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
                         CircularProgressIndicator(Modifier.size(56.dp))
-                        Text(stringResource(R.string.joining, who), style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
+                        Text(stringResource(R.string.joining, code.device), style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
                         Text(stringResource(R.string.joining_text), style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
                     }
                 }
-                phase == "done" -> {
-                    val r = result!!
-                    val name = r.optString("name").ifEmpty { who }
+                Join.Phase.DONE -> {
+                    val r = join.result!!
                     val line = when {
                         r.optBoolean("already") -> stringResource(R.string.paired_already)
-                        kind == "join" -> stringResource(R.string.adopted_text, label("trust_", r.optString("trust")))
+                        adopting -> stringResource(R.string.adopted_text, label("trust_", r.optString("trust")))
                         else -> stringResource(R.string.paired_text, label("trust_", r.optString("selfTrust")))
                     }
-                    Outcome(Glyphs.Check, Tone.GOOD, stringResource(R.string.paired_with, name), line)
-                    if (kind == "pair") OfferedBy(core, r.optString("device"), nav)
-                    Button(onClick = { nav.home() }, Modifier.fillMaxWidth()) { Text(stringResource(R.string.done)) }
+                    Outcome(Glyphs.Check, Tone.GOOD, stringResource(R.string.paired_with, join.name), line)
+                    if (!adopting) OfferedBy(core, r.optString("device")) { nav.replace(screen, "accept/$it") }
+                    Button(onClick = nav::goHome, Modifier.fillMaxWidth()) { Text(stringResource(R.string.done)) }
                 }
-                else -> {
-                    val e = error
-                    Outcome(Glyphs.Error, Tone.BAD, stringResource(R.string.pair_failed),
-                        e?.let { friendly(ctx, it) })
-                    e?.message?.let {
+                Join.Phase.FAILED -> {
+                    val e = join.error!!
+                    Outcome(Glyphs.Error, Tone.BAD, stringResource(R.string.pair_failed), chrome.words(e))
+                    e.message?.let {
                         Text(it, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Button(onClick = { scope.launch { phase = "working"; attempt++ } }, Modifier.fillMaxWidth()) {
-                        Text(stringResource(R.string.retry))
+                    Button(onClick = use, Modifier.fillMaxWidth()) { Text(stringResource(R.string.retry)) }
+                    OutlinedButton(onClick = { nav.replace(screen, "scan") }, Modifier.fillMaxWidth()) {
+                        Text(stringResource(R.string.scan_again))
                     }
-                    OutlinedButton(onClick = { nav.replace("scan") }, Modifier.fillMaxWidth()) { Text(stringResource(R.string.scan_again)) }
                 }
             }
         }
@@ -259,7 +343,7 @@ private fun Outcome(icon: androidx.compose.ui.graphics.vector.ImageVector, tone:
 
 /** The folders a newly paired device offers, to accept at once. */
 @Composable
-private fun OfferedBy(core: Core, device: String, nav: Nav) {
+private fun OfferedBy(core: Core, device: String, onAccept: (String) -> Unit) {
     val offered = polled(every = 1500) {
         JSONObject(core.api("GET", "/status")).optJSONArray("offered")?.objects().orEmpty()
             .filter { it.optString("device") == device }
@@ -272,7 +356,7 @@ private fun OfferedBy(core: Core, device: String, nav: Nav) {
                 o.optString("label").ifEmpty { id },
                 null,
                 icon = { Badge(Glyphs.Folder, Tone.GOOD) },
-                trailing = { Button(onClick = { nav.replace("accept/$id") }) { Text(stringResource(R.string.accept)) } },
+                trailing = { Button(onClick = { onAccept(id) }) { Text(stringResource(R.string.accept)) } },
             )
         }
     }
@@ -319,59 +403,34 @@ private fun GrantChoices(
 }
 
 @Composable
-fun ShowCodeScreen(core: Core, nav: Nav) {
+fun ShowCodeScreen(core: Core, screen: Screen, nav: Nav) {
     val ctx = LocalContext.current
     val chrome = LocalChrome.current
-    val scope = rememberCoroutineScope()
-    var offer by remember { mutableStateOf<JSONObject?>(null) }
-    var trust by remember { mutableStateOf("trusted") }
-    var shared by remember { mutableStateOf(setOf<String>()) }
-    var paired by remember { mutableStateOf<String?>(null) }
+    val code = screen.hold { ShownCode(core) }
     val copied = stringResource(R.string.copied)
-    // The code is single-use and short-lived: cancelled when leaving.
-    DisposableEffect(Unit) {
-        // The screen's coroutines end with it: a thread of its own cancels the code.
-        onDispose { if (offer != null && paired == null) Thread {
-            try {
-                core.call("DELETE", "/pairing", "")
-            } catch (_: Exception) {
-                // the code expires by itself
-            }
-        }.start() }
-    }
-    LaunchedEffect(offer) {
-        if (offer == null) return@LaunchedEffect
-        CoreHolder.events.collect { e ->
-            if (e.optString("type") == "device-paired") paired = e.optString("name").ifEmpty { e.optString("device").take(7) }
-        }
-    }
     Page(stringResource(R.string.add_show), onBack = nav::back) { padding ->
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(padding).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            val o = offer
+            val paired = code.paired
+            val offer = code.offer
             when {
                 paired != null -> {
-                    Outcome(Glyphs.Check, Tone.GOOD, stringResource(R.string.code_used, paired!!), stringResource(R.string.code_used_text))
-                    Button(onClick = { nav.home() }, Modifier.fillMaxWidth()) { Text(stringResource(R.string.done)) }
+                    Outcome(Glyphs.Check, Tone.GOOD, stringResource(R.string.code_used, paired), stringResource(R.string.code_used_text))
+                    Button(onClick = nav::goHome, Modifier.fillMaxWidth()) { Text(stringResource(R.string.done)) }
                 }
-                o == null -> {
+                offer == null -> {
                     Text(stringResource(R.string.show_intro), style = MaterialTheme.typography.bodyLarge)
-                    GrantChoices(core, trust, { trust = it }, shared, { shared = it })
-                    Button(onClick = {
-                        scope.launch {
-                            runCatching {
-                                JSONObject(core.api("POST", "/pairing", JSONObject().put("kind", "pair").put("trust", trust)
-                                    .put("folders", JSONArray(shared.toList()))))
-                            }.onSuccess { offer = it }.onFailure { chrome.say(friendly(ctx, it)) }
-                        }
-                    }, Modifier.fillMaxWidth()) { Text(stringResource(R.string.pair_show)) }
+                    GrantChoices(core, code.trust, { code.trust = it }, code.shared, { code.shared = it })
+                    Button(enabled = !code.busy, modifier = Modifier.fillMaxWidth(), onClick = { code.make(chrome) }) {
+                        Text(stringResource(R.string.pair_show))
+                    }
                 }
-                else -> ShownCode(o, onCopy = {
-                    copySecret(ctx, o.optString("payload"))
+                else -> Offer(offer, onCopy = {
+                    copySecret(ctx, offer.optString("payload"))
                     chrome.say(copied)
-                }, onAgain = { offer = null })
+                }, onAgain = code::again)
             }
         }
     }
@@ -379,7 +438,7 @@ fun ShowCodeScreen(core: Core, nav: Nav) {
 
 /** The code, large, on a bright screen, with the time it has left. */
 @Composable
-private fun ColumnScope.ShownCode(o: JSONObject, onCopy: () -> Unit, onAgain: () -> Unit) {
+private fun ColumnScope.Offer(o: JSONObject, onCopy: () -> Unit, onAgain: () -> Unit) {
     val activity = LocalActivity.current
     DisposableEffect(Unit) {
         // Full brightness while the code is shown: a camera reads it better.
@@ -408,7 +467,7 @@ private fun ColumnScope.ShownCode(o: JSONObject, onCopy: () -> Unit, onAgain: ()
         color = if (left.isZero) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
     )
     Text(
-        stringResource(R.string.code_text),
+        stringResource(R.string.code_text, CoreHolder.brand.optString("cli")),
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         textAlign = TextAlign.Center,
@@ -426,7 +485,7 @@ private fun ColumnScope.ShownCode(o: JSONObject, onCopy: () -> Unit, onAgain: ()
 }
 
 /** Copies a secret: marked sensitive, so that Android does not preview it. */
-fun copySecret(ctx: android.content.Context, text: String) {
+fun copySecret(ctx: Context, text: String) {
     val clip = ClipData.newPlainText("", text)
     if (Build.VERSION.SDK_INT >= 33) {
         clip.description.extras = PersistableBundle().apply { putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true) }

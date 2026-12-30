@@ -4,7 +4,12 @@ import android.annotation.SuppressLint
 import android.app.AlarmManager
 import android.app.Notification
 import android.app.PendingIntent
+import android.app.job.JobInfo
+import android.app.job.JobParameters
+import android.app.job.JobScheduler
+import android.app.job.JobService
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -24,15 +29,17 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import androidx.work.workDataOf
 import fr.rvier.hlekkr.core.mobile.Core
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Duration
 
 /**
@@ -40,47 +47,49 @@ import java.time.Duration
  * dials every device, rescans, and returns once what can be exchanged with
  * the devices reached is settled. Started by a new photo or video, every
  * 15 minutes to receive, or on demand. The transfer notification (a
- * foreground service) shows only while files move: from the start for a
- * photo, once the core reports a transfer otherwise.
+ * foreground service) shows only while files move, once the core reports a
+ * transfer.
  */
 class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
-        val media = inputData.getBoolean(KEY_MEDIA, false)
         val timed = Scheduler.PERIODIC in tags || Scheduler.WAKE in tags
         if (timed && Scheduler.ranRecently(applicationContext)) {
             Log.i(TAG, "background synchronization skipped: another one just ran")
             return Result.success()
         }
+        // The next wake first: whatever happens below, it goes off.
         Scheduler.started(applicationContext)
         // "Stay connected": started again if Android stopped it (D46).
         Connected.ensure(applicationContext)
-        val core = withContext(Dispatchers.IO) { CoreHolder.get(applicationContext) }
-        NetworkMonitor.report(applicationContext, core)
-        var foreground = false
-        val showTransfer = suspend {
-            if (!foreground) {
-                foreground = true
-                runCatching { setForeground(foregroundInfo()) }
-                    .onFailure { Log.w(TAG, "transfer notification refused: ${it.message}") }
-            }
+        val core = try {
+            withContext(Dispatchers.IO) { CoreHolder.get(applicationContext) }
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "background synchronization: core not started", e)
+            // Storage full, Keystore not ready: another try, later.
+            return if (runAttemptCount < RETRIES) Result.retry() else Result.failure()
         }
-        if (media) {
-            // The next change starts the next run, once this one is over.
-            withContext(Dispatchers.IO) { Scheduler.armMedia(applicationContext, core, ExistingWorkPolicy.APPEND_OR_REPLACE) }
-            showTransfer()
-        }
+        Scheduler.ran(applicationContext)
+        withContext(Dispatchers.IO) { NetworkMonitor.report() }
+        val sync = core.newSync()
         val discovery = LocalDiscovery(applicationContext, core)
         discovery.start()
         val result = try {
             coroutineScope {
                 val watch = launch {
-                    while (isActive && !foreground) {
-                        if (core.transferring()) showTransfer()
-                        delay(2000)
+                    try {
+                        while (!sync.transferring()) delay(1000)
+                        runCatching { setForeground(foregroundInfo()) }
+                            .onFailure { Log.w(TAG, "transfer notification refused: ${it.message}") }
+                        awaitCancellation()
+                    } finally {
+                        // Over, or Android takes back the time it gave: the
+                        // core is not cancelled with this coroutine.
+                        sync.stop()
                     }
                 }
                 try {
-                    withContext(Dispatchers.IO) { core.syncOnce(TIMEOUT_SECONDS) }
+                    withContext(Dispatchers.IO) { sync.run(TIMEOUT_SECONDS) }
                 } finally {
                     watch.cancel()
                 }
@@ -88,7 +97,9 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         } finally {
             discovery.stop()
         }
-        Log.i(TAG, "background synchronization (${if (media) "media" else tags.firstOrNull { it != SyncWorker::class.java.name }}): $result")
+        // While Android still lets this process run.
+        withTimeoutOrNull(GALLERY_MS) { Gallery.flush(applicationContext) }
+        Log.i(TAG, "background synchronization (${tags.firstOrNull { it != SyncWorker::class.java.name }}): $result")
         return Result.success()
     }
 
@@ -102,9 +113,10 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
     }
 
     companion object {
-        const val KEY_MEDIA = "media"
         // Under WorkManager's 10 minutes for a run.
         const val TIMEOUT_SECONDS = 9L * 60
+        const val GALLERY_MS = 30_000L
+        const val RETRIES = 3
         const val NOTIFICATION_ID = 1
     }
 }
@@ -121,15 +133,48 @@ class WakeReceiver : BroadcastReceiver() {
     }
 }
 
+/**
+ * New photos or videos: Android starts this job, in a new process if need be.
+ * WorkManager has the same trigger, but in a new process it may set its jobs
+ * again, which cancels the one that has just started: the photo would only
+ * leave with the next wake.
+ */
+@SuppressLint("SpecifyJobSchedulerIdRange") // see Scheduler.PHOTO_JOB
+class PhotoTrigger : JobService() {
+    override fun onStartJob(params: JobParameters): Boolean {
+        CoroutineScope(Dispatchers.IO).launch {
+            val done = runCatching { Scheduler.photosTaken(applicationContext) }
+                .onFailure { Log.w(TAG, "photo trigger", it) }
+            jobFinished(params, done.isFailure) // Android starts it again for the same photos
+        }
+        return true
+    }
+
+    override fun onStopJob(params: JobParameters): Boolean = true
+}
+
+/**
+ * The triggers of the background synchronizations: a new photo, the periodic
+ * wake and, on demand, now. [armAll] arms them; the core's events call it when
+ * the folders ask for other wakes (CoreHolder).
+ */
 object Scheduler {
-    private const val MEDIA = "media"
+    private const val PHOTOS = "photos"
     const val PERIODIC = "periodic"
     const val WAKE = "wake"
     private const val NOW = "now"
     private const val PREFS = "scheduler"
-    private const val KEY_ARMED = "armed"
-    private const val KEY_ANY_NETWORK = "anyNetwork"
+    private const val KEY_POLICY = "policy"
     private const val KEY_LAST_RUN = "lastRun"
+    // WorkManager counts its own jobs from 0.
+    private const val PHOTO_JOB = Int.MAX_VALUE
+
+    // Policies, from the core (mobile.BackgroundPolicy): no wake, wakes on an
+    // unmetered network only, or on any network.
+    private const val NONE = "none"
+    private const val UNMETERED = "unmetered"
+    private const val ANY = "any"
+
     private val PERIOD = Duration.ofMinutes(15)
     // An inexact alarm may go off up to 3/4 of its delay late: under 18 minutes.
     private val INEXACT = Duration.ofMinutes(10)
@@ -138,50 +183,53 @@ object Scheduler {
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    /** The folders that exchange anything, and whether one allows metered networks. */
-    private fun policy(core: Core): Pair<Boolean, Boolean> {
-        val folders = JSONArray(core.call("GET", "/folders", ""))
-        var some = false
-        var anyNetwork = false
-        for (i in 0 until folders.length()) {
-            val f = folders.getJSONObject(i)
-            if (f.optString("type") == "vault" || f.optJSONArray("devices")?.length() == 0 || f.optBoolean("paused")) continue
-            some = true
-            if (f.optString("network") != "wifi-only") anyNetwork = true
-        }
-        return some to anyNetwork
-    }
+    /** The policy last armed. Until then, a wake that came is a wake that was wanted. */
+    private fun policy(context: Context): String = prefs(context).getString(KEY_POLICY, null) ?: ANY
 
-    /** Arms every background trigger after a change of folders or policies. */
-    fun armAll(context: Context, core: Core) {
-        armMedia(context, core, ExistingWorkPolicy.KEEP)
-        armPeriodic(context, core)
-    }
+    private fun network(policy: String) = if (policy == UNMETERED) NetworkType.UNMETERED else NetworkType.CONNECTED
+
+    fun armAll(context: Context, core: Core) = armAll(context, core.backgroundPolicy())
 
     /**
-     * The periodic wake (SPEC.md §10): every 15 minutes, on any network if a
-     * folder allows it, otherwise on an unmetered one. Two triggers: the wake
-     * alarm, which deep Doze lets through, and WorkManager's periodic work,
-     * which outlives a reboot; a run soon after another one is skipped.
+     * Arms every background trigger as [policy] says, or none; not on the
+     * main thread. The periodic wake (SPEC.md §10) has two: the wake alarm,
+     * which deep Doze lets through, and WorkManager's periodic work, which
+     * outlives a reboot; a run soon after another one is skipped.
      */
-    fun armPeriodic(context: Context, core: Core) {
-        val (some, anyNetwork) = policy(core)
+    fun armAll(context: Context, policy: String) {
+        prefs(context).edit { putString(KEY_POLICY, policy) }
         val wm = WorkManager.getInstance(context)
-        prefs(context).edit { putBoolean(KEY_ARMED, some).putBoolean(KEY_ANY_NETWORK, anyNetwork) }
-        if (!some) {
-            wm.cancelUniqueWork(PERIODIC)
-            wm.cancelUniqueWork(WAKE)
+        if (policy == NONE) {
+            for (name in listOf(PHOTOS, PERIODIC, WAKE)) wm.cancelUniqueWork(name)
+            context.getSystemService(JobScheduler::class.java).cancel(PHOTO_JOB)
             context.getSystemService(AlarmManager::class.java).cancel(wakeIntent(context))
             return
         }
         armAlarm(context)
-        val network = if (anyNetwork) NetworkType.CONNECTED else NetworkType.UNMETERED
-        val req = PeriodicWorkRequestBuilder<SyncWorker>(Duration.ofMinutes(15))
+        waitForPhotos(context)
+        val network = network(policy)
+        val periodic = PeriodicWorkRequestBuilder<SyncWorker>(PERIOD)
             .setConstraints(Constraints.Builder().setRequiredNetworkType(network).build())
             .addTag(PERIODIC)
             .build()
         // UPDATE keeps the schedule and changes the constraint.
-        wm.enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.UPDATE, req)
+        wm.enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.UPDATE, periodic)
+        update(wm, PHOTOS, network)
+        update(wm, WAKE, network)
+    }
+
+    /**
+     * Gives the works that already wait under [name] the network of the new
+     * policy: they would hold back the next ones until the former network
+     * returns. One that runs is not disturbed.
+     */
+    private fun update(wm: WorkManager, name: String, network: NetworkType) {
+        for (w in wm.getWorkInfosForUniqueWork(name).get()) {
+            val waits = w.state == WorkInfo.State.ENQUEUED || w.state == WorkInfo.State.BLOCKED
+            if (waits && w.constraints.requiredNetworkType != network) {
+                wm.updateWork(request(name, network).setId(w.id).build()).get()
+            }
+        }
     }
 
     private fun wakeIntent(context: Context): PendingIntent = PendingIntent.getBroadcast(
@@ -210,17 +258,56 @@ object Scheduler {
         }
     }
 
+    /** One synchronization; its [tag] says what asked for it. */
+    private fun request(tag: String, network: NetworkType) = OneTimeWorkRequestBuilder<SyncWorker>()
+        .setConstraints(Constraints.Builder().setRequiredNetworkType(network).build())
+        .addTag(tag)
+
     /** The wake alarm went off: the next one, and a synchronization now. */
     fun wake(context: Context) {
-        val p = prefs(context)
-        if (!p.getBoolean(KEY_ARMED, false)) return
+        val policy = policy(context)
+        if (policy == NONE) return
         armAlarm(context)
-        val network = if (p.getBoolean(KEY_ANY_NETWORK, true)) NetworkType.CONNECTED else NetworkType.UNMETERED
-        val req = OneTimeWorkRequestBuilder<SyncWorker>()
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(network).build())
-            .addTag(WAKE)
-            .build()
-        WorkManager.getInstance(context).enqueueUniqueWork(WAKE, ExistingWorkPolicy.KEEP, req)
+        WorkManager.getInstance(context).enqueueUniqueWork(WAKE, ExistingWorkPolicy.KEEP, request(WAKE, network(policy)).build())
+    }
+
+    /** The process starts: Android forgets the photo trigger, unlike WorkManager's works, when the phone restarts. */
+    fun resume(context: Context) {
+        if (prefs(context).getString(KEY_POLICY, NONE) != NONE) waitForPhotos(context)
+    }
+
+    /** Waits for new photos and videos, unless it does: setting the job again would stop the one that runs. */
+    private fun waitForPhotos(context: Context) {
+        if (context.getSystemService(JobScheduler::class.java).getPendingJob(PHOTO_JOB) == null) setPhotoJob(context)
+    }
+
+    private fun setPhotoJob(context: Context) {
+        val job = JobInfo.Builder(PHOTO_JOB, ComponentName(context, PhotoTrigger::class.java))
+            .setTriggerContentUpdateDelay(5_000)
+            .setTriggerContentMaxDelay(60_000)
+        for (uri in listOf(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, MediaStore.Video.Media.EXTERNAL_CONTENT_URI)) {
+            job.addTriggerContentUri(JobInfo.TriggerContentUri(uri, JobInfo.TriggerContentUri.FLAG_NOTIFY_FOR_DESCENDANTS))
+        }
+        context.getSystemService(JobScheduler::class.java).schedule(job.build())
+    }
+
+    /**
+     * Photos or videos were taken: a synchronization starts (the core holds
+     * back the Wi-Fi only folders on any other network), after the one that
+     * runs, which may have looked at the folders already. Not on the main
+     * thread.
+     */
+    fun photosTaken(context: Context) {
+        val policy = policy(context)
+        if (policy == NONE) return
+        val wm = WorkManager.getInstance(context)
+        val states = wm.getWorkInfosForUniqueWork(PHOTOS).get().map { it.state }
+        // One that has yet to start will see them.
+        if (WorkInfo.State.ENQUEUED !in states && WorkInfo.State.BLOCKED !in states) {
+            wm.enqueueUniqueWork(PHOTOS, ExistingWorkPolicy.APPEND_OR_REPLACE, request(PHOTOS, network(policy)).build()).result.get()
+        }
+        // Last, as it ends the job that runs; what is taken meanwhile starts the next one.
+        setPhotoJob(context)
     }
 
     /**
@@ -229,10 +316,11 @@ object Scheduler {
      * work goes on but alarms are lost).
      */
     fun started(context: Context) {
-        val p = prefs(context)
-        p.edit { putLong(KEY_LAST_RUN, System.currentTimeMillis()) }
-        if (p.getBoolean(KEY_ARMED, false)) armAlarm(context)
+        if (policy(context) != NONE) armAlarm(context)
     }
+
+    /** The core runs for a synchronization: a timed one soon after is of no use. */
+    fun ran(context: Context) = prefs(context).edit { putLong(KEY_LAST_RUN, System.currentTimeMillis()) }
 
     fun ranRecently(context: Context): Boolean {
         val last = prefs(context).getLong(KEY_LAST_RUN, 0)
@@ -240,46 +328,9 @@ object Scheduler {
         return age in 0 until RECENT.toMillis()
     }
 
-    /**
-     * Arms the MediaStore trigger: a new photo or video starts a
-     * synchronization, on any network if a folder allows it, otherwise only
-     * on an unmetered one (the core holds Wi-Fi only folders either way).
-     */
-    fun armMedia(context: Context, core: Core, policy: ExistingWorkPolicy) {
-        val (some, anyNetwork) = policy(core)
-        val wm = WorkManager.getInstance(context)
-        if (!some) {
-            wm.cancelUniqueWork(MEDIA)
-            return
-        }
-        val network = if (anyNetwork) NetworkType.CONNECTED else NetworkType.UNMETERED
-        var p = policy
-        if (p == ExistingWorkPolicy.KEEP) {
-            // A trigger armed under another policy is replaced while it waits
-            // (never while it runs).
-            val waiting = wm.getWorkInfosForUniqueWork(MEDIA).get().firstOrNull { it.state == WorkInfo.State.ENQUEUED }
-            if (waiting != null && waiting.constraints.requiredNetworkType != network) p = ExistingWorkPolicy.REPLACE
-        }
-        val constraints = Constraints.Builder()
-            .addContentUriTrigger(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true)
-            .addContentUriTrigger(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true)
-            .setTriggerContentUpdateDelay(Duration.ofSeconds(5))
-            .setTriggerContentMaxDelay(Duration.ofSeconds(60))
-            .setRequiredNetworkType(network)
-            .build()
-        val req = OneTimeWorkRequestBuilder<SyncWorker>()
-            .setConstraints(constraints)
-            .setInputData(workDataOf(SyncWorker.KEY_MEDIA to true))
-            .build()
-        wm.enqueueUniqueWork(MEDIA, p, req)
-    }
-
     /** A synchronization now, on any network. */
     fun syncNow(context: Context) {
-        val req = OneTimeWorkRequestBuilder<SyncWorker>()
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-            .addTag(NOW)
-            .build()
-        WorkManager.getInstance(context).enqueueUniqueWork(NOW, ExistingWorkPolicy.KEEP, req)
+        WorkManager.getInstance(context)
+            .enqueueUniqueWork(NOW, ExistingWorkPolicy.KEEP, request(NOW, NetworkType.CONNECTED).build())
     }
 }

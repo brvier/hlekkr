@@ -47,7 +47,7 @@ func (id DeviceID) Short() string {
 	return b32.EncodeToString(id[:])[:7]
 }
 
-// ShortID is the first 8 bytes, used as key in version vectors.
+// ShortID is the first 8 bytes: the author of a version, in an index entry.
 func (id DeviceID) ShortID() uint64 {
 	return binary.BigEndian.Uint64(id[:8])
 }

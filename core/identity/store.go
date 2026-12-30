@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"os"
 	"path/filepath"
 
 	"hlekkr/internal/securefs"
@@ -65,6 +66,16 @@ func (s FileStore) Load(name string) ([]byte, error) {
 // Save writes a secret atomically through the same directory descriptor used
 // for validation: temporary file, fsync, then rename within that directory.
 func (s FileStore) Save(name string, data []byte) error {
+	return s.write(name, data, securefs.WriteFileAtomic)
+}
+
+// Create is Save for a secret that must not exist yet (fs.ErrExist if it
+// does, whoever wrote it in between).
+func (s FileStore) Create(name string, data []byte) error {
+	return s.write(name, data, securefs.CreateFileAtomic)
+}
+
+func (s FileStore) write(name string, data []byte, write func(*os.Root, string, []byte) error) error {
 	if _, err := s.path(name); err != nil {
 		return err
 	}
@@ -73,7 +84,7 @@ func (s FileStore) Save(name string, data []byte) error {
 		return err
 	}
 	defer root.Close()
-	return securefs.WriteFileAtomic(root, name, data)
+	return write(root, name, data)
 }
 
 // Repair makes an owned legacy regular file private. The strict Load path
@@ -122,23 +133,36 @@ func LoadWithRepair(store SecretStore, name string) ([]byte, error) {
 const IdentityFile = "identity.key"
 
 // LoadOrCreate loads the identity from the store, or generates and saves a
-// new one. created reports whether a new identity was generated.
+// new one. created reports whether a new identity was generated. Two
+// processes that find none at the same time end up with the same: the second
+// to save its own reads the one of the first.
 func LoadOrCreate(store SecretStore) (id *Identity, created bool, err error) {
-	b, err := LoadWithRepair(store, IdentityFile)
-	switch {
-	case err == nil:
-		id, err = Unmarshal(b)
+	id, err = load(store)
+	if !errors.Is(err, ErrNotFound) {
 		return id, false, err
-	case errors.Is(err, ErrNotFound):
-		id, err = Generate()
-		if err != nil {
-			return nil, false, err
-		}
-		if err := store.Save(IdentityFile, id.Marshal()); err != nil {
-			return nil, false, err
-		}
-		return id, true, nil
-	default:
+	}
+	if id, err = Generate(); err != nil {
 		return nil, false, err
 	}
+	save := store.Save
+	if s, ok := store.(interface{ Create(string, []byte) error }); ok {
+		save = s.Create
+	}
+	err = save(IdentityFile, id.Marshal())
+	if errors.Is(err, fs.ErrExist) {
+		id, err = load(store)
+		return id, false, err
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return id, true, nil
+}
+
+func load(store SecretStore) (*Identity, error) {
+	b, err := LoadWithRepair(store, IdentityFile)
+	if err != nil {
+		return nil, err
+	}
+	return Unmarshal(b)
 }

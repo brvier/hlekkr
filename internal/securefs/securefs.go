@@ -24,7 +24,14 @@ var ErrInsecurePermissions = errors.New("securefs: insecure permissions")
 // at path is the directory referenced by the returned descriptor. If create
 // is true, missing directories are created with mode 0700.
 func OpenDir(path string, create bool) (*os.Root, error) {
-	return openDir(path, create, false)
+	return openDir(path, create, false, 0o077)
+}
+
+// OpenListedDir is OpenDir for a directory that others may list, not change,
+// such as a runtime directory in mode 0755. Nobody else can put, replace or
+// remove a file there; what is in it is protected by its own mode.
+func OpenListedDir(path string, create bool) (*os.Root, error) {
+	return openDir(path, create, false, 0o022)
 }
 
 // OpenDirRepair is OpenDir with a migration path for an existing directory
@@ -32,10 +39,12 @@ func OpenDir(path string, create bool) (*os.Root, error) {
 // those permission bits through an opened directory descriptor, verifies the
 // directory identity again, and then applies OpenDir's strict checks.
 func OpenDirRepair(path string, create bool) (*os.Root, error) {
-	return openDir(path, create, true)
+	return openDir(path, create, true, 0o077)
 }
 
-func openDir(path string, create, repair bool) (*os.Root, error) {
+// openDir opens a directory to which group and others have none of the
+// refused permissions.
+func openDir(path string, create, repair bool, refused fs.FileMode) (*os.Root, error) {
 	if create {
 		if err := os.MkdirAll(path, 0o700); err != nil {
 			return nil, err
@@ -88,7 +97,7 @@ func openDir(path string, create, repair bool) (*os.Root, error) {
 			return nil, fmt.Errorf("securefs: %s changed during permission repair", path)
 		}
 	}
-	if err := CheckDir(before); err != nil {
+	if err := checkDir(before, refused); err != nil {
 		return nil, fmt.Errorf("securefs: %s: %w", path, err)
 	}
 	root, err := os.OpenRoot(path)
@@ -115,21 +124,21 @@ func openDir(path string, create, repair bool) (*os.Root, error) {
 	if !after.IsDir() || after.Mode()&os.ModeSymlink != 0 || !os.SameFile(opened, after) {
 		return nil, fmt.Errorf("securefs: %s changed while it was opened", path)
 	}
-	if err := CheckDir(opened); err != nil {
+	if err := checkDir(opened, refused); err != nil {
 		return nil, fmt.Errorf("securefs: %s: %w", path, err)
 	}
 	ok = true
 	return root, nil
 }
 
-// CheckDir verifies the local ownership and permission policy for a private
+// checkDir verifies the local ownership and permission policy for a
 // directory. Windows does not expose the Unix ownership/mode model used here.
-func CheckDir(info os.FileInfo) error {
+func checkDir(info os.FileInfo, refused fs.FileMode) error {
 	if !info.IsDir() {
 		return errors.New("not a directory")
 	}
-	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
-		return errors.New("directory is accessible by group or other users")
+	if mode := info.Mode().Perm(); runtime.GOOS != "windows" && mode&refused != 0 {
+		return fmt.Errorf("directory is accessible by group or other users (mode %04o)", mode)
 	}
 	return CheckOwner(info)
 }
@@ -205,6 +214,25 @@ func OpenRegular(root *os.Root, name string, private bool) (*os.File, error) {
 // WriteFileAtomic writes data to name below root using an exclusive temporary
 // file and a rename within the same directory descriptor.
 func WriteFileAtomic(root *os.Root, name string, data []byte) error {
+	return writeFile(root, name, data, root.Rename)
+}
+
+// CreateFileAtomic is WriteFileAtomic for a file that must not exist yet: the
+// error is fs.ErrExist if it does, and what it holds stays. Two processes
+// creating it at once get one file, whole. A filesystem without hard links
+// cannot tell: the last one wins there.
+func CreateFileAtomic(root *os.Root, name string, data []byte) error {
+	return writeFile(root, name, data, func(tmp, name string) error {
+		err := root.Link(tmp, name)
+		if err == nil || errors.Is(err, fs.ErrExist) {
+			return err
+		}
+		return root.Rename(tmp, name)
+	})
+}
+
+// writeFile writes a temporary file, then gives it its name with place.
+func writeFile(root *os.Root, name string, data []byte, place func(tmp, name string) error) error {
 	if name == "" || filepath.Base(name) != name || name[0] == '.' {
 		return errors.New("securefs: invalid file name")
 	}
@@ -249,10 +277,10 @@ func WriteFileAtomic(root *os.Root, name string, data []byte) error {
 		return err
 	}
 	closed = true
-	if err := root.Rename(tmp, name); err != nil {
+	if err := place(tmp, name); err != nil {
 		return err
 	}
-	// Syncing the directory makes the rename durable where the platform
+	// Syncing the directory makes the new name durable where the platform
 	// supports it. As before, a directory sync error does not undo the write.
 	if d, err := root.Open("."); err == nil {
 		d.Sync()

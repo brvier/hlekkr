@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -42,4 +43,12 @@ func ChmodNoFollow(root *os.Root, name string, mode os.FileMode) error {
 		return err
 	}
 	return os.Chmod(filepath.Join(root.Name(), name), mode)
+}
+
+// PrivateSocket makes a Unix socket private before it has a name (for
+// net.ListenConfig.Control): bound with the mode of its descriptor, it is
+// never open to others, whatever the umask. Systems other than Linux ignore
+// that mode; there the socket stays open to them until ChmodNoFollow.
+func PrivateSocket(_, _ string, c syscall.RawConn) error {
+	return c.Control(func(fd uintptr) { unix.Fchmod(int(fd), 0o600) })
 }

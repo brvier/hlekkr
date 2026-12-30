@@ -140,3 +140,47 @@ func TestWriteFileAtomicReplacesSymlinkWithoutFollowingIt(t *testing.T) {
 		t.Fatalf("secret = %q", got)
 	}
 }
+
+// TestOpenListedDir: others may see what the directory holds, not change it.
+// The strict rule stays the one of the directories that hold secrets.
+func TestOpenListedDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix permissions")
+	}
+	dir := filepath.Join(t.TempDir(), "run")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		mode           os.FileMode
+		listed, strict bool
+	}{{0o700, true, true}, {0o755, true, false}, {0o711, true, false}, {0o775, false, false}, {0o702, false, false}} {
+		if err := os.Chmod(dir, tc.mode); err != nil {
+			t.Fatal(err)
+		}
+		for _, open := range []struct {
+			name string
+			do   func(string, bool) (*os.Root, error)
+			want bool
+		}{{"OpenListedDir", OpenListedDir, tc.listed}, {"OpenDir", OpenDir, tc.strict}} {
+			root, err := open.do(dir, false)
+			if err == nil {
+				root.Close()
+			}
+			if (err == nil) != open.want {
+				t.Errorf("%s, mode %04o: %v, want accepted: %v", open.name, tc.mode, err, open.want)
+			}
+		}
+	}
+	link := filepath.Join(filepath.Dir(dir), "link")
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	if root, err := OpenListedDir(link, false); err == nil {
+		root.Close()
+		t.Error("symlink directory accepted")
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"hlekkr/core/brand"
+	"hlekkr/core/config"
 	"hlekkr/core/engine"
 	"hlekkr/core/model"
 	"hlekkr/core/node"
@@ -63,7 +64,7 @@ var t0 = time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 
 func fixture() *fakeAPI {
 	return &fakeAPI{
-		status: node.Status{State: "ok", Name: "xps", Devices: 2, Connected: 1,
+		status: node.Status{State: "ok", Name: "xps", API: node.APIVersion, Devices: 2, Connected: 1,
 			Offered: []model.OfferedFolder{{ID: "photos-k2j4h", Label: "Photos", Device: "PIXEL"}}},
 		folders: []node.FolderStatus{
 			{Status: engine.Status{ID: "docs-a1b2c", Label: "Documents", Type: "sendreceive", Path: "/home/u/Documents", LocalFiles: 3}, Devices: []string{"PIXEL"}},
@@ -173,6 +174,49 @@ func TestRevokeDeviceAsksFirst(t *testing.T) {
 	press(a, "x", "y")
 	if want := []string{"DELETE /devices/PIHUB"}; !slices.Equal(f.calls, want) {
 		t.Fatalf("calls %q, want %q", f.calls, want)
+	}
+}
+
+// TestRemovalForThisOneOnly: a device that is out of the group does not offer to
+// take another one out of it, but for the one that removed it. It learns it from
+// the answer, once the user has dismissed the warning.
+func TestRemovalForThisOneOnly(t *testing.T) {
+	const why = "ne fait plus partie du groupe"
+	out := []node.Problem{{Level: "warning", Kind: "self-revoked", Device: "PIXEL", Action: "dismiss"}}
+	f := fixture()
+	f.status.Problems = out
+	a := newApp(f)
+	see := func(step string, want ...string) {
+		t.Helper()
+		text := oneLine(screen(a, 160, 30))
+		for _, s := range want {
+			if !strings.Contains(text, s) {
+				t.Errorf("%s: no %q in\n%s", step, s, text)
+			}
+		}
+	}
+	goTo(t, a, entDevice, "PIHUB")
+	see("pi", why, "x retirer d'ici")
+	press(a, "x")
+	see("question about pi", "Retirer pi d'ici ?", why)
+	press(a, "o")
+	see("pi removed", "pi est retiré d'ici seulement", why)
+
+	goTo(t, a, entDevice, "PIXEL")
+	see("the one that removed this one", "x retirer du groupe")
+	press(a, "x", "o")
+	see("it is removed", "Pixel 8 est retiré du groupe")
+
+	f.status.Problems = nil
+	a.Refresh()
+	goTo(t, a, entDevice, "PIHUB")
+	press(a, "x")
+	see("without the warning", "Retirer pi du groupe ?")
+	f.status.Problems = out // the daemon gives it again
+	press(a, "o")
+	see("pi removed all the same", "pi est retiré d'ici seulement", why)
+	if want := []string{"DELETE /devices/PIHUB", "DELETE /devices/PIXEL", "DELETE /devices/PIHUB"}; !slices.Equal(f.calls, want) {
+		t.Errorf("requests %q, want %q", f.calls, want)
 	}
 }
 
@@ -330,29 +374,35 @@ var csi = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]`)
 
 // TestFrameSize: every line takes the screen's width exactly, whatever the
 // names, and what comes from other devices cannot reach the terminal.
+// checkFrame draws the screen, which holds as many lines and columns as the
+// window, and no control character but those of the interface.
+func checkFrame(t *testing.T, a *App, w, h int) {
+	t.Helper()
+	body := strings.TrimSuffix(strings.TrimPrefix(a.Frame(w, h), "\x1b[?2026h\x1b[H"), "\x1b[?2026l")
+	lines := strings.Split(body, "\r\n")
+	if len(lines) != h {
+		t.Fatalf("%dx%d: %d lines", w, h, len(lines))
+	}
+	for i, l := range lines {
+		plain := csi.ReplaceAllString(l, "")
+		if strings.ContainsAny(plain, "\x1b\x07\n\r\u202e") {
+			t.Fatalf("%dx%d line %d: control characters reach the terminal: %q", w, h, i, plain)
+		}
+		if got := textWidth(plain); got != w {
+			t.Fatalf("%dx%d line %d is %d columns: %q", w, h, i, got, plain)
+		}
+	}
+}
+
 func TestFrameSize(t *testing.T) {
 	f := fixture()
-	f.devices[0].Name = "evil\x1b]0;title\x07‮abc"
+	f.devices[0].Name = "evil\x1b]0;title\x07\u202eabc"
 	f.folders[0].Label = strings.Repeat("très long 文件 ", 20)
 	a := newApp(f)
 	for _, size := range [][2]int{{80, 24}, {41, 10}, {200, 60}, {30, 5}} {
 		for _, sel := range []int{0, 3, len(a.entries) - 1} {
 			a.sel = sel
-			frame := a.Frame(size[0], size[1])
-			body := strings.TrimSuffix(strings.TrimPrefix(frame, "\x1b[?2026h\x1b[H"), "\x1b[?2026l")
-			lines := strings.Split(body, "\r\n")
-			if len(lines) != size[1] {
-				t.Fatalf("%v: %d lines", size, len(lines))
-			}
-			for i, l := range lines {
-				plain := csi.ReplaceAllString(l, "")
-				if strings.ContainsAny(plain, "\x1b\x07‮") {
-					t.Fatalf("%v line %d: control characters reach the terminal: %q", size, i, plain)
-				}
-				if w := textWidth(plain); w != size[0] {
-					t.Fatalf("%v line %d is %d columns: %q", size, i, w, plain)
-				}
-			}
+			checkFrame(t, a, size[0], size[1])
 		}
 	}
 }
@@ -452,6 +502,17 @@ func TestHeaderShowsVersion(t *testing.T) {
 	}
 }
 
+// TestHeaderCountsProblems: the daemon cuts its long lists, and one entry then
+// stands for the others.
+func TestHeaderCountsProblems(t *testing.T) {
+	f := fixture()
+	f.status.Problems = []node.Problem{{Level: "warning", Kind: "file-error", Folder: "docs", Name: "a"},
+		{Level: "warning", Kind: "file-error", Folder: "docs", More: 70}}
+	if h := strings.SplitN(newApp(f).Frame(120, 30), "\n", 2)[0]; !strings.Contains(h, " 71 problèmes") {
+		t.Errorf("header %q", h)
+	}
+}
+
 // TestDeviceSeenVia: a device never seen here but seen through another one
 // says through which, and when (D64).
 func TestDeviceSeenVia(t *testing.T) {
@@ -464,5 +525,65 @@ func TestDeviceSeenVia(t *testing.T) {
 	d.SeenVia = nil
 	if got := a.deviceMeta(d); got != "vu jamais · non fiable" {
 		t.Fatalf("meta %q", got)
+	}
+}
+
+// TestChangesThatAreNotSent: a receive-only folder in which files were changed
+// is up to date, and not the same as on the other devices: the list tells it,
+// and the folder says why.
+func TestChangesThatAreNotSent(t *testing.T) {
+	f := fixture()
+	f.folders[0].Type = "receiveonly"
+	for changes, want := range map[int][2]string{
+		0: {"Documents · à jour │", ""},
+		1: {"Documents · à jour · 1 changement non", "1 changement fait ici n'est pas envoyé (réception seule)."},
+		3: {"Documents · à jour · 3 changements no", "3 changements faits ici ne sont pas envoyés (réception seule)."},
+	} {
+		f.folders[0].ReceiveOnlyChanges = changes
+		a := newApp(f)
+		goTo(t, a, entFolder, "docs-a1b2c")
+		text := oneLine(screen(a, 160, 30))
+		if !strings.Contains(text, want[0]) || !strings.Contains(text, want[1]) || changes == 0 && strings.Contains(text, "envoyé") {
+			t.Errorf("%d changes:\n%s", changes, text)
+		}
+	}
+}
+
+// TestRemovedVaultIsTakenBack: an untrusted node lists the folders that it was
+// told to keep no more, and takes one back without asking for a path. A
+// trusted device does not list the offers that it ignores.
+func TestRemovedVaultIsTakenBack(t *testing.T) {
+	f := fixture()
+	f.status.Offered = nil
+	f.status.Ignored = []config.IgnoredFolder{{ID: "old-x1y2z", Label: "old-x1y2z", Device: "PIHUB"}}
+	a := newApp(f)
+	if slices.Contains(a.entries, entry{entRemoved, "old-x1y2z"}) {
+		t.Error("a trusted device lists an offer that it ignores")
+	}
+
+	f.status.Untrusted = true
+	f.folders = []node.FolderStatus{{Status: engine.Status{ID: "docs", Label: "docs", Type: "vault"}, Devices: []string{"PIHUB"}}}
+	a.Refresh()
+	goTo(t, a, entFolder, "docs")
+	press(a, "x")
+	if text := oneLine(screen(a, 100, 30)); !strings.Contains(text, "copies chiffrées restent") {
+		t.Errorf("before the removal: %s", text)
+	}
+	press(a, "o")
+	goTo(t, a, entRemoved, "old-x1y2z")
+	if text := oneLine(screen(a, 100, 30)); !strings.Contains(text, "Dossiers retirés") || !strings.Contains(text, "garder de nouveau") {
+		t.Errorf("a removed folder: %s", text)
+	}
+	press(a, KeyEnter)
+
+	// Neither does a folder that only a device restored from a sheet offers.
+	f.status.Offered = []model.OfferedFolder{{ID: "photos-k2j4h", Label: "photos-k2j4h", Device: "PIXEL"}}
+	a.Refresh()
+	goTo(t, a, entOffered, "photos-k2j4h")
+	press(a, KeyEnter)
+	want := []string{`DELETE /folders/docs`, `POST /folders {"id":"old-x1y2z","path":"","type":"vault"}`,
+		`POST /folders {"id":"photos-k2j4h","path":"","type":"vault"}`}
+	if !slices.Equal(f.calls, want) {
+		t.Errorf("requests %q, want %q", f.calls, want)
 	}
 }

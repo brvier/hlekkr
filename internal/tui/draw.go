@@ -5,6 +5,8 @@ import (
 	"unicode"
 
 	"golang.org/x/text/width"
+
+	"hlekkr/internal/safe"
 )
 
 // style is a set of terminal attributes.
@@ -53,19 +55,6 @@ func sgr(st style) string {
 	return "\x1b[" + codes + "m"
 }
 
-// clean replaces what a terminal would act on, in text that comes from
-// elsewhere (names, paths, messages of other devices): control characters,
-// and the bidirectional controls that reorder what is shown.
-func clean(r rune) rune {
-	switch {
-	case r < 0x20, r >= 0x7f && r < 0xa0:
-		return '?'
-	case r >= 0x202a && r <= 0x202e, r >= 0x2066 && r <= 0x2069, r == 0x200e, r == 0x200f, r == 0x061c:
-		return '?'
-	}
-	return r
-}
-
 // runeWidth is the number of columns a terminal gives r.
 func runeWidth(r rune) int {
 	if unicode.In(r, unicode.Mn, unicode.Me, unicode.Cf) {
@@ -82,7 +71,7 @@ func runeWidth(r rune) int {
 func textWidth(s string) int {
 	n := 0
 	for _, r := range s {
-		n += runeWidth(clean(r))
+		n += runeWidth(safe.Rune(r))
 	}
 	return n
 }
@@ -109,7 +98,7 @@ spans:
 		st = sp.st
 		sb.WriteString(sgr(st))
 		for _, c := range sp.text {
-			c = clean(c)
+			c = safe.Rune(c)
 			cw := runeWidth(c)
 			if used+cw > limit {
 				break spans
@@ -176,7 +165,7 @@ func wrap(s string, w int) []string {
 func cutWidth(s string, w int) (string, string) {
 	used := 0
 	for i, r := range s {
-		cw := runeWidth(clean(r))
+		cw := runeWidth(safe.Rune(r))
 		if used+cw > w && i > 0 {
 			return s[:i], s[i:]
 		}

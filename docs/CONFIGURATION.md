@@ -51,7 +51,7 @@ that cannot be used is the problem `config-invalid`.
 | `rescan_interval` | `"1h"` | time between two complete scans of a folder. Changes are seen as they happen; the scan catches what the system did not report |
 | `stale_device_days` | `7` | a device not seen for this many days is a warning |
 | `waiting_peer_hours` | `24` | files that wait for a device absent for this many hours are a warning |
-| `trash_retention_days` | `365` | how long the trash of the folders keeps what was replaced or deleted, not counting the days when the device is off. `0` is the default, not "nothing kept" |
+| `trash_retention_days` | `365` | how long the trash of the folders keeps what was replaced or deleted, not counting the days when the device is off. An absent value or `0` selects the 365-day default, not "nothing kept" |
 
 ## `[[peers]]`: the other devices
 
@@ -84,7 +84,7 @@ this file: the folder keys and the signed announcements of the group would not f
 | `mass_delete_max` | `500` | number of files deleted elsewhere within an hour above which a confirmation is asked, as it is for more than half of the folder (`SPEC.md` §8). File only |
 | `paused` | `false` | neither scanned nor synchronized |
 | `network` | `any` | phone: `any`, or `wifi-only` for unmetered networks only |
-| `mobile_max_file_size` | `0` (none) | phone: a larger file waits for an unmetered network, both ways |
+| `mobile_max_file_size` | `0` (none) in the core/API | phone: a larger file waits for an unmetered network, both ways; Android-created and restored folders default to 25 MB |
 
 `[[ignored_folders]]` (`id`, `label`, `device`) lists the folders that another device offers and
 that were set aside here; on an untrusted node, the vaults that were removed there.

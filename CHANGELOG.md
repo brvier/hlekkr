@@ -70,7 +70,7 @@ do. Nothing is deleted from the trash for seven days.
 - Refuse the arguments and options that a command would ignore, and fail when the output could not
   be written (ctl)
 - Answer every request in JSON, with `[]` for a list without elements, and apply none of a request
-  that is refused (api)
+  that is refused, except for a restoration stopped halfway: the folders already added stay (api)
 - Number the events on after a restart, and tell a reader which ones it missed (api)
 - Name the first fifty files in error and the first fifty conflicts of a folder, then count the
   others (core)

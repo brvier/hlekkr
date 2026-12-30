@@ -139,8 +139,9 @@ advance, uncheck those that should not receive the photos, then confirm. The `DC
 folder is then sent, without ever receiving or deleting anything on the phone (send-only).
 
 The other devices then hold the same photos as the phone, not an archive of them: **a photo deleted
-from the phone is also removed from the devices that receive it**, where it stays for a year in the
-trash of the folder (`.hlekkr/trash/`). To make room on the phone and keep a photo, copy it first,
+from the phone is also removed from the devices that receive it**, where it stays for 365 days by
+default in the folder's trash (`.hlekkr/trash/`). Retention is configurable and counts only the days
+when the device is on. To make room on the phone and keep a photo, copy it first,
 on another device, to another folder. The screen says so before you confirm. A question is asked
 first only when many go at once (mass deletion, `SPEC.md` §8), on each device.
 

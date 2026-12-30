@@ -5216,3 +5216,19 @@ desktop application had no button.
   application in SwiftUI, a second interface to maintain for what one already does.
 - Verification: `windowOnAMac` (the window, against a made-up Mac), `notices.test.js`,
   `TestOpenLog`; `.github/macos-app.sh` runs the daemon and the window from the disk image.
+
+## D242. A file that has grown is a change, never damage (2026-12-30, amends D91)
+
+- Context: a scan during a long write records what is there so far. The kernel gives a file its
+  times when a write starts, so the whole file has the times that were recorded with a part of it.
+  If the folder was opened again before the next scan, as when it is shared, D91 took the other
+  size for a loss of the disk: an intact file was in error until it was written again, and the
+  other devices never received the whole of it. Seen in the CI, by `TestUntrustedNode`: 397,312
+  bytes recorded, 3,158,073 on the disk, the same change time.
+- Decision: at the same times, only a file that is shorter than what was recorded is judged damaged
+  without being read. A longer one is read again and sent. A file already known to be damaged stays
+  so, whatever its size.
+- Left as it is: a disk that makes a file longer without a new change time, which a repair of the
+  filesystem might do, passes for a change. An error that hides an intact file is the worse of the
+  two, and the more likely. The version replaced on the other devices is in their trash.
+- Verification: `TestFileRecordedWhileWritten`; `TestFileCutShortByTheDisk` still holds.

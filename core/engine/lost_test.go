@@ -137,6 +137,29 @@ func TestAnotherSizeAtTheSameDate(t *testing.T) {
 	}
 }
 
+// TestFileRecordedWhileWritten: a scan saw a part of a file during its write,
+// at the end of which it has the same times, and the folder was opened again
+// before the next scan. The other devices receive the whole file.
+func TestFileRecordedWhileWritten(t *testing.T) {
+	clock := &testClock{t: time.Unix(1700000000, 0)}
+	a, b := newNode(t, "a", clock, Config{}), newNode(t, "b", clock, Config{})
+	disk := otherTimes{b.fs, func(fs.FileInfo) int64 { return 1700000000e9 }}
+	b.startWith(disk)
+	date, whole := clock.now(), numbered(3)
+	b.fs.WriteFile("video.mp4", whole[:len(whole)/2], date)
+	b.scan()
+	clock.t = clock.t.Add(time.Hour)
+	b.startWith(disk)
+	b.fs.WriteFile("video.mp4", whole, date)
+	if st := b.scan(); st.Changed != 1 || len(b.fileErrors()) != 0 {
+		t.Fatalf("scan %+v, errors %+v", st, b.fileErrors())
+	}
+	syncAll(t, a, b)
+	if got := a.read("video.mp4"); got != string(whole) {
+		t.Fatalf("the other device has %d bytes of %d", len(got), len(whole))
+	}
+}
+
 // TestDateOfADamagedFile: another device gives a date or permissions to a file
 // of which this disk has lost the content, and nobody knows. The next scan
 // would read it again and send what is left of it. It is received again.

@@ -189,7 +189,6 @@ func TestMacMetadataDoesNotKeepADirectory(t *testing.T) {
 	}
 	other.scan()
 	send(t, other, mac)
-	mac.f.ConfirmDeletions()
 	mac.pull(newSource(other))
 	if mac.exists("viewed") {
 		t.Error("the directory is still there")

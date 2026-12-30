@@ -83,6 +83,10 @@ func TestValidateVectorCanonicalForm(t *testing.T) {
 		{"unsorted", &pb.Vector{Counters: []*pb.Counter{{Id: 2, Value: 1}, {Id: 1, Value: 1}}}},
 		{"zero", &pb.Vector{Counters: []*pb.Counter{{Id: 1, Value: 0}}}},
 		{"nil counter", &pb.Vector{Counters: []*pb.Counter{nil}}},
+		{"endless", manyCounters(10_001)},
+	}
+	if err := ValidateVector(manyCounters(10_000)); err != nil {
+		t.Fatalf("vector of a file changed by many indexes rejected: %v", err)
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -91,6 +95,14 @@ func TestValidateVectorCanonicalForm(t *testing.T) {
 			}
 		})
 	}
+}
+
+func manyCounters(n int) *pb.Vector {
+	v := &pb.Vector{}
+	for i := range n {
+		v.Counters = append(v.Counters, &pb.Counter{Id: uint64(i), Value: 1})
+	}
+	return v
 }
 
 func TestCompareCanonicalizesMalformedVectors(t *testing.T) {

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"io/fs"
 	"maps"
 	"math/rand/v2"
 	"runtime"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"hlekkr/core/brand"
+	"hlekkr/core/fsys"
 	"hlekkr/core/index"
 	"hlekkr/core/protocol/pb"
 )
@@ -138,20 +140,47 @@ func TestScanRandomTrees(t *testing.T) {
 	}
 }
 
-// TestScanMemoryDoesNotFollowTheIndex (D65): a scan holds a page of the
-// index, not the index. Seen on 2026-12-17: 458 MB kept for the time of each
-// scan of a folder of 725,000 entries, 660 bytes an entry.
-func TestScanMemoryDoesNotFollowTheIndex(t *testing.T) {
+// heapFS measures the memory held each time a directory is listed. The scan
+// waits meanwhile and nothing else runs: neither the garbage it has made nor
+// the load of the machine counts.
+type heapFS struct {
+	fsys.FS
+	top uint64
+}
+
+func heap() uint64 {
+	var m runtime.MemStats
+	runtime.GC()
+	runtime.GC() // the buffers that earlier tests gave back (sync.Pool) outlive the first
+	runtime.ReadMemStats(&m)
+	return m.HeapAlloc
+}
+
+func (f *heapFS) ReadDir(name string) ([]fs.FileInfo, error) {
+	f.top = max(f.top, heap())
+	return f.FS.ReadDir(name)
+}
+
+// heldDuringScan is the memory, in bytes, that a scan holds with an index of
+// that many entries.
+func heldDuringScan(t *testing.T, entries int) int64 {
+	t.Helper()
+	const dirs = 40
 	clock := &testClock{t: time.Unix(1700000000, 0)}
 	a := newNode(t, "a", clock, Config{})
-	// An index of entries already deleted: the scan reads all of it and has
-	// nothing to record, so that only the reading is measured.
-	const entries = 40000
+	for d := range dirs {
+		dir := fmt.Sprintf("dir%03d", d)
+		a.fs.UserDo(func() error { return a.fs.MkdirAll(dir, 0o755) })
+	}
+	a.scan()
+	// Entries already deleted: the scan reads all of them, between the
+	// directories it walks, and has nothing to record, so that only the
+	// reading is measured.
 	for first := 0; first < entries; first += scanBatch {
 		if err := a.db.Update(func(tx *index.Tx) error {
 			for i := first; i < first+scanBatch; i++ {
 				if err := tx.PutLocal(&pb.FileInfo{
-					Name: fmt.Sprintf("dir%03d/a file with a name of some length %06d.txt", i%200, i),
+					Name: fmt.Sprintf("dir%03d/a file with a name of some length %06d.txt", i%dirs, i),
 					Type: pb.FileType_FILE, Deleted: true, ModifiedNs: 1,
 					Version: &pb.Vector{Counters: []*pb.Counter{{Id: 1, Value: uint64(i + 1)}}},
 					Blocks:  []*pb.BlockInfo{{Size: 1, Hash: make([]byte, 32)}},
@@ -164,35 +193,27 @@ func TestScanMemoryDoesNotFollowTheIndex(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-
-	heap := func() uint64 {
-		var m runtime.MemStats
-		runtime.GC()
-		runtime.ReadMemStats(&m)
-		return m.HeapAlloc
-	}
+	measured := &heapFS{FS: a.fs}
+	a.useFS(measured)
 	base := heap()
-	stop, done := make(chan struct{}), make(chan uint64)
-	go func() {
-		var top uint64
-		for {
-			select {
-			case <-stop:
-				done <- top
-				return
-			default:
-				top = max(top, heap())
-			}
-		}
-	}()
-	st := a.scan()
-	close(stop)
-	top := <-done
-	if st.Changed != 0 || st.Deleted != 0 {
+	if st := a.scan(); st.Changed != 0 || st.Deleted != 0 {
 		t.Fatalf("scan: %+v", st)
 	}
-	// The whole index held would be over 20 MB here.
-	if held := int64(top) - int64(base); held > 4<<20 {
-		t.Fatalf("%d KiB held during the scan of %d entries", held>>10, entries)
+	if measured.top == 0 {
+		t.Fatal("the scan listed no directory")
+	}
+	return int64(measured.top) - int64(base)
+}
+
+// TestScanMemoryDoesNotFollowTheIndex (D65): a scan holds a page of the
+// index, not the index. Seen on 2026-12-17: 458 MB kept for the time of each
+// scan of a folder of 725,000 entries, 660 bytes an entry.
+func TestScanMemoryDoesNotFollowTheIndex(t *testing.T) {
+	const few, many = 2 * scanPage, 12 * scanPage
+	small, large := heldDuringScan(t, few), heldDuringScan(t, many)
+	t.Logf("%d KiB held with %d entries, %d KiB with %d", small>>10, few, large>>10, many)
+	if perEntry := (large - small) / (many - few); perEntry > 100 {
+		t.Fatalf("%d KiB held with %d entries, %d KiB with %d: %d bytes for each of them",
+			small>>10, few, large>>10, many, perEntry)
 	}
 }

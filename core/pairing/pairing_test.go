@@ -76,12 +76,13 @@ func TestPayloadRejects(t *testing.T) {
 }
 
 func TestValidAddress(t *testing.T) {
-	for _, address := range []string{"192.168.1.10:22100", "[fe80::1%eth0]:22100", "home.example.net:22100", "host:00080"} {
+	for _, address := range []string{"192.168.1.10:22100", "[fe80::1%eth0]:22100", "home.example.net:22100", "host:00080",
+		"hub.example.net:https", "host:kerberos_master"} {
 		if err := ValidAddress(address); err != nil {
 			t.Errorf("valid address %q rejected: %v", address, err)
 		}
 	}
-	for _, address := range []string{"host:abc", "a,b:80", "host:0", "host:65536", "host:80\n", "host: 80", "host:+80"} {
+	for _, address := range []string{"host:a.b", "a,b:80", "host:0", "host:65536", "host:80\n", "host: 80", "host:+80", "host:-80", "host:"} {
 		if err := ValidAddress(address); err == nil {
 			t.Errorf("invalid address %q accepted", address)
 		}
@@ -118,18 +119,19 @@ func TestTokens(t *testing.T) {
 	if !tk.Active() {
 		t.Fatal("not active")
 	}
-	if _, _, ok := tk.Redeem(bytes.Repeat([]byte{0}, TokenSize)); ok {
+	dev := identity.DeviceID{1}
+	if _, _, ok := tk.Redeem(bytes.Repeat([]byte{0}, TokenSize), dev); ok {
 		t.Fatal("wrong token accepted")
 	}
-	kind, g, ok := tk.Redeem(a)
+	kind, g, ok := tk.Redeem(a, dev)
 	if !ok || kind != KindPair || g.Trust != "untrusted" || g.Folders[0] != "docs" {
 		t.Fatalf("redeem: %v %+v %v", kind, g, ok)
 	}
-	if _, _, ok := tk.Redeem(a); ok {
+	if _, _, ok := tk.Redeem(a, dev); ok {
 		t.Fatal("token used twice")
 	}
 	now = now.Add(TokenTTL)
-	if _, _, ok := tk.Redeem(b); ok {
+	if _, _, ok := tk.Redeem(b, dev); ok {
 		t.Fatal("expired token accepted")
 	}
 	if tk.Active() {
@@ -307,8 +309,10 @@ func TestPostdatedAnnouncementDoesNotBlockRevocation(t *testing.T) {
 	if v := eval(announce(t, evil, evil, pb.TrustLevel_TRUSTED, now.Add(10*365*24*time.Hour))); v != Postdated {
 		t.Fatalf("announcement dated in ten years: %v", v)
 	}
-	if v := eval(mustRevoke(t, evil, a.ID, now.Add(MaxClockSkew+time.Hour))); v != Postdated {
-		t.Fatalf("revocation dated beyond the tolerance: %v", v)
+	// A revocation counts whatever its date: this clock may be the one that
+	// is wrong.
+	if v := eval(mustRevoke(t, a, newID(t).ID, now.Add(10*365*24*time.Hour))); v != Accepted {
+		t.Fatalf("revocation dated in ten years: %v", v)
 	}
 	// Within the tolerance it is recorded, by the revoker as well.
 	ahead := announce(t, evil, evil, pb.TrustLevel_TRUSTED, now.Add(MaxClockSkew))
@@ -582,18 +586,26 @@ func TestGroupUnmarshalRejectsBadSignature(t *testing.T) {
 	}
 }
 
-func TestGroupRevalidateFiltersPersistedTrust(t *testing.T) {
+// A registry read from disk keeps what is correctly signed, whoever signed
+// it: an issuer that is untrusted or unknown since does not count any more,
+// but the devices it revoked stay out and those it brought back stay in.
+func TestGroupRevalidateKeepsSignedStatements(t *testing.T) {
 	me, trusted, untrusted, unknown := newID(t), newID(t), newID(t), newID(t)
-	trustedSubject, untrustedSubject, unknownSubject, lateSubject := newID(t), newID(t), newID(t), newID(t)
 	now := time.Unix(1_700_000_000, 0)
 	g := NewGroup(KeysOf(me))
-	for _, id := range []*identity.Identity{trusted, untrusted, unknown} {
-		g.AddKeys(KeysOf(id))
+	stray := newID(t)
+	g.AddKeys(KeysOf(stray)) // nothing recorded is about it
+	var out, back []*identity.Identity
+	for _, issuer := range []*identity.Identity{trusted, untrusted, unknown} {
+		g.AddKeys(KeysOf(issuer))
+		x, y := newID(t), newID(t)
+		out, back = append(out, x), append(back, y)
+		g.Record(announce(t, me, x, pb.TrustLevel_TRUSTED, now))
+		g.Record(mustRevoke(t, issuer, x.ID, now))
+		rev := mustRevoke(t, trusted, y.ID, now)
+		g.Record(rev)
+		g.Record(reintroduce(t, issuer, y, now.Add(MaxClockSkew+time.Hour), rev))
 	}
-	g.Record(announce(t, trusted, trustedSubject, pb.TrustLevel_TRUSTED, now))
-	g.Record(announce(t, untrusted, untrustedSubject, pb.TrustLevel_TRUSTED, now))
-	g.Record(announce(t, unknown, unknownSubject, pb.TrustLevel_TRUSTED, now))
-	g.Record(announce(t, trusted, lateSubject, pb.TrustLevel_TRUSTED, now.Add(MaxClockSkew+time.Hour)))
 	raw, err := g.Marshal()
 	if err != nil {
 		t.Fatal(err)
@@ -603,35 +615,32 @@ func TestGroupRevalidateFiltersPersistedTrust(t *testing.T) {
 		t.Fatal(err)
 	}
 	trust := trustMap{trusted.ID: true, untrusted.ID: false}
-	changed, err := reloaded.Revalidate(trust.fn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !changed {
-		t.Fatal("untrusted entries were not removed")
-	}
-	if reloaded.Announcement(trustedSubject.ID) == nil {
-		t.Fatal("trusted announcement was removed")
-	}
-	for _, id := range []identity.DeviceID{untrustedSubject.ID, unknownSubject.ID} {
-		if reloaded.Announcement(id) != nil {
-			t.Fatalf("untrusted announcement for %s remains", id.Short())
+	for range 2 {
+		if _, err := reloaded.Revalidate(trust.fn); err != nil {
+			t.Fatal(err)
+		}
+		for i, issuer := range []string{"trusted", "untrusted", "unknown"} {
+			if !reloaded.Revoked(out[i].ID) {
+				t.Errorf("%s issuer: the device it revoked is back", issuer)
+			}
+			if reloaded.Revoked(back[i].ID) || reloaded.Announcement(back[i].ID) == nil {
+				t.Errorf("%s issuer: the device it brought back is out", issuer)
+			}
 		}
 	}
-	if reloaded.Announcement(lateSubject.ID) == nil {
-		t.Fatal("a postdated statement was deleted instead of being retried by Evaluate")
+	for name, id := range map[string]identity.DeviceID{"trusted": trusted.ID, "untrusted": untrusted.ID, "unknown": unknown.ID, "revoked": out[2].ID} {
+		if _, ok := reloaded.Keys(id); !ok {
+			t.Errorf("the keys of the %s device are gone", name)
+		}
 	}
-	if _, ok := reloaded.Keys(trusted.ID); !ok {
-		t.Fatal("known trusted key was removed")
+	if _, ok := reloaded.Keys(stray.ID); ok {
+		t.Error("keys that nothing needs are kept")
 	}
-	if _, ok := reloaded.Keys(untrusted.ID); !ok {
-		t.Fatal("authenticated key of a known untrusted device was removed")
-	}
-	if _, ok := reloaded.Keys(unknown.ID); ok {
-		t.Fatal("unknown issuer key was retained")
-	}
-	if _, ok := reloaded.Keys(trustedSubject.ID); !ok {
-		t.Fatal("subject key of a retained announcement was removed")
+	// This device states again what the lost issuers had, and that is all
+	// a newcomer needs.
+	made, err := reloaded.TakeOver(me, identity.DeviceID{}, now)
+	if err != nil || len(made) != 2 {
+		t.Fatalf("%d revocations taken over, want those of the untrusted and the unknown issuer: %v", len(made), err)
 	}
 }
 

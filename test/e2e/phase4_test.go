@@ -21,6 +21,8 @@ import (
 	_ "github.com/ncruces/go-sqlite3/driver"
 	"google.golang.org/protobuf/proto"
 
+	"hlekkr/core/identity"
+	"hlekkr/core/pairing"
 	"hlekkr/core/protocol/pb"
 	"hlekkr/core/vault"
 )
@@ -138,6 +140,38 @@ func vaultRows(t *testing.T, d *daemon) map[string]entryRow {
 		out[string(r.fileID)] = r
 	}
 	return out
+}
+
+// forge restarts a node with one more statement in its registry, signed with
+// its keys: its operator can do so, although the node refuses to sign it.
+func forge(t *testing.T, node *daemon, sign func(*identity.Identity) (*pairing.Statement, error)) {
+	t.Helper()
+	node.stop()
+	state := filepath.Join(node.dir, "state")
+	id, _, err := identity.LoadOrCreate(identity.FileStore{Dir: state})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(state, "group.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	group := pairing.NewGroup(pairing.KeysOf(id))
+	if err := group.Unmarshal(b); err != nil {
+		t.Fatal(err)
+	}
+	st, err := sign(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	group.Record(st)
+	if b, err = group.Marshal(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(state, "group.json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	node.start()
 }
 
 func TestUntrustedNodeAcceptance(t *testing.T) {
@@ -344,29 +378,41 @@ func TestUntrustedNodeAcceptance(t *testing.T) {
 	})
 	waitProblem(t, alpha, "vault-tampered", "f", "données altérées par un nœud non fiable")
 
-	// A false statement by the node: ignored and reported.
-	node.mustCtl("device", "remove", beta.id)
+	// The node refuses to remove a device of the group, and vouches for no one.
+	if out, err := node.ctl("device", "remove", beta.id); err == nil || !strings.Contains(out, "untrusted node") {
+		t.Fatalf("device remove on the node: %v\n%s", err, out)
+	}
+	if out, err := node.ctl("pair"); err == nil || !strings.Contains(out, "untrusted node") {
+		t.Fatalf("pair code of the node: %v\n%s", err, out)
+	}
+	// False statements by the node, ignored and reported: it revokes beta,
+	// then announces a device of its own to the group.
+	betaID, err := identity.ParseDeviceID(beta.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forge(t, node, func(id *identity.Identity) (*pairing.Statement, error) {
+		return pairing.Revoke(id, betaID, time.Now(), nil)
+	})
 	waitProblem(t, alpha, "untrusted-statement", "", "nœud non fiable")
 	if _, ok := alpha.device(beta.id); !ok {
 		t.Fatal("alpha applied a revocation issued by the node")
 	}
-	// The node pairs a device of its own and announces it to the group.
-	var invite offerJSON
-	node.ctlJSON(&invite, "pair")
-	zeta := newDaemon(t, base, "zeta")
-	zeta.mustCtl("pair", invite.Payload)
-	waitFor(t, "alpha ignoring the node's announcement", 30*time.Second, func() bool {
-		for _, p := range alpha.status().Problems {
-			if p.Kind == "untrusted-statement" && strings.Contains(p.Message, "announcement of") {
-				return true
-			}
-		}
-		return false
+	zeta, err := identity.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	forge(t, node, func(id *identity.Identity) (*pairing.Statement, error) {
+		return pairing.Announce(id, pairing.AnnounceInfo{Keys: pairing.KeysOf(zeta), Name: "zeta",
+			Trust: pb.TrustLevel_TRUSTED}, time.Now())
 	})
-	if _, ok := alpha.device(zeta.id); ok {
+	waitFor(t, "alpha ignoring the node's announcement", 30*time.Second, func() bool {
+		p, _ := alpha.problem("untrusted-statement", "")
+		return strings.Contains(p.Message, "announcement of "+zeta.ID.Short())
+	})
+	if _, ok := alpha.device(zeta.ID.String()); ok {
 		t.Fatal("alpha accepted a device announced by the node")
 	}
-	zeta.stop()
 
 	// Nothing changed on alpha.
 	time.Sleep(3 * time.Second)

@@ -215,18 +215,29 @@ func NewKeyring(folder string, keys []*Key) *Keyring {
 }
 
 // Keys lists the keys.
-func (r *Keyring) Keys() []*Key { return slices.Clone(r.keys) }
+func (r *Keyring) Keys() []*Key {
+	if r == nil {
+		return nil
+	}
+	return slices.Clone(r.keys)
+}
 
-// Current is the key that seals: highest generation, then smallest key
-// (docs/CRYPTO.md §6.1). Nil if the ring is empty.
+// Outranks is the order that designates the current key: highest generation,
+// then smallest key (docs/CRYPTO.md §6.1). It does not depend on the other
+// keys a device knows.
+func (k *Key) Outranks(o *Key) bool {
+	return k.Generation > o.Generation || (k.Generation == o.Generation && bytes.Compare(k.raw, o.raw) < 0)
+}
+
+// Current is the key that seals, the first in the order of Outranks. Nil if
+// the ring is empty.
 func (r *Keyring) Current() *Key {
 	if r == nil {
 		return nil
 	}
 	var cur *Key
 	for _, k := range r.keys {
-		if cur == nil || k.Generation > cur.Generation ||
-			(k.Generation == cur.Generation && bytes.Compare(k.raw, cur.raw) < 0) {
+		if cur == nil || k.Outranks(cur) {
 			cur = k
 		}
 	}
@@ -259,7 +270,8 @@ func (r *Keyring) ByID(id []byte) *Key {
 	return nil
 }
 
-// Opened is a verified, decrypted sealed entry.
+// Opened is a verified, decrypted sealed entry; only its envelope when it
+// could not be opened.
 type Opened struct {
 	File     *pb.FileInfo
 	Envelope *pb.Envelope
@@ -302,16 +314,29 @@ func ParseEnvelope(folder string, sf *pb.SealedFile) (*pb.Envelope, error) {
 
 // Unseal verifies and decrypts a sealed entry (docs/CRYPTO.md §6.4, checks 1
 // to 5; the regression check needs the caller's history). The entry's
-// sequence is copied into the result.
+// sequence is copied into the result. With an error, the result still gives
+// the envelope, or is nil if that is not valid either.
 func (r *Keyring) Unseal(sf *pb.SealedFile) (*Opened, error) {
 	env, err := ParseEnvelope(r.Folder, sf)
 	if err != nil {
 		return nil, tampered("%v", err)
 	}
+	closed := &Opened{Envelope: env}
 	k := r.Find(env.Generation, env.KeyId)
 	if k == nil {
-		return nil, ErrUnknownKey
+		return closed, ErrUnknownKey
 	}
+	fi, err := k.open(sf, env)
+	if err != nil {
+		return closed, err
+	}
+	fi.Sequence = sf.Sequence
+	fi.Invalid = false
+	return &Opened{File: fi, Envelope: env, Key: k}, nil
+}
+
+// open decrypts a sealed entry and checks it against its envelope.
+func (k *Key) open(sf *pb.SealedFile, env *pb.Envelope) (*pb.FileInfo, error) {
 	pt, err := k.meta.Open(nil, nil, sf.Sealed, sf.Envelope)
 	if err != nil {
 		return nil, tampered("sealed entry fails authentication")
@@ -335,7 +360,5 @@ func (r *Keyring) Unseal(sf *pb.SealedFile) (*Opened, error) {
 			return nil, tampered("envelope and entry disagree on block %d", i)
 		}
 	}
-	fi.Sequence = sf.Sequence
-	fi.Invalid = false
-	return &Opened{File: fi, Envelope: env, Key: k}, nil
+	return fi, nil
 }

@@ -9,18 +9,19 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
-	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"hlekkr/core/brand"
 	"hlekkr/core/fsys"
 	"hlekkr/core/identity"
 	"hlekkr/core/index"
@@ -72,17 +73,15 @@ type Config struct {
 	ID    string
 	Label string
 	Type  FolderType
-	// Ignores are simple globs (path.Match) tested against the relative path
-	// and against the base name.
+	// Ignores are the patterns of what is not synchronized (CheckPattern).
 	Ignores []string
-	// SyncPermissions applies and detects permission bits. Off on Android,
-	// whose shared storage does not keep them.
+	// SyncPermissions applies and detects permission bits, on a disk that
+	// keeps them (storage).
 	SyncPermissions bool
-	// ModTimeWindow tolerates filesystems that round modification times.
-	ModTimeWindow time.Duration
-	// Mass deletion guard (SPEC.md §8): more than MassDeleteMax files, or
-	// more than MassDeleteRatio of the folder's files when at least
-	// MassDeleteRatioMin files would be deleted, need a confirmation.
+	// Mass deletion guard (SPEC.md §8): more than MassDeleteMax files
+	// deleted within an hour, or more than MassDeleteRatio of the folder's
+	// files when they are at least MassDeleteRatioMin, or all of them,
+	// need a confirmation. A ratio of 1 or more only leaves the first limit.
 	MassDeleteMax      int
 	MassDeleteRatio    float64
 	MassDeleteRatioMin int
@@ -101,7 +100,7 @@ func (c Config) WithDefaults() Config {
 		c.MassDeleteRatio = 0.5
 	}
 	if c.MassDeleteRatioMin == 0 {
-		c.MassDeleteRatioMin = 10
+		c.MassDeleteRatioMin = 3
 	}
 	if c.TrashRetention == 0 {
 		c.TrashRetention = 365 * 24 * time.Hour
@@ -141,9 +140,9 @@ type Event struct {
 type FileError struct {
 	Name    string    `json:"name"`
 	Message string    `json:"message"`
-	Time    time.Time `json:"time"`
+	Time    time.Time `json:"time"` // when it began
 
-	scan uint64 // the scan that found it, 0 if the pull did
+	scan uint64 // the last scan when it was last met
 }
 
 // State is the folder's coarse state.
@@ -157,9 +156,11 @@ const (
 )
 
 // BlockSource fetches a block of a file version from one of the devices
-// that announced it.
+// that announced it. It gives up when ctx ends.
 type BlockSource interface {
-	Fetch(devices []identity.DeviceID, folder, name string, offset int64, size uint32, hash []byte) ([]byte, error)
+	Fetch(ctx context.Context, devices []identity.DeviceID, folder, name string, offset int64, size uint32, hash []byte) ([]byte, error)
+	// SharingPeers lists the devices that can be asked now.
+	SharingPeers(folder string) []identity.DeviceID
 }
 
 // ErrNoSource means no connected device can provide the block now.
@@ -183,16 +184,32 @@ type Folder struct {
 	short uint64
 	now   func() time.Time
 	emit  func(Event)
+	// access tells whether the system shows all the folder holds (nil: it
+	// always does), see SetAccess.
+	access func() bool
 
-	mu      sync.Mutex // serializes Scan and Pull
-	scanGen uint64     // scans so far, under mu
+	excludes   patterns // of cfg.Ignores
+	badExclude error    // why one of them cannot be used
+
+	mu           sync.Mutex          // serializes Scan and Pull
+	scanGen      uint64              // scans so far, written under mu and stMu
+	writing      map[string]*writing // files being written, by name, under mu
+	settingsRead bool                // followSettings is done, under mu
+	token        string              // of the marker, empty until Init has it, under mu
+	noToken      bool                // the marker could not be given one (adoptRoot), under mu
+	judged       map[string]bool     // see deletionGuard, under mu
+	moved        map[string]string   // the new name of files to delete, see findMoves, under mu
+	notMoved     map[string]bool     // those that were not here under it in time, under mu
 
 	stMu             sync.Mutex
 	state            State
 	folderErr        string
-	fileErrors       map[string]FileError
-	pendingDeletions int
-	confirmDeletions bool
+	rootMissing      bool                 // folderErr is ErrRootMissing
+	scanErrors       map[string]FileError // by file name, see scanError
+	pullErrors       map[string]FileError // by file name, see pullError
+	lost             map[string]lostBlock // by file name, see unreadable
+	pendingDeletions int                  // files whose deletion waits for a confirmation
+	confirmed        int                  // files that may be deleted since it was given
 	lastScan         time.Time
 	lastSync         time.Time
 	lastProgress     time.Time // see LastProgress
@@ -201,7 +218,34 @@ type Folder struct {
 	sumMu sync.Mutex
 	sum   *summary
 
-	sources atomic.Pointer[SourceFilter]
+	storage      atomic.Pointer[storage] // nil while it is not known
+	sources      atomic.Pointer[SourceFilter]
+	indexPending atomic.Pointer[func() bool]
+	interrupted  atomic.Bool
+	urgent       atomic.Int32  // actions of the user waiting for mu (lockNow)
+	activity     atomic.Uint64 // see Activity
+	stopPull     atomic.Pointer[context.CancelFunc]
+	partials     map[string]partial // by temporary name, under mu
+	refused      map[string]refusal // by file name, under mu
+	tried        tried              // under mu
+}
+
+// Interrupt asks the pull in progress, if any, to stop at the next safe
+// point, so that a scan or an action of the user does not wait for its end:
+// what is left stays needed, and what was downloaded of a file is kept. A
+// pull that has just started goes on for a while, so that changes made here
+// without a pause cannot keep the folder from receiving anything.
+func (f *Folder) Interrupt() { f.interrupted.Store(true) }
+
+// lockNow takes mu for an action of the user: a pull in progress stops
+// first, without waiting for the blocks it is receiving.
+func (f *Folder) lockNow() {
+	f.urgent.Add(1)
+	defer f.urgent.Add(-1)
+	if stop := f.stopPull.Load(); stop != nil {
+		(*stop)()
+	}
+	f.mu.Lock()
 }
 
 // SetSourceFilter limits the devices asked for blocks by file size; nil
@@ -254,6 +298,9 @@ func (f *Folder) localSummary() (summary, error) {
 	}
 	s := summary{seq: seq, at: now}
 	err := f.db.LocalAll(func(fi *pb.FileInfo) error {
+		if isNotHere(fi) || fi.Invalid && f.ignored(fi.Name) {
+			return nil // excluded, or it was
+		}
 		switch {
 		case fi.Deleted:
 			s.counts.Deleted++
@@ -268,7 +315,7 @@ func (f *Folder) localSummary() (summary, error) {
 		if !fi.Deleted && IsConflictName(fi.Name) {
 			s.conflicts = append(s.conflicts, fi.Name)
 		}
-		if fi.Invalid {
+		if fi.Invalid && f.cfg.Type == ReceiveOnly {
 			s.invalid++
 		}
 		return nil
@@ -289,8 +336,11 @@ func New(cfg Config, filesystem fsys.FS, db *index.DB, me identity.DeviceID, now
 	if now == nil {
 		now = time.Now
 	}
+	excludes, badExclude := parsePatterns(cfg.Ignores)
 	return &Folder{
 		cfg:        cfg.WithDefaults(),
+		excludes:   excludes,
+		badExclude: badExclude,
 		fs:         filesystem,
 		db:         db,
 		me:         me,
@@ -298,7 +348,13 @@ func New(cfg Config, filesystem fsys.FS, db *index.DB, me identity.DeviceID, now
 		now:        now,
 		emit:       emit,
 		state:      StateIdle,
-		fileErrors: map[string]FileError{},
+		scanErrors: map[string]FileError{},
+		pullErrors: map[string]FileError{},
+		notMoved:   map[string]bool{},
+		lost:       lostBefore(db),
+		partials:   map[string]partial{},
+		refused:    map[string]refusal{},
+		writing:    map[string]*writing{},
 	}
 }
 
@@ -326,7 +382,13 @@ func (f *Folder) LastProgress() time.Time {
 	return f.lastProgress
 }
 
+// Activity counts the work done to receive files: what makes progress, and
+// the reading of what an unfinished download has left, which brings nothing
+// new. As long as it moves, a pull is not stuck.
+func (f *Folder) Activity() uint64 { return f.activity.Load() }
+
 func (f *Folder) progressed() {
+	f.activity.Add(1)
 	f.stMu.Lock()
 	f.lastProgress = f.now()
 	f.stMu.Unlock()
@@ -334,6 +396,9 @@ func (f *Folder) progressed() {
 
 func (f *Folder) setState(s State) {
 	f.stMu.Lock()
+	if s == StateIdle && f.folderErr != "" {
+		s = StateError // found by the scan or the pull that ends
+	}
 	changed := f.state != s
 	f.state = s
 	f.stMu.Unlock()
@@ -342,10 +407,16 @@ func (f *Folder) setState(s State) {
 	}
 }
 
-func (f *Folder) setFolderError(msg string) {
+// setFolderError records why the folder cannot be synchronized, nil if it can.
+func (f *Folder) setFolderError(err error) {
+	msg := ""
+	if err != nil {
+		msg = err.Error()
+	}
 	f.stMu.Lock()
 	changed := f.folderErr != msg
 	f.folderErr = msg
+	f.rootMissing = errors.Is(err, ErrRootMissing)
 	if msg != "" {
 		f.state = StateError
 	} else if f.state == StateError {
@@ -357,52 +428,114 @@ func (f *Folder) setFolderError(msg string) {
 	}
 }
 
-func (f *Folder) fileError(name string, err error) {
+// scanError records a problem the current scan has met with a file. It stays
+// until a complete scan does not meet it any more, because it is settled or
+// because the file is gone.
+func (f *Folder) scanError(name string, err error) { f.fileError(f.scanErrors, name, err) }
+
+// pullError records why a file could not be brought in sync. It stays until
+// the file is, or is not wanted any more.
+func (f *Folder) pullError(name string, err error) { f.fileError(f.pullErrors, name, err) }
+
+// fileError records a problem in errs, which stMu guards. One that is met
+// again and again keeps the date it began and is told once.
+func (f *Folder) fileError(errs map[string]FileError, name string, err error) {
 	// Paths inside the folder are shown relative to it: the folder is
 	// already named next to the message.
-	msg := strings.ReplaceAll(err.Error(), strings.TrimSuffix(f.fs.Root(), "/")+"/", "")
+	msg := strings.ReplaceAll(errorText(err), strings.TrimSuffix(f.fs.Root(), "/")+"/", "")
 	f.stMu.Lock()
-	prev, had := f.fileErrors[name]
-	f.fileErrors[name] = FileError{Name: name, Message: msg, Time: f.now()}
+	e, known := errs[name]
+	known = known && e.Message == msg
+	if !known {
+		e = FileError{Name: name, Message: msg, Time: f.now()}
+	}
+	e.scan = f.scanGen
+	errs[name] = e
 	f.stMu.Unlock()
-	if !had || prev.Message != msg {
+	if !known {
 		f.event(EventFileError, name, msg, 0)
 	}
 }
 
-// scanFileError records a problem the current scan found: the next complete
-// scan forgets it unless it finds it again, so that the error of a file that
-// is gone does not stay.
-func (f *Folder) scanFileError(name string, err error) {
-	f.fileError(name, err)
-	f.stMu.Lock()
-	e := f.fileErrors[name]
-	e.scan = f.scanGen
-	f.fileErrors[name] = e
-	f.stMu.Unlock()
+// trashedAt is where the trash keeps what one pull has moved there.
+var trashedAt = regexp.MustCompile(regexp.QuoteMeta(trashDir) + `/[0-9]{8}-[0-9]{6}(~[0-9]+)?/`)
+
+// errorText returns the message of err. In the text of a system error, a path
+// of the trash loses the date of the pull: the same problem always reads the
+// same. The date stays where the message says where to find a file.
+func errorText(err error) string {
+	msg, inner := err.Error(), ""
+	var link *os.LinkError
+	var entry *fs.PathError
+	switch {
+	case errors.As(err, &link):
+		inner = link.Error()
+	case errors.As(err, &entry):
+		inner = entry.Error()
+	default:
+		return msg
+	}
+	return strings.Replace(msg, inner, trashedAt.ReplaceAllString(inner, trashDir+"/"), 1)
 }
 
-// forgetOldScanErrors drops the errors earlier scans found and this one did not.
-func (f *Folder) forgetOldScanErrors() {
+// Refused lists the items that could not be brought in sync since the last
+// scan began.
+func (f *Folder) Refused() map[string]bool {
 	f.stMu.Lock()
-	for name, e := range f.fileErrors {
-		if e.scan != 0 && e.scan != f.scanGen {
-			delete(f.fileErrors, name)
+	defer f.stMu.Unlock()
+	out := map[string]bool{}
+	for _, errs := range []map[string]FileError{f.scanErrors, f.pullErrors} {
+		for name, e := range errs {
+			if e.scan == f.scanGen {
+				out[name] = true
+			}
 		}
 	}
-	f.stMu.Unlock()
+	return out
 }
 
-func (f *Folder) clearFileError(name string) {
+// forgetOldScanErrors drops the errors earlier scans found and this one,
+// complete, did not.
+func (f *Folder) forgetOldScanErrors() {
 	f.stMu.Lock()
-	delete(f.fileErrors, name)
-	f.stMu.Unlock()
+	defer f.stMu.Unlock()
+	maps.DeleteFunc(f.scanErrors, func(_ string, e FileError) bool { return e.scan != f.scanGen })
+}
+
+// forgetUnwanted drops the errors of the files that are not wanted any more.
+func (f *Folder) forgetUnwanted(needs []index.Need) {
+	f.stMu.Lock()
+	defer f.stMu.Unlock()
+	if len(f.pullErrors) == 0 {
+		return
+	}
+	wanted := map[string]bool{}
+	for _, n := range needs {
+		if _, ok := f.pullErrors[n.Name]; ok {
+			wanted[n.Name] = true
+		}
+	}
+	maps.DeleteFunc(f.pullErrors, func(name string, _ FileError) bool { return !wanted[name] })
+}
+
+// clearErrors drops the errors of a file that now is as the others have it.
+func (f *Folder) clearErrors(name string) {
+	f.stMu.Lock()
+	defer f.stMu.Unlock()
+	delete(f.scanErrors, name)
+	delete(f.pullErrors, name)
 }
 
 func (f *Folder) requestRescan() {
 	f.stMu.Lock()
 	f.rescanNeeded = true
 	f.stMu.Unlock()
+}
+
+func (f *Folder) rescanRequested() bool {
+	f.stMu.Lock()
+	defer f.stMu.Unlock()
+	return f.rescanNeeded
 }
 
 // RescanNeeded reports (and clears) whether the last pull found local
@@ -415,22 +548,17 @@ func (f *Folder) RescanNeeded() bool {
 	return r
 }
 
-// ConfirmDeletions allows the next pull to apply a mass deletion that was
-// held back.
-func (f *Folder) ConfirmDeletions() {
-	f.stMu.Lock()
-	f.confirmDeletions = true
-	f.stMu.Unlock()
-}
-
 // Status is a snapshot of the folder for the API.
 type Status struct {
-	ID                 string      `json:"id"`
-	Label              string      `json:"label"`
-	Type               string      `json:"type"`
-	Path               string      `json:"path"`
-	State              State       `json:"state"`
-	Error              string      `json:"error,omitempty"`
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Type  string `json:"type"`
+	Path  string `json:"path"`
+	State State  `json:"state"`
+	Error string `json:"error,omitempty"`
+	// RootMissing: the error is that the folder's root, or the marker that
+	// proves its storage is mounted, is not there.
+	RootMissing        bool        `json:"rootMissing,omitempty"`
 	LocalFiles         int         `json:"localFiles"`
 	LocalDirectories   int         `json:"localDirectories"`
 	LocalBytes         int64       `json:"localBytes"`
@@ -460,13 +588,30 @@ func (f *Folder) Status() (Status, error) {
 		return st, err
 	}
 	st.Sequence = f.db.Sequence()
+	lost, err := f.lostFiles()
+	if err != nil {
+		return st, err
+	}
 	f.stMu.Lock()
 	defer f.stMu.Unlock()
 	st.State, st.Error = f.state, f.folderErr
+	st.RootMissing = f.rootMissing
 	st.PendingDeletions = f.pendingDeletions
 	st.LastScan, st.LastSync = f.lastScan, f.lastSync
-	for _, e := range f.fileErrors {
+	for _, e := range f.scanErrors {
 		st.Errors = append(st.Errors, e)
+	}
+	// One for each file: nothing can be received either in the place of a
+	// file that cannot be read.
+	for name, e := range f.pullErrors {
+		if _, ok := f.scanErrors[name]; !ok {
+			st.Errors = append(st.Errors, e)
+		}
+	}
+	for _, e := range lost {
+		if f.scanErrors[e.Name].Message == "" && f.pullErrors[e.Name].Message == "" {
+			st.Errors = append(st.Errors, e)
+		}
 	}
 	slices.SortFunc(st.Errors, func(a, b FileError) int { return strings.Compare(a.Name, b.Name) })
 	if st.State == StateIdle && (st.NeedFiles > 0 || st.NeedDeletions > 0) {
@@ -475,160 +620,4 @@ func (f *Folder) Status() (Status, error) {
 	return st, nil
 }
 
-// IsConflictName reports whether name is a conflict copy.
-func IsConflictName(name string) bool {
-	return strings.Contains(path.Base(name), brand.ConflictMarker)
-}
-
-// ConflictName returns the deterministic name of the conflict copy of a
-// losing version: name.conflict-<author>-<YYYYMMDD-HHMMSS>.ext, using the
-// losing version's author and modification time, so that every device that
-// resolves the same conflict produces the same file.
-func ConflictName(name string, loser *pb.FileInfo) string {
-	dir, base := path.Split(name)
-	ext := path.Ext(base)
-	stem := strings.TrimSuffix(base, ext)
-	if stem == "" { // ".bashrc": no extension
-		stem, ext = base, ""
-	}
-	ts := time.Unix(0, loser.ModifiedNs).UTC().Format("20060102-150405")
-	return dir + stem + brand.ConflictMarker + identity.ShortString(loser.ModifiedBy) + "-" + ts + ext
-}
-
-// ---------------------------------------------------------------- root
-
-// ErrRootMissing means the folder root or its marker is missing: the disk is
-// probably not mounted, and nothing must be scanned or deleted.
-var ErrRootMissing = errors.New("folder root or marker missing (storage not mounted?)")
-
-// Init prepares a new folder: creates the reserved directory and the mount
-// marker if the index is empty. On an existing folder it only checks them.
-func (f *Folder) Init() error {
-	st, err := f.fs.Lstat(".")
-	if err != nil || !st.IsDir() {
-		f.setFolderError(ErrRootMissing.Error())
-		return ErrRootMissing
-	}
-	if _, err := f.fs.Lstat(brand.MountMarker); err == nil {
-		f.setFolderError("")
-		return nil
-	}
-	if f.db.Sequence() != 0 {
-		f.setFolderError(ErrRootMissing.Error())
-		return ErrRootMissing
-	}
-	if err := f.fs.MkdirAll(brand.ReservedDir, 0o755); err != nil {
-		return err
-	}
-	if err := f.writeMarker(); err != nil {
-		return err
-	}
-	f.setFolderError("")
-	return nil
-}
-
-func (f *Folder) writeMarker() error {
-	w, err := f.fs.OpenFile(brand.MountMarker, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
-	if err != nil {
-		return err
-	}
-	if _, err := w.Write([]byte("folder " + f.cfg.ID + "\n")); err != nil {
-		w.Close()
-		return err
-	}
-	if err := w.Sync(); err != nil {
-		w.Close()
-		return err
-	}
-	if err := w.Close(); err != nil {
-		return err
-	}
-	return f.fs.SyncDir(brand.ReservedDir)
-}
-
-func (f *Folder) checkRoot() error {
-	st, err := f.fs.Lstat(".")
-	if err != nil || !st.IsDir() {
-		f.setFolderError(ErrRootMissing.Error())
-		return ErrRootMissing
-	}
-	if _, err := f.fs.Lstat(brand.MountMarker); err != nil {
-		f.setFolderError(ErrRootMissing.Error())
-		return ErrRootMissing
-	}
-	f.setFolderError("")
-	return nil
-}
-
-// ---------------------------------------------------------------- names
-
-func isReserved(name string) bool {
-	return name == brand.ReservedDir || strings.HasPrefix(name, brand.ReservedDir+"/")
-}
-
-// isMediaStoreTemp reports whether base is a file Android's media store keeps
-// out of sight: a photo still being written (".pending-<expiry>-<name>"),
-// renamed once complete, or one in the trash (".trashed-<expiry>-<name>").
-func isMediaStoreTemp(base string) bool {
-	rest, ok := strings.CutPrefix(base, ".pending-")
-	if !ok {
-		rest, ok = strings.CutPrefix(base, ".trashed-")
-	}
-	if !ok {
-		return false
-	}
-	digits, _, ok := strings.Cut(rest, "-")
-	return ok && digits != "" && strings.Trim(digits, "0123456789") == ""
-}
-
-// macNames are the files and directories macOS leaves in the folders it shows
-// and at the root of the disks it mounts: the view of a folder in the Finder,
-// its translated name and its icon, the search index, the trash, the journal
-// of changes, the versions of documents.
-var macNames = map[string]bool{
-	".DS_Store": true, ".localized": true, "Icon\r": true,
-	".Spotlight-V100": true, ".Trashes": true, ".fseventsd": true,
-	".TemporaryItems": true, ".DocumentRevisions-V100": true,
-}
-
-// isMacMetadata reports whether base is one of them, or the companion file
-// ("._<name>") where macOS keeps a file's attributes on a disk that has no
-// place for them.
-func isMacMetadata(base string) bool {
-	return macNames[base] || strings.HasPrefix(base, "._") && len(base) > 2
-}
-
-func (f *Folder) ignored(name string) bool {
-	if isReserved(name) {
-		return true
-	}
-	// Whole subtrees: what is in the trash of a disk is ignored with it.
-	for part := range strings.SplitSeq(name, "/") {
-		if isMacMetadata(part) {
-			return true
-		}
-	}
-	base := path.Base(name)
-	if isMediaStoreTemp(base) {
-		return true
-	}
-	for _, pat := range f.cfg.Ignores {
-		if ok, _ := path.Match(pat, name); ok {
-			return true
-		}
-		if ok, _ := path.Match(pat, base); ok {
-			return true
-		}
-	}
-	return false
-}
-
 func permOf(mode fs.FileMode) uint32 { return uint32(mode.Perm()) }
-
-func sameMtime(a, b int64, window time.Duration) bool {
-	d := a - b
-	if d < 0 {
-		d = -d
-	}
-	return d <= int64(window)
-}

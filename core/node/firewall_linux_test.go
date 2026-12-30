@@ -151,22 +151,27 @@ func TestFirewallPhone(t *testing.T) {
 
 // inFirewallNamespace runs the test again in a network namespace of its
 // own (unshare -rn), where it may set up interfaces and nftables, and
-// tells whether this is that second run; skipped without unshare, ip or
-// nft.
+// tells whether this is that second run. Without unshare, ip or nft it is
+// skipped, which nothing shows; with HLEKKR_TEST_FIREWALL set, as in the CI,
+// it fails.
 func inFirewallNamespace(t *testing.T) bool {
 	if os.Getenv("HLEKKR_TEST_NETNS") != "" {
 		return true
 	}
+	giveUp := t.Skipf
+	if os.Getenv("HLEKKR_TEST_FIREWALL") != "" {
+		giveUp = t.Fatalf
+	}
 	if testing.Short() {
-		t.Skip("short")
+		giveUp("short")
 	}
 	for _, tool := range []string{"unshare", "ip", "nft"} {
 		if _, err := exec.LookPath(tool); err != nil {
-			t.Skipf("%s not found", tool)
+			giveUp("%s not found", tool)
 		}
 	}
 	if out, err := exec.Command("unshare", "-rn", "true").CombinedOutput(); err != nil {
-		t.Skipf("no network namespace: %v %s", err, out)
+		giveUp("no network namespace: %v %s", err, out)
 	}
 	cmd := exec.Command("unshare", "-rn", os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v", "-test.count=1")
 	cmd.Env = append(os.Environ(), "HLEKKR_TEST_NETNS=1")
@@ -178,9 +183,11 @@ func inFirewallNamespace(t *testing.T) bool {
 	return false
 }
 
-// firewallLAN sets up a LAN on a dummy interface: multicast sent there
-// loops back to every node, which share the namespace (and its address) on
-// ports of their own. The input chain holds rule, if any.
+// firewallLAN sets up a LAN on a virtual cable with nothing at its other end:
+// multicast sent there loops back to every node, which share the namespace
+// (and its address) on ports of their own. The input chain holds rule, if
+// any. A dummy interface would do as well, but not every kernel has them; the
+// machines of the CI run containers, whose networks are such cables.
 func firewallLAN(t *testing.T, rule string) {
 	t.Helper()
 	run := func(args ...string) {
@@ -190,9 +197,10 @@ func firewallLAN(t *testing.T, rule string) {
 		}
 	}
 	run("ip", "link", "set", "lo", "up")
-	run("ip", "link", "add", "lan0", "type", "dummy")
+	run("ip", "link", "add", "lan0", "type", "veth", "peer", "name", "wire")
+	run("ip", "link", "set", "wire", "addrgenmode", "none", "multicast", "off", "up")
 	run("ip", "addr", "add", "10.77.0.1/24", "dev", "lan0")
-	run("ip", "link", "set", "lan0", "multicast", "on", "up")
+	run("ip", "link", "set", "lan0", "arp", "off", "multicast", "on", "up")
 	nft(t, `table inet fw {
 	chain input {
 		type filter hook input priority 0; policy accept;

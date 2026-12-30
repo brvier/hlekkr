@@ -231,7 +231,8 @@ func TestWiFiBackAfterSilentDrop(t *testing.T) {
 
 	r.dropSilently()
 	must(phone.SetNetwork(NetworkUnmetered, nil))
-	waitFor(t, "the photo on the hub", 10*time.Second, func() bool {
+	// A transfer cut by the change of connection is tried again 10 s later.
+	waitFor(t, "the photo on the hub", 60*time.Second, func() bool {
 		return readFile(filepath.Join(hub.folder, "IMG_0002.jpg")) == "taken on mobile data"
 	})
 }

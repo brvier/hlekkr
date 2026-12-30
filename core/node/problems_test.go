@@ -155,7 +155,9 @@ func TestProblemsUntrusted(t *testing.T) {
 	}
 }
 
-func TestUntrustedNodeRejectsIncomingProblemMessages(t *testing.T) {
+// TestUntrustedNodeKeepsNoReport: an untrusted node ignores the lists of the
+// others, which name files. It forgets its own warnings on demand.
+func TestUntrustedNodeKeepsNoReport(t *testing.T) {
 	trusted := newTestNode(t, "trusted")
 	node := newTestNode(t, "node")
 	knows(t, node, trusted, "", false)
@@ -186,8 +188,8 @@ func TestUntrustedNodeRejectsIncomingProblemMessages(t *testing.T) {
 	}
 
 	node.receiveDismiss(trusted.ID(), &pb.DismissProblems{Kind: "vault-block-corrupt", Target: idBytes(node)})
-	if !hasProblem(node, "vault-block-corrupt") {
-		t.Fatal("trusted sender dismissed the untrusted node's own warning")
+	if hasProblem(node, "vault-block-corrupt") {
+		t.Fatal("a trusted sender could not dismiss the untrusted node's own warning")
 	}
 }
 
@@ -203,18 +205,21 @@ func TestDismissRejectsMalformedTarget(t *testing.T) {
 	a.receiveDismiss(b.ID(), nil)
 }
 
-// TestReportOrder: an older or equal list does not replace a newer one.
+// TestReportOrder: an older or equal list, relayed by another device, does not
+// replace a newer one.
 func TestReportOrder(t *testing.T) {
 	a := newTestNode(t, "alpha")
 	b := newTestNode(t, "beta")
+	c := newTestNode(t, "gamma")
 	knows(t, a, b, "", false)
+	knows(t, a, c, "", false)
 	list := func(at int64, msg string) *pb.ProblemReport {
 		return &pb.ProblemReport{Device: idBytes(b), Generated: at,
 			Problems: []*pb.Problem{{Level: StateWarning, Kind: "stalled", Folder: "f", Message: msg}}}
 	}
 	a.receiveReport(b.ID(), list(200, "new"))
-	a.receiveReport(b.ID(), list(100, "old"))
-	a.receiveReport(b.ID(), list(200, "same time"))
+	a.receiveReport(c.ID(), list(100, "old"))
+	a.receiveReport(c.ID(), list(200, "same time"))
 	if p := remoteProblem(a, b, "stalled"); p == nil || p.Message != "new" {
 		t.Fatalf("kept %+v", p)
 	}
@@ -240,8 +245,8 @@ func TestReportFutureGeneratedDoesNotFreeze(t *testing.T) {
 	}
 
 	a.receiveReport(b.ID(), list(time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC), "future"))
-	if p := remoteProblem(a, b, "stalled"); p != nil {
-		t.Fatalf("far-future report was kept: %+v", p)
+	if p := remoteProblem(a, b, "stalled"); p == nil || p.Message != "future" || p.Reported.After(time.Now()) {
+		t.Fatalf("far-future report was not brought back to now: %+v", p)
 	}
 	a.receiveReport(b.ID(), list(time.Now(), "current"))
 	if p := remoteProblem(a, b, "stalled"); p == nil || p.Message != "current" {
@@ -280,8 +285,8 @@ func TestLoadStateBoundsRemoteReports(t *testing.T) {
 	a.remote = map[identity.DeviceID]*remoteReport{}
 	writeState()
 	a.loadState()
-	if len(a.remote) != 0 {
-		t.Fatal("far-future persisted report was loaded")
+	if r := a.remote[b.ID()]; r == nil || !r.Generated.Equal(now) {
+		t.Fatalf("far-future persisted report was not brought back to now: %+v", r)
 	}
 
 	state.Remote[b.ID().String()].Generated = now.Add(time.Minute)
@@ -293,17 +298,20 @@ func TestLoadStateBoundsRemoteReports(t *testing.T) {
 	}
 }
 
-func TestRefreshReportResetsFarFutureOwnGenerated(t *testing.T) {
+func TestRefreshReportAfterFarFutureOwnGenerated(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	n := newTestNodeWith(t, "alpha", func(o *Options) { o.Now = func() time.Time { return now } })
-	n.ownGenerated = time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC).UnixNano()
+	future := time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC).UnixNano()
+	n.ownGenerated = future
 	n.own = nil
 	n.refreshReport()
 	n.mu.Lock()
 	generated, own := n.ownGenerated, n.own
 	n.mu.Unlock()
-	if generated != now.UnixNano() || own == nil || own.Generated != now.UnixNano() {
-		t.Fatalf("far-future own report was not reset: generated=%d own=%+v", generated, own)
+	// Dated after the last one, for a version up to 0.14.4 that has it; the
+	// others are told the clock.
+	if generated != future+1 || own == nil || own.Generated != generated || own.Clock != now.UnixNano() {
+		t.Fatalf("own report after a far-future one: generated=%d own=%+v", generated, own)
 	}
 }
 
@@ -316,7 +324,7 @@ func TestProblemsFromPB(t *testing.T) {
 		{Kind: "stale-device", Device: "not an id"},
 		{Kind: "stale-device", Device: dev.String(), Since: 5, Dismissable: true},
 		{Kind: "file-error", Name: strings.Repeat("é", 3000), Message: strings.Repeat("x", 5000)},
-	})
+	}, memberLimits)
 	if len(got) != 4 {
 		t.Fatalf("%d problems kept: %+v", len(got), got)
 	}
@@ -366,7 +374,10 @@ func FuzzProblemsFromPB(f *testing.F) {
 		if proto.Unmarshal(b, &r) != nil {
 			return
 		}
-		got := problemsFromPB(r.Problems)
+		if got := problemsFromPB(r.Problems, nodeLimits); len(got) > nodeLimits.problems {
+			t.Fatalf("%d problems of an untrusted node", len(got))
+		}
+		got := problemsFromPB(r.Problems, memberLimits)
 		if len(got) > maxReportProblems {
 			t.Fatalf("%d problems", len(got))
 		}

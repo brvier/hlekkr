@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"io/fs"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"hlekkr/core/config"
+	"hlekkr/core/model"
 	"hlekkr/core/pairing"
 	"hlekkr/core/protocol/pb"
 	"hlekkr/core/vault"
@@ -51,14 +53,44 @@ func restoreTestSheet(t *testing.T, folders ...*pb.SheetFolder) string {
 	return text
 }
 
-func TestRestoreRejectsDuplicateAndUnsafeNames(t *testing.T) {
+// TestRestoreGivesEachFolderADirectory: folders whose names are the same, or
+// differ by what a disk may ignore, do not end in one directory, and none of
+// them keeps the others from being restored.
+func TestRestoreGivesEachFolderADirectory(t *testing.T) {
+	for _, tc := range []struct{ labels, dirs []string }{
+		{[]string{"same", "same", "other", "same"}, []string{"same", "same (2)", "other", "same (3)"}},
+		{[]string{"", "folder-1"}, []string{"folder-1", "folder-1 (2)"}},
+		{[]string{"Photos", "photos", "Photos (2)"}, []string{"Photos", "photos (2)", "Photos (2) (2)"}},
+		{[]string{"\u00e9t\u00e9", "e\u0301te\u0301"}, []string{"\u00e9t\u00e9", "e\u0301te\u0301 (2)"}},
+	} {
+		n := newTestNode(t, "restore-names")
+		base := filepath.Join(n.dir, "restore")
+		folders := make([]*pb.SheetFolder, len(tc.labels))
+		for i, label := range tc.labels {
+			folders[i] = restoreTestFolder(fmt.Sprintf("folder-%d", i), label, byte(i+1))
+		}
+		res, err := n.Restore(restoreTestSheet(t, folders...), base)
+		if err != nil {
+			t.Errorf("%q: %v", tc.labels, err)
+			continue
+		}
+		for i, dir := range tc.dirs {
+			if got := res.Folders[folders[i].Id]; got != filepath.Join(base, dir) {
+				t.Errorf("%q: %q in %q, want %q", tc.labels, tc.labels[i], got, dir)
+			}
+		}
+		if hasProblem(n, "restore-pending") {
+			t.Errorf("%q: waits for a node, and the sheet lists none", tc.labels)
+		}
+	}
+}
+
+func TestRestoreRejectsUnsafeNames(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		labels []string
 		setup  func(t *testing.T, base string)
 	}{
-		{name: "duplicate labels", labels: []string{"same", "same"}},
-		{name: "neutral name collision", labels: []string{"", "folder-1"}},
 		{name: "unsafe label existing target", labels: []string{"../escape"}, setup: func(t *testing.T, base string) {
 			if err := os.MkdirAll(filepath.Join(base, "folder-1"), 0o755); err != nil {
 				t.Fatal(err)
@@ -339,9 +371,20 @@ func TestUntrustedNode(t *testing.T) {
 	if len(resp.Data) > 0 || resp.Error != pb.BlockError_BLOCK_NOT_FOUND {
 		t.Fatalf("corrupt block served: %v, %d bytes", resp.Error, len(resp.Data))
 	}
-	if !hasProblem(c, "vault-block-corrupt") {
-		t.Fatal("corrupt block not reported on the node")
-	}
+	// The first request that meets the block reports it: maybe another
+	// device's, a moment before this one.
+	waitFor(t, "corrupt block reported on the node", 10*time.Second, func() bool {
+		past, _, cancel := c.Events().Subscribe(0)
+		cancel()
+		return slices.ContainsFunc(past, func(e Event) bool { return e.Type == "vault-block-corrupt" })
+	})
+	// It asks the block again of a device that has the file, and the problem
+	// goes with it.
+	waitFor(t, "corrupt block received again", 10*time.Second, func() bool {
+		b, _ := os.ReadFile(blockFile)
+		sum := sha256.Sum256(b)
+		return bytes.Equal(sum[:], id) && !hasProblem(c, "vault-block-corrupt")
+	})
 }
 
 // assertNothingReadable walks dir and fails if a file name or content of
@@ -461,6 +504,37 @@ func TestRestoredDeviceLimitedToItsSheet(t *testing.T) {
 	})
 	if !c.Model().IsKnown(a.ID()) {
 		t.Fatal("alpha removed")
+	}
+}
+
+// A node that presents altered entries over and over makes one notice, written
+// to the disk when it appears: what follows does not wear it out.
+func TestRepeatedAlterationsAreWrittenOnce(t *testing.T) {
+	n := newTestNode(t, "alpha")
+	altered := model.Event{Type: "vault-tampered", Folder: "f", Device: n.ID().String(), Count: 1, Message: "altered entry"}
+	written := func() os.FileInfo {
+		t.Helper()
+		fi, err := os.Stat(n.statePath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fi
+	}
+	n.modelEvent(altered)
+	first := written()
+	for range 50 {
+		n.modelEvent(altered)
+	}
+	if now := written(); !os.SameFile(first, now) || !first.ModTime().Equal(now.ModTime()) {
+		t.Fatal("the state is written again for a notice it holds")
+	}
+	if got := n.Dismiss("vault-tampered", "f", ""); got != 1 {
+		t.Fatalf("%d notices dismissed, want 1", got)
+	}
+	n.modelEvent(altered)
+	raw, err := os.ReadFile(n.statePath())
+	if err != nil || !bytes.Contains(raw, []byte("vault-tampered")) {
+		t.Fatalf("a notice that comes back is not written (%v)", err)
 	}
 }
 

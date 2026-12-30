@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,7 +44,7 @@ func newTestNodeWith(t *testing.T, name string, set func(*Options)) *tnode {
 		t.Fatal(err)
 	}
 	opts := Options{Paths: paths, Log: quietLog(), DialBackoffMax: 200 * time.Millisecond,
-		Session: protocol.SessionOptions{PingInterval: time.Second}}
+		Session: protocol.SessionOptions{PingInterval: time.Second}, LocalAddrs: loopback}
 	if set != nil {
 		set(&opts)
 	}
@@ -56,6 +57,12 @@ func newTestNodeWith(t *testing.T, name string, set func(*Options)) *tnode {
 	}
 	t.Cleanup(n.Stop)
 	return &tnode{Node: n, dir: dir, folder: filepath.Join(dir, "sync")}
+}
+
+// loopback is the only network of a test node: the containers that come and go
+// on the machine meanwhile are none of its business.
+func loopback() ([]net.Addr, error) {
+	return []net.Addr{&net.IPNet{IP: net.IPv4(127, 0, 0, 1), Mask: net.CIDRMask(8, 32)}}, nil
 }
 
 // link makes a and b know each other and share folder "f".
@@ -160,24 +167,16 @@ func TestConcurrentEditKeepsBothVersions(t *testing.T) {
 	waitFor(t, "base on beta", 20*time.Second, func() bool { return readFile(filepath.Join(b.folder, "doc.txt")) == "base" })
 
 	// Cut the link, edit on both sides, reconnect.
-	a.RemovePeer(b.ID())
-	waitFor(t, "disconnection", 10*time.Second, func() bool { return !b.Model().Connected(a.ID()) })
+	b.Stop()
+	waitFor(t, "disconnection", 10*time.Second, func() bool { return !a.Model().Connected(b.ID()) })
 	os.WriteFile(filepath.Join(a.folder, "doc.txt"), []byte("alpha edit"), 0o644)
 	time.Sleep(1100 * time.Millisecond) // distinct modification times
 	os.WriteFile(filepath.Join(b.folder, "doc.txt"), []byte("beta edit"), 0o644)
 	a.Rescan("f")
-	b.Rescan("f")
 	time.Sleep(time.Second)
-	if err := a.AddPeer(config.Peer{ID: b.ID().String(), Name: "beta", Addresses: b.ListenAddrs()}); err != nil {
+	if err := b.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	a.updateConfig(func(c *config.Config) error {
-		f, _ := c.Folder("f")
-		f.Devices = []string{b.ID().String()}
-		return nil
-	})
-	fc, _ := a.Config().Folder("f")
-	a.restartFolder(*fc)
 
 	contents := func(n *tnode) []string {
 		var out []string

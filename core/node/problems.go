@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"regexp"
 	"slices"
@@ -16,8 +18,8 @@ import (
 
 	"hlekkr/core/identity"
 	"hlekkr/core/model"
-	"hlekkr/core/protocol"
 	"hlekkr/core/protocol/pb"
+	"hlekkr/core/vault"
 )
 
 // Problems shared within the group (docs/PROTOCOL.md, docs/DECISIONS.md
@@ -42,9 +44,8 @@ const (
 	// did not change: its date tells the others when its device was there,
 	// and connected to the devices it lists as connected.
 	reportRefresh = time.Hour
-	// maxReportClockSkew bounds a peer clock that is ahead of this node.
-	// Later reports are rejected; a small skew is brought back to now so it
-	// cannot freeze the report stream.
+	// maxReportClockSkew is how far the clocks of two devices may be apart
+	// before it is a problem.
 	maxReportClockSkew = 5 * time.Minute
 
 	maxReportProblems = 200
@@ -52,6 +53,21 @@ const (
 	maxProblemName    = 4096
 	maxProblemFolder  = 256
 	maxReportContacts = 256
+
+	// maxDismissals bounds the requests waiting for a device that does not
+	// read them.
+	maxDismissals = 64
+)
+
+// reportLimits bound what is kept of a list: its problems, and the bytes of
+// the name and of the message of each one.
+type reportLimits struct{ problems, name, message int }
+
+var (
+	memberLimits = reportLimits{maxReportProblems, maxProblemName, maxProblemMessage}
+	// nodeLimits are those of an untrusted node: the trusted devices relay
+	// what it says to each other, a phone on mobile data included.
+	nodeLimits = reportLimits{50, 256, 256}
 )
 
 // remoteReport is the latest list of another device.
@@ -66,11 +82,15 @@ type remoteReport struct {
 	// Via is the device that delivered the list: that device itself, or a
 	// trusted device that relayed it.
 	Via string `json:"via,omitempty"`
+	// Keys: the generation, here, of the folder keys that the list says are to
+	// be renewed, when that device first said so (noteKeys).
+	Keys map[string]uint32 `json:"keys,omitempty"`
 }
 
 // reportLoop lists this device's problems after events or a notice, at most
 // every interval, and every reportIdle without any; a list that changed
-// goes to the connected trusted devices.
+// goes to the connected trusted devices, and so do those received since the
+// last interval.
 func (n *Node) reportLoop() {
 	defer n.wg.Done()
 	_, events, cancel := n.bus.Subscribe(math.MaxInt64) // new events only
@@ -91,6 +111,8 @@ func (n *Node) reportLoop() {
 		case <-n.reportKick:
 			dirty = true
 		case now := <-t.C:
+			n.retryKeys()
+			n.relayLists()
 			if !dirty && now.Sub(last) < reportIdle {
 				continue
 			}
@@ -113,26 +135,23 @@ func (n *Node) refreshReport() {
 	}{problems, contacts})
 	now := n.now()
 	n.mu.Lock()
-	if time.Unix(0, n.ownGenerated).After(now.Add(maxReportClockSkew)) {
-		// A persisted or previously corrupted future date must not pin all
-		// subsequent reports beyond the peers' accepted skew.
-		n.ownGenerated = now.Add(-time.Nanosecond).UnixNano()
-		n.own = nil
-	}
-	age := now.Sub(time.Unix(0, n.ownGenerated))
-	if n.own != nil && bytes.Equal(key, n.ownKey) && age >= 0 && age < reportRefresh {
+	age := now.Sub(time.Unix(0, n.own.GetClock()))
+	// Set back, the clock is no longer the one the others compared theirs with.
+	setBack := time.Since(n.ownMade)-age > time.Minute
+	if n.own != nil && bytes.Equal(key, n.ownKey) && !setBack && age < reportRefresh {
 		n.mu.Unlock()
 		return
 	}
-	r := &pb.ProblemReport{Device: bytes.Clone(n.id.ID[:]), Generated: now.UnixNano(), Problems: problems, Contacts: contacts}
+	r := &pb.ProblemReport{Device: bytes.Clone(n.id.ID[:]), Generated: now.UnixNano(), Clock: now.UnixNano(), Problems: problems, Contacts: contacts}
 	if r.Generated <= n.ownGenerated {
-		// The clock went back: the lists must still grow.
+		// The clock went back: the lists must still grow, a version up to
+		// 0.14.4 only takes one dated after the last it has.
 		r.Generated = n.ownGenerated + 1
 	}
-	n.own, n.ownKey, n.ownGenerated = r, key, r.Generated
+	n.own, n.ownKey, n.ownGenerated, n.ownMade = r, key, r.Generated, time.Now()
 	n.mu.Unlock()
 	n.saveState()
-	n.broadcast(r, identity.DeviceID{})
+	n.spread(n.id.ID, identity.DeviceID{})
 }
 
 // ownContacts lists this device's last contact with each other one, in the
@@ -140,7 +159,7 @@ func (n *Node) refreshReport() {
 // changes when a session opens or closes, and its own date says when.
 func (n *Node) ownContacts() []*pb.Contact {
 	out := []*pb.Contact{}
-	for _, ps := range n.model.PeerStatuses() {
+	for _, ps := range n.peerStatuses() {
 		c := &pb.Contact{Device: bytes.Clone(ps.Device.ID[:])}
 		if !ps.Connected {
 			if ps.LastSeen.IsZero() {
@@ -170,7 +189,7 @@ func (n *Node) contactsFromPB(cs []*pb.Contact, generated, now time.Time) map[st
 			continue
 		}
 		id := identity.DeviceID(c.Device)
-		if id == n.id.ID || !n.model.IsKnown(id) {
+		if _, known := n.trustOf(id); id == n.id.ID || !known {
 			continue
 		}
 		t := generated
@@ -253,144 +272,323 @@ func (n *Node) deviceByString(s string) (model.Device, bool) {
 	return n.model.Device(id)
 }
 
-// trustedSessions lists the sessions of connected trusted devices but
-// except1 and except2.
-func (n *Node) trustedSessions(except1, except2 identity.DeviceID) []*protocol.Session {
+// trustedPeers lists the connected trusted devices but except1 and except2.
+func (n *Node) trustedPeers(except1, except2 identity.DeviceID) []identity.DeviceID {
 	n.mu.Lock()
-	var ids []identity.DeviceID
-	var sessions []*protocol.Session
-	for id, e := range n.sessions {
-		if id != except1 && id != except2 {
-			ids = append(ids, id)
-			sessions = append(sessions, e.s)
-		}
-	}
+	connected := slices.Collect(maps.Keys(n.sessions))
 	n.mu.Unlock()
-	var out []*protocol.Session
-	for i, id := range ids {
-		if d, ok := n.model.Device(id); ok && d.Trust == model.Trusted {
-			out = append(out, sessions[i])
-		}
-	}
-	return out
+	return slices.DeleteFunc(connected, func(id identity.DeviceID) bool {
+		d, ok := n.model.Device(id)
+		return !ok || d.Trust != model.Trusted || id == except1 || id == except2
+	})
 }
 
-// broadcast sends a device's list to the connected trusted devices but
-// that device and except.
-func (n *Node) broadcast(r *pb.ProblemReport, except identity.DeviceID) {
-	for _, s := range n.trustedSessions(identity.DeviceID(r.Device), except) {
-		go s.Send(&pb.Message{Body: &pb.Message_ProblemReport{ProblemReport: proto.CloneOf(r)}})
+// outbox is what a connected device has to be told about problems. A single
+// goroutine sends it, one message after the other: a device that no longer
+// reads holds one of each, however many lists are made meanwhile.
+type outbox struct {
+	lists    []identity.DeviceID // the devices whose latest list it gets
+	requests []*pb.DismissProblems
+	sending  bool
+}
+
+// tell has the latest list of some devices sent to a connected one, or a
+// request to forget notices.
+func (n *Node) tell(to identity.DeviceID, lists []identity.DeviceID, req *pb.DismissProblems) {
+	n.mu.Lock()
+	e := n.sessions[to]
+	if e == nil {
+		n.mu.Unlock()
+		return
+	}
+	for _, id := range lists {
+		if !slices.Contains(e.out.lists, id) {
+			e.out.lists = append(e.out.lists, id)
+		}
+	}
+	if req != nil && len(e.out.requests) < maxDismissals {
+		e.out.requests = append(e.out.requests, req)
+	}
+	idle := !e.out.sending
+	e.out.sending = true
+	n.mu.Unlock()
+	if idle && n.addWork(1) {
+		go func() {
+			defer n.wg.Done()
+			for m := n.nextWord(e); m != nil; m = n.nextWord(e) {
+				if e.s.Send(m) != nil && e.s.Err() != nil {
+					return // the session is over, and its outbox with it
+				}
+			}
+		}()
+	}
+}
+
+// nextWord takes the next message out of a session's outbox, nil once it is
+// empty.
+func (n *Node) nextWord(e *sessionEntry) *pb.Message {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if len(e.out.requests) > 0 {
+		req := e.out.requests[0]
+		e.out.requests = e.out.requests[1:]
+		return &pb.Message{Body: &pb.Message_DismissProblems{DismissProblems: proto.CloneOf(req)}}
+	}
+	for len(e.out.lists) > 0 {
+		id := e.out.lists[0]
+		e.out.lists = e.out.lists[1:]
+		var r *pb.ProblemReport
+		if kept := n.remote[id]; kept != nil {
+			r = &pb.ProblemReport{Device: bytes.Clone(id[:]), Generated: kept.Generated.UnixNano(),
+				Problems: problemsToPB(kept.Problems), Contacts: contactsToPB(kept.Contacts)}
+		} else if id == n.id.ID && n.own != nil {
+			// The list may be an hour old, not the clock it is sent with.
+			r = proto.CloneOf(n.own)
+			r.Clock = n.now().UnixNano()
+		}
+		if r != nil {
+			return &pb.Message{Body: &pb.Message_ProblemReport{ProblemReport: r}}
+		}
+	}
+	e.out.sending = false
+	return nil
+}
+
+// spread sends the latest list of a device to the connected trusted devices
+// but that device and except.
+func (n *Node) spread(origin, except identity.DeviceID) {
+	for _, id := range n.trustedPeers(origin, except) {
+		n.tell(id, []identity.DeviceID{origin}, nil)
 	}
 }
 
 // sendReports gives a trusted device that just connected this device's
 // list and those it keeps of others.
-func (n *Node) sendReports(peer identity.DeviceID, s *protocol.Session) {
+func (n *Node) sendReports(peer identity.DeviceID) {
 	if d, ok := n.model.Device(peer); !ok || d.Trust != model.Trusted {
 		return
 	}
-	keepRemote := n.canKeepProblemReports()
-	n.mu.Lock()
-	var reports []*pb.ProblemReport
-	if n.own != nil {
-		reports = append(reports, proto.CloneOf(n.own))
-	}
-	if keepRemote {
-		for id, r := range n.remote {
+	lists := []identity.DeviceID{n.id.ID}
+	if n.canKeepProblemReports() {
+		n.mu.Lock()
+		for id := range n.remote {
 			if id != peer {
-				reports = append(reports, &pb.ProblemReport{Device: bytes.Clone(id[:]), Generated: r.Generated.UnixNano(),
-					Problems: problemsToPB(r.Problems), Contacts: contactsToPB(r.Contacts)})
+				lists = append(lists, id)
 			}
 		}
+		n.mu.Unlock()
 	}
-	n.mu.Unlock()
-	for _, r := range reports {
-		if s.Send(&pb.Message{Body: &pb.Message_ProblemReport{ProblemReport: r}}) != nil {
-			return
-		}
-	}
+	n.tell(peer, lists, nil)
 }
 
-// boundReportGenerated applies the report clock policy at reception and when
-// loading persisted state. The boolean is false for a date too far ahead.
-func boundReportGenerated(generated, now time.Time) (time.Time, bool) {
-	if generated.After(now.Add(maxReportClockSkew)) {
-		return time.Time{}, false
-	}
+// notAfter brings the date of a list back to now when it is later, its device
+// or this one having a wrong clock: kept as it is, it would hide the lists that
+// follow once the clocks are right.
+func notAfter(generated, now time.Time) time.Time {
 	if generated.After(now) {
-		generated = now
+		return now
 	}
-	return generated, true
+	return generated
 }
 
 // canKeepProblemReports reports whether this node may keep and relay other
 // devices' problem lists. An untrusted node only sends its own list; callers
 // must invoke this without holding n.mu because hasVaults takes a config
 // snapshot.
-func (n *Node) canKeepProblemReports() bool {
-	return !n.selfUntrusted() && !n.hasVaults()
+func (n *Node) canKeepProblemReports() bool { return !n.isNode() }
+
+// receivedLists is what the lists received leave to do or to show.
+type receivedLists struct {
+	// due: the devices whose latest list is neither saved nor relayed yet.
+	due map[identity.DeviceID]bool
+	// ahead: the devices whose clock is too far ahead of this one's.
+	ahead map[identity.DeviceID]clockGap
 }
 
-// receiveReport keeps a newer list of a known device and relays it. An
-// untrusted device may only send its own.
+func newReceivedLists() receivedLists {
+	return receivedLists{due: map[identity.DeviceID]bool{}, ahead: map[identity.DeviceID]clockGap{}}
+}
+
+// receiveReport keeps a newer list of a known device, for relayLists to pass
+// on. An untrusted device may only send its own.
 func (n *Node) receiveReport(from identity.DeviceID, r *pb.ProblemReport) {
-	if !n.canKeepProblemReports() || r == nil {
-		return
-	}
-	if len(r.Device) != len(identity.DeviceID{}) {
+	if !n.canKeepProblemReports() || r == nil || len(r.Device) != len(identity.DeviceID{}) {
 		return
 	}
 	origin := identity.DeviceID(r.Device)
 	sender, ok := n.model.Device(from)
-	if origin == n.id.ID || !ok || !n.model.IsKnown(origin) || (sender.Trust != model.Trusted && origin != from) {
+	trusted, known := n.trustOf(origin) // maybe announced just before
+	if origin == n.id.ID || !ok || !known || (sender.Trust != model.Trusted && origin != from) {
 		return
 	}
-	generated, now := time.Unix(0, r.Generated), n.now()
-	generated, ok = boundReportGenerated(generated, now)
-	if !ok {
+	now, keys := n.now(), n.currentKeys()
+	if origin == from {
+		n.noteClock(from, r.Clock, now)
+	}
+	generated := notAfter(time.Unix(0, r.Generated), now)
+	limits, contacts := nodeLimits, map[string]time.Time{}
+	if trusted {
+		// The contacts of an untrusted node are left out: it could make a
+		// device look present.
+		limits, contacts = memberLimits, n.contactsFromPB(r.Contacts, generated, now)
+	}
+	list := &remoteReport{Generated: generated, Received: now, Problems: problemsFromPB(r.Problems, limits), Contacts: contacts, Via: from.String()}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	old := n.remote[origin]
+	if old != nil && !generated.After(old.Generated) {
+		if origin != from || list.says(old) {
+			return
+		}
+		// Its author says something else: its clock went back. The devices
+		// that this list is relayed to only follow the dates.
+		list.Generated = old.Generated.Add(time.Nanosecond)
+	}
+	list.noteKeys(old, keys)
+	n.remote[origin] = list
+	n.received.due[origin] = true
+}
+
+// noteKeys notes the generation of the keys to renew, given those here now
+// (currentKeys): one made later settles the problem (settled). What the last list
+// of the same device, nil if there is none, said already keeps its note: that
+// device says so again until it has the new key.
+func (r *remoteReport) noteKeys(last *remoteReport, now map[string]uint32) {
+	for _, p := range r.Problems {
+		if p.Kind != "key-rotation-needed" {
+			continue
+		}
+		gen := now[p.Folder]
+		if last != nil && last.Keys[p.Folder] > 0 && slices.ContainsFunc(last.Problems, func(q Problem) bool {
+			return sameProblem(q) == sameProblem(p) && q.Since.Equal(p.Since)
+		}) {
+			gen = last.Keys[p.Folder]
+		}
+		if r.Keys == nil {
+			r.Keys = map[string]uint32{}
+		}
+		r.Keys[p.Folder] = gen
+	}
+}
+
+// says reports whether two lists have the same content.
+func (r *remoteReport) says(o *remoteReport) bool {
+	content := func(r *remoteReport) []byte {
+		b, _ := json.Marshal(struct {
+			P []*pb.Problem
+			C []*pb.Contact
+		}{problemsToPB(r.Problems), contactsToPB(r.Contacts)})
+		return b
+	}
+	return bytes.Equal(content(r), content(o))
+}
+
+// relayLists saves the lists received since its last call and relays them to
+// the other trusted devices. Only the latest list of a device is left by then:
+// one that sends them in a loop costs neither writes nor messages.
+func (n *Node) relayLists() {
+	lists := map[identity.DeviceID]*remoteReport{}
+	n.mu.Lock()
+	for id := range n.received.due {
+		lists[id] = n.remote[id]
+	}
+	clear(n.received.due)
+	n.mu.Unlock()
+	if len(lists) == 0 {
 		return
 	}
-	problems := problemsFromPB(r.Problems)
-	// The contacts of an untrusted node are left out: it could make a
-	// device look present.
-	contacts := map[string]time.Time{}
-	if d, ok := n.model.Device(origin); ok && d.Trust == model.Trusted {
-		contacts = n.contactsFromPB(r.Contacts, generated, now)
+	n.saveState()
+	for id, r := range lists {
+		via, _ := identity.ParseDeviceID(r.Via)
+		n.spread(id, via)
+		n.publish(model.Event{Type: "remote-problems", Device: id.String(), Message: fmt.Sprintf("%d problems reported", len(r.Problems))})
+	}
+}
+
+// clockGap is how far the clock of a device is ahead of this one's.
+type clockGap struct {
+	since time.Time // when it was first seen
+	gap   time.Duration
+	// at is when gap was measured, by the clock of this device; passed is the
+	// same moment, for time.Since, which does not depend on that clock.
+	at, passed time.Time
+}
+
+// left is what is left of the gap: this device's clock may be the one that
+// was set since (a small computer without a battery only gets the time from
+// the network, after it has started).
+func (c clockGap) left(now time.Time) time.Duration {
+	set := now.Round(0).Sub(c.at) - time.Since(c.passed)
+	return c.gap - set
+}
+
+// noteClock compares the clock a device tells with its own list with the one of
+// this device; 0 is a version that does not tell it, up to 0.14.4. Only a clock
+// that is ahead shows: the list may have waited before it was sent. The device
+// whose clock is late sees the others ahead, and its own list tells them.
+func (n *Node) noteClock(id identity.DeviceID, clock int64, now time.Time) {
+	var gap time.Duration
+	if clock != 0 {
+		gap = time.Unix(0, clock).Sub(now)
 	}
 	n.mu.Lock()
-	if old := n.remote[origin]; old != nil && !generated.After(old.Generated) {
-		n.mu.Unlock()
+	defer n.mu.Unlock()
+	old, was := n.received.ahead[id]
+	switch {
+	case !was && gap <= maxReportClockSkew:
 		return
+	case gap <= maxReportClockSkew:
+		delete(n.received.ahead, id)
+	case was && (gap-old.left(now)).Abs() < time.Minute:
+		return // the same gap: what is said of it stays as it is
+	default:
+		c := clockGap{since: now, gap: gap, at: now.Round(0), passed: time.Now()}
+		if was {
+			c.since = old.since
+		}
+		n.received.ahead[id] = c
 	}
-	n.remote[origin] = &remoteReport{Generated: generated, Received: now, Problems: problems, Contacts: contacts, Via: from.String()}
+	signal(n.reportKick)
+}
+
+// clockProblems lists the devices whose clock is too far ahead of this one's.
+func (n *Node) clockProblems() []Problem {
+	n.mu.Lock()
+	ahead := maps.Clone(n.received.ahead)
 	n.mu.Unlock()
-	n.saveState()
-	// Relayed as checked here, not as received.
-	n.broadcast(&pb.ProblemReport{Device: bytes.Clone(origin[:]), Generated: generated.UnixNano(), Problems: problemsToPB(problems),
-		Contacts: contactsToPB(contacts)}, from)
-	n.publish(model.Event{Type: "remote-problems", Device: origin.String(),
-		Message: fmt.Sprintf("%d problems reported", len(problems))})
+	var out []Problem
+	for id, c := range ahead {
+		gap := c.left(n.now())
+		if d, ok := n.model.Device(id); ok && gap > maxReportClockSkew {
+			out = append(out, Problem{Level: StateWarning, Kind: "clock-skew", Device: id.String(), Since: c.since,
+				Message: fmt.Sprintf("the clock of %s is %s ahead of the clock of %s: set the wrong one", d.Name,
+					strings.TrimSuffix(gap.Round(time.Minute).String(), "0s"), n.Name())})
+		}
+	}
+	slices.SortFunc(out, func(a, b Problem) int { return strings.Compare(a.Device, b.Device) })
+	return out
 }
 
 // receiveDismiss forgets notices at a trusted device's request, or passes
 // the request on to the device it is for, when connected to it.
 func (n *Node) receiveDismiss(from identity.DeviceID, d *pb.DismissProblems) {
-	if !n.canKeepProblemReports() || d == nil {
-		return
-	}
-	if len(d.Target) != 0 && len(d.Target) != len(identity.DeviceID{}) {
+	if d == nil || (len(d.Target) != 0 && len(d.Target) != len(identity.DeviceID{})) {
 		return
 	}
 	if dev, ok := n.model.Device(from); !ok || dev.Trust != model.Trusted {
 		return
 	}
-	if len(d.Target) == len(identity.DeviceID{}) {
-		if target := identity.DeviceID(d.Target); target != n.id.ID {
-			if e := n.sessionEntry(target); e != nil && target != from {
-				go e.s.Send(&pb.Message{Body: &pb.Message_DismissProblems{DismissProblems: proto.CloneOf(d)}})
-			}
-			return
+	if _, restored := n.restoredKeys(from); restored {
+		return // its recovery sheet opens vaults, nothing more
+	}
+	if d.Kind == "restore-pending" {
+		return // the user gives a node up on the device that restores (DismissAt)
+	}
+	if len(d.Target) > 0 && !bytes.Equal(d.Target, n.id.ID[:]) {
+		if target := identity.DeviceID(d.Target); target != from && !n.isNode() {
+			n.tell(target, nil, d)
 		}
+		return
 	}
 	if removed := n.Dismiss(d.Kind, d.Folder, d.Device); removed > 0 {
 		n.log.Info("notices dismissed at a trusted device's request", "device", from.Short(), "kind", d.Kind, "removed", removed)
@@ -401,8 +599,17 @@ func (n *Node) receiveDismiss(from identity.DeviceID, d *pb.DismissProblems) {
 // request goes to that device, directly or through the connected trusted
 // devices, and its notices are hidden here at once; its next list confirms.
 // It returns how many were removed here.
+//
+// A node that a restoration waits for is given up on the device that restores
+// only: it is a loss to agree to, not a notice that somebody else has read.
 func (n *Node) DismissAt(source, kind, folder, device string) (int, error) {
-	if source == "" || source == n.id.ID.String() {
+	here := source == "" || source == n.id.ID.String()
+	switch {
+	case kind == "restore-pending" && !here:
+		return 0, errors.New("a node is given up on the device that restores from it")
+	case kind == "restore-pending" && folder == "":
+		return n.giveUpRestore(device)
+	case here:
 		return n.Dismiss(kind, folder, device), nil
 	}
 	id, err := identity.ParseDeviceID(source)
@@ -414,17 +621,15 @@ func (n *Node) DismissAt(source, kind, folder, device string) (int, error) {
 		return 0, fmt.Errorf("%w: device %s", ErrNotFound, source)
 	}
 	req := &pb.DismissProblems{Kind: kind, Folder: folder, Device: device, Target: bytes.Clone(id[:])}
-	var via []*protocol.Session
-	if e := n.sessionEntry(id); e != nil {
-		via = []*protocol.Session{e.s}
-	} else {
-		via = n.trustedSessions(id, identity.DeviceID{})
+	via := []identity.DeviceID{id}
+	if n.session(id) == nil {
+		via = n.trustedPeers(id, identity.DeviceID{})
 	}
 	if len(via) == 0 {
 		return 0, fmt.Errorf("%s is not reachable now, directly or through a connected trusted device", d.Name)
 	}
-	for _, s := range via {
-		go s.Send(&pb.Message{Body: &pb.Message_DismissProblems{DismissProblems: proto.CloneOf(req)}})
+	for _, v := range via {
+		n.tell(v, nil, req)
 	}
 	removed := 0
 	n.mu.Lock()
@@ -447,7 +652,7 @@ func (n *Node) DismissAt(source, kind, folder, device string) (int, error) {
 
 // sharedKinds are problems about something all devices of a folder have:
 // the same problem seen by several devices is shown once.
-var sharedKinds = map[string]bool{"conflict": true, "no-recovery-sheet": true}
+var sharedKinds = map[string]bool{"conflict": true, "no-recovery-sheet": true, "sheet-not-received": true}
 
 func shared(p Problem) bool { return p.Device != "" || sharedKinds[p.Kind] }
 
@@ -456,9 +661,43 @@ func sameProblem(p Problem) string {
 	return p.Kind + "|" + p.Folder + "|" + p.Device + "|" + p.Name
 }
 
+// settled reports whether this device sees that a problem in the list of
+// another one is over: the last list of a device that left says nothing of what
+// was done here since.
+func (n *Node) settled(p Problem, r *remoteReport) bool {
+	f, err := n.runner(p.Folder)
+	if err != nil || f.eng == nil {
+		return false // it does not have the files of that folder
+	}
+	switch p.Kind {
+	case "conflict":
+		copied, err := f.db.Local(p.Name)
+		return err == nil && copied != nil && copied.Deleted
+	case "no-recovery-sheet":
+		// The other device may keep the folder on nodes that this one does not
+		// know to keep it: a sheet it had not heard of settles that, and so does
+		// one that leads to a node where the folder is, as far as is known here.
+		nodes := n.nodesKeeping(p.Folder)
+		sheets := slices.DeleteFunc(n.recoveryRecords(), func(rec *pb.RecoveryRecord) bool {
+			made := time.Unix(0, rec.CreatedNs).After(r.Generated)
+			return !made && len(vault.Listing([]*pb.RecoveryRecord{rec}, nodes)) == 0
+		})
+		key := n.keyring(p.Folder).Current()
+		return key != nil && vault.Covers(sheets, p.Folder, key.ID)
+	case "sheet-not-received":
+		key := n.keyring(p.Folder).Current()
+		return key != nil && len(vault.Covering(n.recoveryRecords(), p.Folder, key.ID).GetHeldBy().GetIds()) > 0
+	case "key-rotation-needed":
+		// The device gets the new key from the first one it meets that has it.
+		then := r.Keys[p.Folder]
+		return then > 0 && n.FolderKeyGeneration(p.Folder) > then
+	}
+	return false
+}
+
 // remoteProblems lists the problems other devices reported, but those about
-// this device, those already listed (a device absent for all, say), and the
-// absence of a device that present says was seen in time.
+// this device, those already listed (a device absent for all, say) or settled
+// here, and the absence of a device that present says was seen in time.
 func (n *Node) remoteProblems(local []Problem, present map[string]bool) []Problem {
 	if !n.canKeepProblemReports() {
 		return nil
@@ -495,12 +734,14 @@ func (n *Node) remoteProblems(local []Problem, present map[string]bool) []Proble
 	var out []Problem
 	for _, e := range entries {
 		for _, p := range e.r.Problems {
-			if p.Device == self || (p.Kind == "stale-device" && present[p.Device]) {
+			// What the others say of this device is theirs to see, but for its
+			// clock: only a device whose clock is late can tell.
+			if (p.Device == self && p.Kind != "clock-skew") || (p.Kind == "stale-device" && present[p.Device]) {
 				continue
 			}
 			if shared(p) {
 				k := sameProblem(p)
-				if seen[k] {
+				if seen[k] || n.settled(p, &e.r) {
 					continue
 				}
 				seen[k] = true
@@ -519,15 +760,16 @@ func problemsToPB(ps []Problem) []*pb.Problem {
 	slices.SortStableFunc(ps, func(a, b Problem) int {
 		return cmp.Compare(levelRank(a.Level), levelRank(b.Level))
 	})
+	if len(ps) > maxReportProblems {
+		ps = append(ps[:maxReportProblems-1], truncated(CountProblems(ps[maxReportProblems-1:])))
+	}
 	out := []*pb.Problem{}
-	for i, p := range ps {
-		if len(out) == maxReportProblems-1 && len(ps)-i > 1 {
-			out = append(out, &pb.Problem{Level: StateWarning, Kind: "problems-truncated",
-				Message: fmt.Sprintf("%d more problems on this device", len(ps)-i)})
-			break
-		}
-		q := &pb.Problem{Level: p.Level, Kind: p.Kind, Folder: p.Folder, Device: p.Device, Name: p.Name,
-			Message: p.Message, Dismissable: p.Action == "dismiss"}
+	for _, p := range ps {
+		// The texts name what is on the disk, whatever its bytes, and a
+		// protobuf string only holds UTF-8: one name would keep the whole
+		// list from being sent.
+		q := &pb.Problem{Level: p.Level, Kind: p.Kind, Folder: p.Folder, Device: p.Device, Name: cut(p.Name, maxProblemName),
+			Message: cut(p.Message, maxProblemMessage), Dismissable: p.Action == "dismiss", More: uint32(min(max(p.More, 0), maxMore))}
 		if !p.Since.IsZero() {
 			q.Since = p.Since.UnixNano()
 		}
@@ -535,6 +777,14 @@ func problemsToPB(ps []Problem) []*pb.Problem {
 	}
 	return out
 }
+
+// truncated stands for the problems left out of a list.
+func truncated(n int) Problem {
+	return Problem{Level: StateWarning, Kind: "problems-truncated", Message: fmt.Sprintf("%d more problems on this device", n), More: n}
+}
+
+// maxMore bounds the number that one problem of a list stands for.
+const maxMore = 1_000_000
 
 func levelRank(level string) int {
 	if level == StateError {
@@ -546,22 +796,28 @@ func levelRank(level string) int {
 var kindPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
 
 // problemsFromPB checks what a device reports: a problem of an invalid
-// shape is left out, long texts are cut. Only the dismiss action travels:
-// the others act on files or keys, on the device itself.
-func problemsFromPB(ps []*pb.Problem) []Problem {
+// shape is left out, long texts are cut, the last problem kept says how many
+// there were beyond the limit. Only the dismiss action travels: the others act
+// on files or keys, on the device itself.
+func problemsFromPB(ps []*pb.Problem, most reportLimits) []Problem {
 	out := []Problem{}
-	for _, q := range ps {
+	for i, q := range ps {
 		if q == nil {
 			continue
 		}
-		if len(out) == maxReportProblems {
+		if len(out) == most.problems-1 && len(ps)-i > 1 {
+			left := 0
+			for _, q := range ps[i:] {
+				left += int(min(max(q.GetMore(), 1), maxMore))
+			}
+			out = append(out, truncated(min(left, maxMore)))
 			break
 		}
 		if !kindPattern.MatchString(q.Kind) || len(q.Folder) > maxProblemFolder || !utf8.ValidString(q.Folder) {
 			continue
 		}
-		p := Problem{Level: StateWarning, Kind: q.Kind, Folder: q.Folder, Name: cut(q.Name, maxProblemName),
-			Message: cut(q.Message, maxProblemMessage)}
+		p := Problem{Level: StateWarning, Kind: q.Kind, Folder: q.Folder, Name: cut(q.Name, most.name),
+			Message: cut(q.Message, most.message), More: int(min(q.More, maxMore))}
 		if q.Level == StateError {
 			p.Level = StateError
 		}
@@ -575,7 +831,7 @@ func problemsFromPB(ps []*pb.Problem) []Problem {
 		if q.Since > 0 {
 			p.Since = time.Unix(0, q.Since)
 		}
-		if q.Dismissable {
+		if q.Dismissable && q.Kind != "restore-pending" { // as version 0.14.4 has it
 			p.Action = "dismiss"
 		}
 		out = append(out, p)

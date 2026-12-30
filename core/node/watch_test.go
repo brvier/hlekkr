@@ -9,21 +9,52 @@ import (
 	"time"
 
 	"hlekkr/core/brand"
+	"hlekkr/core/engine"
+	"hlekkr/core/fsys"
+	"hlekkr/core/identity"
+	"hlekkr/core/index"
 )
 
-func TestReservedPath(t *testing.T) {
+// excluding returns the names that a folder with these exclusion patterns does
+// not synchronize.
+func excluding(t *testing.T, list ...string) func(name string) bool {
+	t.Helper()
+	db, err := index.Open(filepath.Join(t.TempDir(), "index.db"), index.Options{})
+	must(t, err)
+	t.Cleanup(func() { db.Close() })
+	disk, err := fsys.NewBasicFS(t.TempDir())
+	must(t, err)
+	return engine.New(engine.Config{ID: "f", Ignores: list}, disk, db, identity.DeviceID{}, time.Now, nil).Excluded
+}
+
+func TestPassedOver(t *testing.T) {
 	root := filepath.FromSlash("/data/photos")
-	for p, want := range map[string]bool{
-		"/data/photos":                              false,
-		"/data/photos/a.jpg":                        false,
-		"/data/photos/" + brand.ReservedDir:         true,
-		"/data/photos/" + brand.ReservedDir + "/t":  true,
-		"/data/photos/" + brand.ReservedDir + "x":   false,
-		"/data/photos/sub/" + brand.ReservedDir:     false,
-		"/data/other/" + brand.ReservedDir + "/tmp": false,
+	for _, tc := range []struct {
+		patterns []string
+		path     string
+		want     bool
+	}{
+		{nil, "/data/photos", false},
+		{nil, "/data/photos/a.jpg", false},
+		{nil, "/data/photos/" + brand.ReservedDir, true},
+		{nil, "/data/photos/" + brand.ReservedDir + "/t", true},
+		{nil, "/data/photos/" + brand.ReservedDir + "x", false},
+		{nil, "/data/photos/sub/" + brand.ReservedDir, false},
+		{nil, "/data/other/" + brand.ReservedDir + "/tmp", false},
+		{[]string{"*.log"}, "/data/photos/sub/debug.log", true},
+		{[]string{"cache"}, "/data/photos/sub/cache/deep/a.jpg", true},
+		{[]string{"/cache"}, "/data/photos/sub/cache/a.jpg", false},
+		// The names above the root are not in the folder.
+		{[]string{"photos", "data"}, "/data/photos/a.jpg", false},
+		{[]string{"other"}, "/data/other/a.jpg", false},
+		// Nor is the root itself something that a pattern excludes.
+		{[]string{"*"}, "/data/photos", false},
+		{[]string{"*"}, "/data/photos/a.jpg", true},
+		// As a Mac writes it: "é" in two characters.
+		{[]string{"caf\u00e9"}, "/data/photos/cafe\u0301/a.jpg", true},
 	} {
-		if got := reservedPath(root, filepath.FromSlash(p)); got != want {
-			t.Errorf("reservedPath(%q) = %v, want %v", p, got, want)
+		if got := passedOver(root, filepath.FromSlash(tc.path), excluding(t, tc.patterns...)); got != tc.want {
+			t.Errorf("%q excluded by %q: %v, want %v", tc.path, tc.patterns, got, tc.want)
 		}
 	}
 }
@@ -53,12 +84,7 @@ func TestWatcherReportsChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	events := make(chan struct{}, 1)
-	w, err := startWatcher(root, func() {
-		select {
-		case events <- struct{}{}:
-		default:
-		}
-	}, func(err error) { t.Errorf("watcher: %v", err) })
+	w, err := startWatcher(root, excluding(t), func() { signal(events) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,9 +140,10 @@ func TestWatcherReportsChanges(t *testing.T) {
 	case <-time.After(2 * time.Second):
 	}
 
-	if err := w.Close(); err != nil {
-		t.Fatal(err)
+	if added, err := w.complete(); added || err != nil || w.lost() {
+		t.Fatalf("the watcher missed something: added %v, %v, lost %v", added, err, w.lost())
 	}
+	w.Close()
 	if err := os.WriteFile(filepath.Join(root, "late"), []byte("4"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -124,5 +151,59 @@ func TestWatcherReportsChanges(t *testing.T) {
 	case <-events:
 		t.Fatal("a change was reported after Close")
 	case <-time.After(time.Second):
+	}
+}
+
+// TestWatcherPassesOverWhatIsExcluded: what is written in a file or a directory
+// that is not synchronized is not reported. A directory that is renamed goes by
+// its new name from then on.
+func TestWatcherPassesOverWhatIsExcluded(t *testing.T) {
+	root := t.TempDir()
+	in := func(name string) string { return filepath.Join(root, filepath.FromSlash(name)) }
+	write := func(name string) func() error {
+		return func() error { return os.WriteFile(in(name), []byte(name), 0o644) }
+	}
+	must(t, os.MkdirAll(in("build/there/before"), 0o755))
+	must(t, os.MkdirAll(in("src/lib"), 0o755))
+	events := make(chan struct{}, 1)
+	w, err := startWatcher(root, excluding(t, "*.log", "build"), func() { signal(events) })
+	must(t, err)
+	defer w.Close()
+	for _, s := range []struct {
+		name     string
+		do       func() error
+		reported bool
+	}{
+		{"a log", write("src/debug.log"), false},
+		{"a line more in it", write("src/debug.log"), false},
+		{"a file in an excluded directory", write("build/there/before/out.o"), false},
+		{"a new directory in it", func() error { return os.MkdirAll(in("build/new/one"), 0o755) }, false},
+		{"a new excluded directory", func() error { return os.MkdirAll(in("src/build/x"), 0o755) }, false},
+		{"a file beside it", write("src/main.go"), true},
+		{"a log renamed to a name that is synchronized", func() error { return os.Rename(in("src/debug.log"), in("src/notes.txt")) }, true},
+		{"an excluded directory renamed so", func() error { return os.Rename(in("build"), in("kept")) }, true},
+		{"a file deep in it", write("kept/there/before/kept.txt"), true},
+		{"a file in a directory made while it was excluded", write("kept/new/one/kept.txt"), true},
+		{"a directory given an excluded name", func() error { return os.Rename(in("src"), in("build")) }, true},
+		{"a file in it", write("build/main.go"), false},
+		{"a file deep in it", write("build/lib/lib.go"), false},
+		{"a file elsewhere", write("other.txt"), true},
+	} {
+		quiet(events)
+		must(t, s.do())
+		wait := 30 * time.Second
+		if !s.reported {
+			wait = 1500 * time.Millisecond
+		}
+		select {
+		case <-events:
+			if !s.reported {
+				t.Errorf("%s: reported", s.name)
+			}
+		case <-time.After(wait):
+			if s.reported {
+				t.Errorf("%s: not reported", s.name)
+			}
+		}
 	}
 }

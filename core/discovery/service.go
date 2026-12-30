@@ -39,8 +39,9 @@ type Config struct {
 
 // Service announces this device and finds the others.
 type Service struct {
-	cfg     Config
-	trigger chan struct{}
+	cfg        Config
+	trigger    chan struct{}
+	interfaces func() []net.Interface // replaced by tests
 	// pairWith: the device whose pairing payload this one is using.
 	pairWith atomic.Pointer[identity.DeviceID]
 }
@@ -59,10 +60,11 @@ func New(cfg Config) *Service {
 	if cfg.PairingFound == nil {
 		cfg.PairingFound = func(identity.DeviceID, string) {}
 	}
-	return &Service{cfg: cfg, trigger: make(chan struct{}, 1)}
+	return &Service{cfg: cfg, trigger: make(chan struct{}, 1), interfaces: multicastInterfaces}
 }
 
-// Query asks the network for devices as soon as possible.
+// Query asks for devices as soon as possible, on the networks that this one is
+// on by then.
 func (s *Service) Query() {
 	select {
 	case s.trigger <- struct{}{}:
@@ -216,16 +218,6 @@ func (s *Service) Run(ctx context.Context) error {
 			l.close()
 		}
 	}()
-	ifaces := func() []net.Interface {
-		ifs := multicastInterfaces()
-		for _, l := range links {
-			for i := range ifs {
-				l.join(&ifs[i])
-			}
-		}
-		return ifs
-	}
-	ifs := ifaces()
 
 	var wg sync.WaitGroup
 	var lastAnswer sync.Map // interface index -> time.Time
@@ -280,8 +272,10 @@ func (s *Service) Run(ctx context.Context) error {
 	round := func() {
 		sent := false
 		var failure error
+		ifs := s.interfaces()
 		for _, l := range links {
 			for i := range ifs {
+				l.join(&ifs[i])
 				if err := l.send(query, &ifs[i]); err != nil {
 					failure = err
 				} else {
@@ -320,13 +314,10 @@ func (s *Service) Run(ctx context.Context) error {
 			wg.Wait()
 			return nil
 		case <-wait:
-			round()
 		case <-tick.C:
-			ifs = ifaces()
-			round()
 		case <-s.trigger:
-			round()
 		}
+		round()
 	}
 }
 

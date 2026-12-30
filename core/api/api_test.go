@@ -10,6 +10,35 @@ import (
 	"time"
 )
 
+// shortDir returns a directory for a socket. Not t.TempDir: with the test's
+// name in it, a socket's path gets too long, on a Mac first.
+func shortDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return dir
+}
+
+func prepareSocketDir(socket string) error {
+	root, err := openSocketDir(socket)
+	if err != nil {
+		return err
+	}
+	return root.Close()
+}
+
+func removeStale(socket string) error {
+	root, err := openSocketDir(socket)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return removeStaleSocket(root, filepath.Base(socket))
+}
+
 func TestPrepareSocketDir(t *testing.T) {
 	root := t.TempDir()
 	socket := filepath.Join(root, "private", "hlekkr.sock")
@@ -27,15 +56,20 @@ func TestPrepareSocketDir(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		return
 	}
-	public := filepath.Join(root, "public")
-	if err := os.Mkdir(public, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(public, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := prepareSocketDir(filepath.Join(public, "hlekkr.sock")); err == nil {
-		t.Fatal("permissive socket directory accepted")
+	// Others may list the directory, as they can a runtime directory made by
+	// systemd or in a container; not write to it, where they could put their
+	// own socket.
+	for mode, accepted := range map[os.FileMode]bool{0o700: true, 0o750: true, 0o755: true, 0o775: false, 0o757: false, 0o720: false, 0o777 | os.ModeSticky: false} {
+		dir := filepath.Join(root, "dir")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := prepareSocketDir(filepath.Join(dir, "hlekkr.sock")); (err == nil) != accepted {
+			t.Errorf("socket directory in mode %v: %v, want accepted: %v", mode, err, accepted)
+		}
 	}
 }
 
@@ -61,7 +95,7 @@ func TestRemoveStaleSocketRejectsSymlink(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix socket and symlink test")
 	}
-	root := filepath.Join(t.TempDir(), "state")
+	root := filepath.Join(shortDir(t), "state")
 	if err := os.Mkdir(root, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +112,7 @@ func TestRemoveStaleSocketRejectsSymlink(t *testing.T) {
 	if err := os.Symlink(real, link); err != nil {
 		t.Fatal(err)
 	}
-	if err := removeStaleSocket(link); err == nil {
+	if err := removeStale(link); err == nil {
 		t.Fatal("symlink socket accepted")
 	}
 	if _, err := os.Lstat(real); err != nil {
@@ -90,7 +124,7 @@ func TestRemoveStaleSocket(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix socket test")
 	}
-	dir := filepath.Join(t.TempDir(), "state")
+	dir := filepath.Join(shortDir(t), "state")
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +142,7 @@ func TestRemoveStaleSocket(t *testing.T) {
 	if err := os.Chmod(path, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := removeStaleSocket(path); err != nil {
+	if err := removeStale(path); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(path); !os.IsNotExist(err) {
@@ -120,7 +154,7 @@ func TestServeCreatesPrivateSocketAndRemovesOnlyItsOwnSocket(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix socket test")
 	}
-	dir := filepath.Join(t.TempDir(), "state")
+	dir := filepath.Join(shortDir(t), "state")
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}

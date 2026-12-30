@@ -2,12 +2,14 @@ package node
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"errors"
 	"math/rand/v2"
 	"net"
 	"slices"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -20,16 +22,38 @@ import (
 )
 
 type sessionEntry struct {
-	s *protocol.Session
+	s    *protocol.Session
+	conn *transport.Conn // of s
 	// client is the connection's TLS client: the device that dialed it, or
 	// the one the preamble chose when both did (simultaneous open).
 	client identity.DeviceID
 	since  time.Time
+	// external: the device dialed this one from outside the local network.
+	external bool
+	// answering: a pairing request received in it is being answered.
+	answering bool
+	// introduced: members were announced again for the device (described).
+	introduced bool
+	out        outbox // problems.go
+}
+
+// ended reports whether the session is over. Its entry stays until the last
+// message read has been dealt with.
+func (e *sessionEntry) ended() bool {
+	select {
+	case <-e.s.Done():
+		return true
+	default:
+		return false
+	}
 }
 
 type dialer struct {
 	kick chan struct{}
-	stop context.CancelFunc
+	// afresh: forget the failures so far with the next kick (kickAll,
+	// dialAfresh).
+	afresh atomic.Bool
+	stop   context.CancelFunc
 }
 
 func (n *Node) transportOptions() transport.Options {
@@ -121,58 +145,65 @@ func (n *Node) handleIncoming(raw net.Conn, release func()) {
 		c.Close()
 		return
 	}
-	if !n.model.IsKnown(c.Peer.ID) {
-		if n.redeemerConn(c) {
-			// The creator of the payload this device is using calls back.
-			return
-		}
-		// Accepted only because a pairing token is valid.
-		n.servePairing(c)
+	if n.redeemerConn(c) {
+		// The creator of the payload this device is using calls back.
 		return
 	}
-	if n.startSession(c, false) != nil {
-		n.noteIncoming(raw.RemoteAddr())
+	if !n.member(c.Peer.ID) {
+		// Accepted because a pairing token is valid, or to hear that it was
+		// removed. A revoked device gets no ordinary session, even if the
+		// configuration still has it.
+		if n.tokens.Expects(c.Peer.ID) {
+			n.servePairing(c)
+		} else {
+			n.tellRemoved(c)
+		}
+		return
+	}
+	if n.isRestored(c.Peer.ID) && len(c.Peer.RecoveryProof) > 0 {
+		// Known through a sheet, it presents one again: another one, or this
+		// node lost what it opens (docs/CRYPTO.md §6.7).
+		if err := n.acceptRecovery(c.Peer); err != nil {
+			n.log.Debug("recovery proof", "device", c.Peer.ID.Short(), "err", err)
+		}
+	}
+	if s := n.startSession(c, false); s != nil {
+		n.noteIncoming(s, raw.RemoteAddr())
 	}
 }
 
 // acceptPeer is called with an authenticated client, before this device
 // reveals anything about itself.
 func (n *Node) acceptPeer(p transport.Peer) error {
-	// A new pairing explicitly reintroduces a device; otherwise a revocation
-	// in the group registry wins over a stale model entry.
-	if p.ID == n.id.ID || n.redeeming(p.ID) {
+	if p.ID == n.id.ID || n.redeeming(p.ID) || n.member(p.ID) {
 		return nil
 	}
-	if n.group.Revoked(p.ID) {
-		return errors.New("revoked device")
-	}
-	if n.model.IsKnown(p.ID) {
-		return nil
-	}
-	outdated := false
-	if len(p.RecoveryProof) > 0 {
-		// A device restoring from a recovery sheet (docs/CRYPTO.md §6.7).
+	leaving, outdated := n.leaving(p.ID), false
+	if len(p.RecoveryProof) == 0 {
+		if n.tokens.Expects(p.ID) {
+			// Pairing window: the session may only carry a PairRequest
+			// (docs/CRYPTO.md §5), which is also how a revoked device comes
+			// back.
+			return nil
+		}
+	} else if !leaving {
+		// A device restoring from a recovery sheet (docs/CRYPTO.md §6.7),
+		// not one that comes to pair: refused if its proof is, or it would
+		// take the pairing session for an accepted sheet.
 		err := n.acceptRecovery(p)
 		if err == nil {
 			return nil
 		}
 		outdated = errors.Is(err, errSheetOutdated)
 	}
-	if n.tokens.Active() {
-		// Pairing window: the session may only carry a PairRequest
-		// (docs/CRYPTO.md §5).
+	if n.letHear(p.ID) {
 		return nil
 	}
-	n.mu.Lock()
-	last := n.rejected[p.ID]
-	report := n.now().Sub(last) > rejectedTTL
-	if report {
-		n.rejected[p.ID] = n.now()
-		trimMap(n.rejected, maxRejectedPeers)
+	if leaving {
+		return errors.New("revoked device") // the registry wins over a stale model entry
 	}
-	n.mu.Unlock()
 	switch {
-	case !report:
+	case !n.firstRejection(p.ID):
 	case outdated:
 		n.publish(model.Event{Type: "recovery-refused", Device: p.ID.String(), Name: p.Name,
 			Message: p.Name + " proved a recovery sheet that opens no vault here: it was made before the last key change, or the vaults are empty"})
@@ -180,6 +211,19 @@ func (n *Node) acceptPeer(p transport.Peer) error {
 		n.publish(model.Event{Type: "device-rejected", Device: p.ID.String(), Message: "unknown device " + p.Name})
 	}
 	return errors.New("unknown device")
+}
+
+// firstRejection tells whether the refusal of a device is to be reported: at
+// most once every rejectedTTL.
+func (n *Node) firstRejection(id identity.DeviceID) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.now().Sub(n.rejected[id]) <= rejectedTTL {
+		return false
+	}
+	n.rejected[id] = n.now()
+	trimMap(n.rejected, maxRejectedPeers)
+	return true
 }
 
 func (n *Node) connectionFailed(addr string, err error) {
@@ -207,12 +251,13 @@ func (n *Node) startDialer(id identity.DeviceID) {
 	n.startDialerIfCurrent(id, 0)
 }
 
-// startDialerIfCurrent starts a dialer only in the requested lifecycle. A
-// zero generation means the ordinary, current-lifecycle path.
+// startDialerIfCurrent starts a dialer only in the requested lifecycle, and for
+// a device that is still known. A zero generation means the ordinary,
+// current-lifecycle path.
 func (n *Node) startDialerIfCurrent(id identity.DeviceID, generation uint64) bool {
 	n.connMu.Lock()
 	defer n.connMu.Unlock()
-	if n.ctx == nil || n.ctx.Err() != nil || (generation != 0 && n.lifecycleGeneration.Load() != generation) {
+	if n.ctx == nil || n.ctx.Err() != nil || (generation != 0 && n.lifecycleGeneration.Load() != generation) || !n.model.IsKnown(id) {
 		return false
 	}
 	n.mu.Lock()
@@ -235,6 +280,24 @@ func (n *Node) startDialerIfCurrent(id identity.DeviceID, generation uint64) boo
 	return true
 }
 
+// stillKnown reports whether the device of a dialer is known. If it is not, it
+// was removed while the dialer was starting: the dialer is taken out at once, so
+// that a device added again gets another one (startDialerIfCurrent holds connMu
+// too).
+func (n *Node) stillKnown(id identity.DeviceID, d *dialer) bool {
+	n.connMu.Lock()
+	defer n.connMu.Unlock()
+	if n.model.IsKnown(id) {
+		return true
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.dialers[id] == d {
+		delete(n.dialers, id)
+	}
+	return false
+}
+
 func (n *Node) stopDialer(id identity.DeviceID) {
 	n.mu.Lock()
 	d := n.dialers[id]
@@ -247,6 +310,17 @@ func (n *Node) stopDialer(id identity.DeviceID) {
 
 func (n *Node) kickDialer(id identity.DeviceID) {
 	n.kickDialerIfCurrent(id, 0)
+}
+
+// dialAfresh dials a device at once, whatever has failed so far.
+func (n *Node) dialAfresh(id identity.DeviceID) {
+	n.mu.Lock()
+	d := n.dialers[id]
+	n.mu.Unlock()
+	if d != nil {
+		d.afresh.Store(true)
+		signal(d.kick)
+	}
 }
 
 func (n *Node) kickDialerIfCurrent(id identity.DeviceID, generation uint64) {
@@ -336,8 +410,8 @@ func (n *Node) peerAddresses(id identity.DeviceID) []string {
 
 // deviceFound is called by local discovery.
 func (n *Node) deviceFound(id identity.DeviceID, addr string) {
+	n.redeemFound(id, addr)
 	if !n.model.IsKnown(id) {
-		n.redeemFound(id, addr)
 		return
 	}
 	n.mu.Lock()
@@ -373,32 +447,45 @@ func (n *Node) deviceFound(id identity.DeviceID, addr string) {
 // a few seconds after connecting must be dialed again at once.
 const shortSession = 2 * time.Second
 
+// dialLoop keeps a device connected, for as long as it is known. The wait
+// between two attempts starts at a second and doubles each time, up to
+// Options.DialBackoffMax, until a session lasts.
 func (n *Node) dialLoop(ctx context.Context, id identity.DeviceID, d *dialer) {
 	defer n.wg.Done()
+	defer d.stop()
 	backoff := time.Second
-	var notBefore time.Time
-	// ±20% jitter so that two devices do not keep dialing in step.
-	jitter := func(b time.Duration) time.Duration { return time.Duration(float64(b) * (0.8 + 0.4*rand.Float64())) }
-	for {
-		if ctx.Err() != nil {
-			return
+	later := func() time.Duration {
+		b := min(backoff, n.opts.DialBackoffMax)
+		backoff = 2 * b
+		// ±20% jitter so that two devices do not keep dialing in step.
+		return time.Duration(float64(b) * (0.8 + 0.4*rand.Float64()))
+	}
+	var notBefore time.Time   // a kick does not shorten the wait after a short session
+	var current *sessionEntry // the session whose end is waited for
+	for ctx.Err() == nil && n.stillKnown(id, d) {
+		if current != nil && current.ended() {
+			if n.now().Sub(current.since) < shortSession {
+				notBefore = n.now().Add(later())
+			} else {
+				backoff = time.Second
+			}
+			current = nil
 		}
-		var current *sessionEntry
+		if d.afresh.Swap(false) {
+			backoff, notBefore = time.Second, time.Time{}
+		}
 		var wait <-chan time.Time
-		if e := n.sessionEntry(id); e != nil {
+		if e := n.sessionEntry(id); e != nil && !e.ended() {
 			current = e
 		} else if hold := notBefore.Sub(n.now()); hold > 0 {
 			wait = time.After(hold)
-		} else if addrs := n.peerAddresses(id); len(addrs) > 0 {
-			if n.dial(ctx, id, addrs) != nil {
+		} else {
+			if addrs := n.peerAddresses(id); len(addrs) > 0 && n.dial(ctx, id, addrs) != nil {
 				current = n.sessionEntry(id)
 			}
 			if current == nil {
-				backoff = min(2*backoff, n.opts.DialBackoffMax)
-				wait = time.After(jitter(backoff))
+				wait = time.After(later())
 			}
-		} else {
-			wait = time.After(jitter(backoff))
 		}
 		var sessionDone <-chan struct{}
 		if current != nil {
@@ -406,15 +493,8 @@ func (n *Node) dialLoop(ctx context.Context, id identity.DeviceID, d *dialer) {
 		}
 		select {
 		case <-ctx.Done():
-			return
 		case <-d.kick:
 		case <-sessionDone:
-			if n.now().Sub(current.since) < shortSession {
-				notBefore = n.now().Add(jitter(backoff))
-				backoff = min(2*backoff, n.opts.DialBackoffMax)
-			} else {
-				backoff = time.Second
-			}
 		case <-wait:
 		}
 	}
@@ -460,6 +540,9 @@ func (n *Node) dialTCP(ctx context.Context, addr string) (net.Conn, error) {
 // dial connects to the first address that answers and authenticates the
 // device there; if that fails, the remaining addresses are tried.
 func (n *Node) dial(ctx context.Context, id identity.DeviceID, addrs []string) *protocol.Session {
+	if n.leaving(id) {
+		return nil
+	}
 	remaining := slices.Clone(addrs)
 	for len(remaining) > 0 {
 		raw, addr, err := raceDial(ctx, remaining, dialStagger, dialTimeout, n.dialTCP)
@@ -509,8 +592,15 @@ const raceWindow = 10 * time.Second
 // a new connection replaces the session already there: the peer dialed
 // because it no longer has it (a phone that changed networks: its end of
 // the old connection is gone, but no close reached this side).
+//
+// A revoked device gets no session, even if its removal from the
+// configuration failed.
 func (n *Node) startSession(c *transport.Conn, outgoing bool) *protocol.Session {
 	id := c.Peer.ID
+	if !n.member(id) {
+		c.Close()
+		return nil
+	}
 	client := id
 	if outgoing {
 		client = n.id.ID
@@ -529,17 +619,18 @@ func (n *Node) startSession(c *transport.Conn, outgoing bool) *protocol.Session 
 	old := n.sessions[id]
 	n.mu.Unlock()
 	if old != nil {
-		if old.client != client && n.now().Sub(old.since) < raceWindow && old.client == preferred {
+		if !old.ended() && old.client != client && n.now().Sub(old.since) < raceWindow && old.client == preferred {
 			n.connMu.Unlock()
 			c.Close()
 			return old.s
 		}
-		n.model.OnDisconnected(old.s, errDuplicate)
+		n.model.OnDisconnected(old.s, cmp.Or(old.s.Err(), errDuplicate))
 		old.s.Close(errDuplicate.Error())
 	}
 	s := protocol.NewSession(c, id, n.opts.Session)
+	entry := &sessionEntry{s: s, conn: c, client: client, since: n.now()}
 	n.mu.Lock()
-	n.sessions[id] = &sessionEntry{s: s, client: client, since: n.now()}
+	n.sessions[id] = entry
 	delete(n.incompat, id)
 	n.mu.Unlock()
 	// Do not hold connMu during model callbacks or key persistence. The
@@ -551,11 +642,17 @@ func (n *Node) startSession(c *transport.Conn, outgoing bool) *protocol.Session 
 		// If no Run goroutine was started, this is the only cleanup path.
 		n.model.OnDisconnected(s, errors.New(reason))
 		n.mu.Lock()
-		if e := n.sessions[id]; e != nil && e.s == s {
+		if n.sessions[id] == entry {
 			delete(n.sessions, id)
 		}
 		n.mu.Unlock()
 		s.Close(reason)
+	}
+	if outgoing && !c.Proved() && n.restoreSecretFor(id) != nil {
+		// Dialed before the sheet of a restoration was there (presentSheet).
+		discard("presenting a recovery sheet")
+		n.dialAfresh(id)
+		return nil
 	}
 	if !n.model.OnConnected(s) {
 		discard("not accepted")
@@ -569,9 +666,6 @@ func (n *Node) startSession(c *transport.Conn, outgoing bool) *protocol.Session 
 		return nil
 	}
 	n.learnKeys(c.Peer)
-	if outgoing {
-		n.restoreAccepted(id)
-	}
 	// Register the session goroutines only while holding connMu and with a
 	// final context check. Stop cannot cancel between this check and Add.
 	n.connMu.Lock()
@@ -587,7 +681,7 @@ func (n *Node) startSession(c *transport.Conn, outgoing bool) *protocol.Session 
 	}()
 	go func() {
 		defer n.wg.Done()
-		n.sendReports(id, s)
+		n.sendReports(id)
 	}()
 	n.wg.Add(1)
 	go func() {
@@ -595,7 +689,10 @@ func (n *Node) startSession(c *transport.Conn, outgoing bool) *protocol.Session 
 		err := s.Run(sessionHandler{n})
 		n.model.OnDisconnected(s, err)
 		n.mu.Lock()
-		if e := n.sessions[id]; e != nil && e.s == s {
+		if entry.external {
+			n.hub.lastExternal = n.now()
+		}
+		if n.sessions[id] == entry {
 			delete(n.sessions, id)
 		}
 		n.mu.Unlock()
@@ -611,17 +708,55 @@ func (n *Node) startSession(c *transport.Conn, outgoing bool) *protocol.Session 
 type sessionHandler struct{ n *Node }
 
 func (h sessionHandler) OnMessage(s *protocol.Session, m *pb.Message) error {
+	if h.n.leaving(s.DeviceID()) {
+		return nil // being cut off (cut)
+	}
 	switch b := m.Body.(type) {
+	case *pb.Message_ClusterConfig:
+		// A node that refused the proof of a recovery sheet lists nothing:
+		// an open connection does not tell, a node being paired opens one
+		// to any device (docs/CRYPTO.md §6.7).
+		id := s.DeviceID()
+		if len(b.ClusterConfig.Folders) > 0 {
+			h.n.restoreAccepted(id)
+		} else if e := h.n.sessionEntry(id); e != nil && e.s == s && !e.conn.Proved() && h.n.restoreSecretFor(id) != nil {
+			h.n.presentAgain(s) // the node opened this connection: it has seen no proof
+			return nil
+		}
+		if err := h.n.model.OnMessage(s, m); err != nil {
+			return err
+		}
+		h.n.described(id, b.ClusterConfig.Statements)
+		return nil
 	case *pb.Message_ProblemReport:
 		h.n.receiveReport(s.DeviceID(), b.ProblemReport)
 		return nil
 	case *pb.Message_DismissProblems:
 		h.n.receiveDismiss(s.DeviceID(), b.DismissProblems)
 		return nil
+	case *pb.Message_PairRequest:
+		h.n.pairingAsked(s, b.PairRequest)
+		return nil
+	case *pb.Message_PairResponse:
+		h.n.pairingAnswered(s.DeviceID(), b.PairResponse)
+		return nil
 	}
 	return h.n.model.OnMessage(s, m)
 }
 
 func (h sessionHandler) OnBlockRequest(s *protocol.Session, req *pb.BlockRequest) *pb.BlockResponse {
-	return h.n.model.HandleBlockRequest(s.DeviceID(), req)
+	if h.n.leaving(s.DeviceID()) {
+		return &pb.BlockResponse{Id: req.Id, Error: pb.BlockError_BLOCK_NOT_SHARED}
+	}
+	// A session serves a number of requests at a time. Those for a storage that
+	// does not answer do not keep them all: the other device looks elsewhere,
+	// and asks again later.
+	var resp *pb.BlockResponse
+	if err := h.n.useFiles(req.Folder, func(*runner) error {
+		resp = h.n.model.HandleBlockRequest(s.DeviceID(), req)
+		return nil
+	}); err != nil {
+		return &pb.BlockResponse{Id: req.Id, Error: pb.BlockError_BLOCK_NOT_SHARED}
+	}
+	return resp
 }

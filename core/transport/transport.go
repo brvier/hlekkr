@@ -113,6 +113,7 @@ type Conn struct {
 	Peer   Peer
 	ekm    []byte
 	client bool
+	proved bool
 }
 
 // TLSConfig returns the TLS configuration shared by both sides.
@@ -137,6 +138,22 @@ func TLSConfig(id *identity.Identity) (*tls.Config, error) {
 // Client authenticates over raw as the client and checks that the server is
 // the expected device. Connect runs it after the preamble.
 func Client(ctx context.Context, raw net.Conn, opts Options, expect identity.DeviceID) (*Conn, error) {
+	return opening(ctx, raw, func() (*Conn, error) { return client(ctx, raw, opts, expect) })
+}
+
+// opening ends the connection when ctx does before f returns: the handshake
+// follows ctx by itself, but not the messages after it, and a device that is
+// being stopped does not wait for a silent peer.
+func opening(ctx context.Context, raw net.Conn, f func() (*Conn, error)) (*Conn, error) {
+	stop := context.AfterFunc(ctx, func() { raw.Close() })
+	c, err := f()
+	if !stop() {
+		return nil, ctx.Err()
+	}
+	return c, err
+}
+
+func client(ctx context.Context, raw net.Conn, opts Options, expect identity.DeviceID) (*Conn, error) {
 	cfg, err := TLSConfig(opts.Identity)
 	if err != nil {
 		return nil, err
@@ -158,7 +175,7 @@ func Client(ctx context.Context, raw net.Conn, opts Options, expect identity.Dev
 			}
 		}
 	}
-	c, err := handshake(ctx, tls.Client(raw, cfg), opts)
+	c, err := handshake(ctx, tls.Client(&counted{Conn: raw}, cfg), opts)
 	if errors.Is(err, ErrUnexpectedPeer) {
 		return nil, ErrUnexpectedPeer
 	}
@@ -173,6 +190,7 @@ func Client(ctx context.Context, raw net.Conn, opts Options, expect identity.Dev
 	if opts.RecoveryProof != nil {
 		proof = opts.RecoveryProof(c.ekm)
 	}
+	c.proved = len(proof) > 0
 	own, err := buildAuth(opts, roleClient, c.ekm, proof)
 	if err != nil {
 		return fail(err)
@@ -207,11 +225,15 @@ func Client(ctx context.Context, raw net.Conn, opts Options, expect identity.Dev
 // verified client identity before the server reveals anything about its own.
 // Accept and Connect run it after the preamble.
 func Server(ctx context.Context, raw net.Conn, opts Options, accept AcceptFunc) (*Conn, error) {
+	return opening(ctx, raw, func() (*Conn, error) { return server(ctx, raw, opts, accept) })
+}
+
+func server(ctx context.Context, raw net.Conn, opts Options, accept AcceptFunc) (*Conn, error) {
 	cfg, err := TLSConfig(opts.Identity)
 	if err != nil {
 		return nil, err
 	}
-	c, err := handshake(ctx, tls.Server(raw, cfg), opts)
+	c, err := handshake(ctx, tls.Server(&counted{Conn: raw}, cfg), opts)
 	if err != nil {
 		return nil, err
 	}
@@ -331,17 +353,13 @@ func buildAuth(opts Options, role string, ekm, proof []byte) (*pb.Message, error
 		return nil, err
 	}
 	lo, hi := opts.versions()
-	name := opts.Name
-	if len(name) > maxNameSize {
-		name = name[:maxNameSize]
-	}
 	return &pb.Message{Body: &pb.Message_Auth{Auth: &pb.Auth{
 		ProtocolMin:     lo,
 		ProtocolMax:     hi,
 		MldsaPublicKey:  opts.Identity.MLPublic(),
 		SigEd25519:      sig.Ed25519,
 		SigMldsa:        sig.MLDSA,
-		DeviceName:      name,
+		DeviceName:      protocol.Printable(opts.Name, maxNameSize),
 		SoftwareVersion: brand.Version,
 		RecoveryProof:   proof,
 	}}}, nil
@@ -362,8 +380,8 @@ func VerifyAuth(a *pb.Auth, certKey ed25519.PublicKey, ekm []byte, peerRole stri
 		ID:              identity.ComputeID(certKey, a.MldsaPublicKey),
 		EdPublic:        certKey,
 		MLPublic:        a.MldsaPublicKey,
-		Name:            a.DeviceName,
-		SoftwareVersion: a.SoftwareVersion,
+		Name:            protocol.Printable(a.DeviceName, maxNameSize),
+		SoftwareVersion: protocol.Printable(a.SoftwareVersion, maxNameSize),
 	}, nil
 }
 
@@ -377,10 +395,15 @@ func (c *Conn) ReadMessage() (*pb.Message, error) {
 	return protocol.ReadMessage(c.tls, protocol.MaxMessageSize)
 }
 
-// ReadMessageMax reads one message of at most max bytes.
-func (c *Conn) ReadMessageMax(max int) (*pb.Message, error) {
-	return protocol.ReadMessage(c.tls, min(max, protocol.MaxMessageSize))
+// ReadPairRequest reads the only message expected from a device that is not
+// known yet, of at most max bytes.
+func (c *Conn) ReadPairRequest(max int) (*pb.PairRequest, error) {
+	return protocol.ReadPairRequest(c.tls, max)
 }
+
+// Read and Write give the authenticated stream to a session (protocol.Stream).
+func (c *Conn) Read(b []byte) (int, error)  { return c.tls.Read(b) }
+func (c *Conn) Write(b []byte) (int, error) { return c.tls.Write(b) }
 
 // SetReadDeadline bounds the next reads.
 func (c *Conn) SetReadDeadline(t time.Time) error { return c.tls.SetReadDeadline(t) }
@@ -392,11 +415,18 @@ func (c *Conn) SetWriteDeadline(t time.Time) error { return c.tls.SetWriteDeadli
 // its Auth first. Both sides agree on it, even when both dialed.
 func (c *Conn) IsClient() bool { return c.client }
 
+// Proved reports whether this side presented the proof of a recovery secret,
+// which only the client does.
+func (c *Conn) Proved() bool { return c.proved }
+
 // EKM returns the channel's exported keying material.
 func (c *Conn) EKM() []byte { return c.ekm }
 
 // RemoteAddr returns the network address of the peer.
 func (c *Conn) RemoteAddr() net.Addr { return c.tls.RemoteAddr() }
+
+// LocalAddr returns the address of this device that the connection goes through.
+func (c *Conn) LocalAddr() net.Addr { return c.tls.LocalAddr() }
 
 // Close closes the connection.
 func (c *Conn) Close() error { return c.tls.Close() }

@@ -2,18 +2,21 @@ package vault
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
-	"os"
 	"path"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "github.com/ncruces/go-sqlite3/driver"
@@ -33,9 +36,17 @@ type Store struct {
 	folder  string
 	db      *sql.DB
 	fs      fsys.FS
-	mu      sync.Mutex // serializes write transactions, protects seq
-	indexID []byte
-	seq     uint64
+	mu      sync.Mutex // serializes write transactions
+	numbers atomic.Pointer[index.Numbers]
+	// files is held to write a block, or to name blocks and record them, and
+	// exclusively to forget blocks and delete their files: a block stored
+	// again meanwhile would be recorded without its file.
+	files  sync.RWMutex
+	staged atomic.Int64 // blocks in tmp that a batch is to record
+	// purging is held for a whole purge: a device that lost its session in
+	// the middle asks again.
+	purging sync.Mutex
+	changes atomic.Uint64 // counts the write transactions
 }
 
 const storeSchemaVersion = 1
@@ -77,6 +88,9 @@ CREATE TABLE IF NOT EXISTS refs (
 );
 CREATE INDEX IF NOT EXISTS refs_file ON refs(file_id);
 CREATE TABLE IF NOT EXISTS retired (key_id BLOB PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS damaged (id BLOB PRIMARY KEY, size INTEGER NOT NULL);
+-- The blocks forgotten whose files may still be on the disk.
+CREATE TABLE IF NOT EXISTS doomed (id BLOB PRIMARY KEY);
 `
 
 // OpenStore opens or creates the store of folder: its database at dbPath and
@@ -89,18 +103,20 @@ func OpenStore(folder, dbPath string, blocks fsys.FS, opts index.Options) (*Stor
 	q := url.Values{}
 	q.Add("_pragma", "journal_mode(WAL)")
 	q.Add("_pragma", "synchronous("+syncMode+")")
+	q.Add("_pragma", "fullfsync(ON)") // as index.Open
+	q.Add("_pragma", "checkpoint_fullfsync(ON)")
 	q.Add("_pragma", "busy_timeout(10000)")
-	sqldb, err := sql.Open("sqlite3", "file:"+dbPath+"?"+q.Encode())
+	sqldb, err := sql.Open("sqlite3", index.FileURI(dbPath)+"?"+q.Encode())
 	if err != nil {
 		return nil, err
 	}
 	sqldb.SetMaxOpenConns(1)
-	if _, err := sqldb.Exec(storeSchema); err != nil {
+	if _, err := sqldb.Exec(storeSchema + index.NumbersSchema); err != nil {
 		sqldb.Close()
 		return nil, fmt.Errorf("vault schema: %w", err)
 	}
 	s := &Store{folder: folder, db: sqldb, fs: blocks}
-	if err := s.loadMeta(); err != nil {
+	if err := s.loadMeta(opts); err != nil {
 		sqldb.Close()
 		return nil, err
 	}
@@ -113,7 +129,7 @@ func OpenStore(folder, dbPath string, blocks fsys.FS, opts index.Options) (*Stor
 	return s, nil
 }
 
-func (s *Store) loadMeta() error {
+func (s *Store) loadMeta(opts index.Options) error {
 	var v []byte
 	err := s.db.QueryRow(`SELECT value FROM meta WHERE key='schema'`).Scan(&v)
 	switch {
@@ -122,8 +138,8 @@ func (s *Store) loadMeta() error {
 		if _, err := rand.Read(id); err != nil {
 			return err
 		}
-		if _, err := s.db.Exec(`INSERT INTO meta(key,value) VALUES ('schema',?),('index_id',?),('floor',?)`,
-			[]byte{storeSchemaVersion}, id, []byte{0, 0, 0, 0}); err != nil {
+		if _, err := s.db.Exec(`INSERT INTO meta(key,value) VALUES ('schema',?),('index_id',?),('floor',?),('clock',?)`,
+			[]byte{storeSchemaVersion}, id, []byte{0, 0, 0, 0}, index.NewClock(opts).Bytes()); err != nil {
 			return err
 		}
 	case err != nil:
@@ -131,15 +147,57 @@ func (s *Store) loadMeta() error {
 	case len(v) != 1 || v[0] != storeSchemaVersion:
 		return fmt.Errorf("vault: unsupported schema version %v", v)
 	}
-	if err := s.db.QueryRow(`SELECT value FROM meta WHERE key='index_id'`).Scan(&s.indexID); err != nil {
+	return s.loadNumbers(opts)
+}
+
+// loadNumbers reads the index ID and the last sequence number given to an
+// entry. It is kept apart from the entries: a purge may remove the latest
+// ones, and a number given twice would go unnoticed by the devices that
+// already have it.
+func (s *Store) loadNumbers(opts index.Options) error {
+	var id []byte
+	if err := s.db.QueryRow(`SELECT value FROM meta WHERE key='index_id'`).Scan(&id); err != nil {
 		return err
 	}
-	var seq sql.NullInt64
-	if err := s.db.QueryRow(`SELECT MAX(sequence) FROM entries`).Scan(&seq); err != nil {
+	var highest sql.NullInt64
+	if err := s.db.QueryRow(`SELECT MAX(sequence) FROM entries`).Scan(&highest); err != nil {
 		return err
 	}
-	s.seq = uint64(seq.Int64)
-	return nil
+	last := uint64(highest.Int64)
+	var b []byte
+	err := s.db.QueryRow(`SELECT value FROM meta WHERE key='sequence'`).Scan(&b)
+	if err == nil && len(b) == 8 {
+		last = max(last, binary.BigEndian.Uint64(b))
+	}
+	n := index.NewNumbers(id, last, opts)
+	s.numbers.Store(&n)
+	if err == nil && len(b) == 8 {
+		return nil
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	// A store of an earlier version. After a purge its highest entry says
+	// nothing of the numbers already given: a new index has everything read
+	// again.
+	var purged bool
+	if err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM retired)`).Scan(&purged); err != nil {
+		return err
+	}
+	return s.number(func(tx *sql.Tx, n *index.Numbers) error {
+		if purged {
+			if err := n.Renew(tx); err != nil {
+				return err
+			}
+		}
+		return putSequence(tx, last)
+	})
+}
+
+func putSequence(tx *sql.Tx, seq uint64) error {
+	_, err := tx.Exec(`INSERT INTO meta(key, value) VALUES ('sequence',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
+		binary.BigEndian.AppendUint64(nil, seq))
+	return err
 }
 
 // Close closes the database.
@@ -149,13 +207,62 @@ func (s *Store) Close() error { return s.db.Close() }
 func (s *Store) Folder() string { return s.folder }
 
 // IndexID identifies this store's index (as index.DB.IndexID).
-func (s *Store) IndexID() []byte { return bytes.Clone(s.indexID) }
+func (s *Store) IndexID() []byte { return bytes.Clone(s.numbers.Load().ID) }
 
-// Sequence is the highest local sequence number.
-func (s *Store) Sequence() uint64 {
+// RemoteDevices lists the devices of which something is stored.
+func (s *Store) RemoteDevices() ([]identity.DeviceID, error) {
+	rows, err := s.db.Query(`SELECT device FROM remote_state ORDER BY device`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []identity.DeviceID
+	for rows.Next() {
+		var b []byte
+		if err := rows.Scan(&b); err != nil {
+			return nil, err
+		}
+		id, err := identity.DeviceIDFromBytes(b)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// Sequence is the last sequence number given to an entry.
+func (s *Store) Sequence() uint64 { return s.numbers.Load().Last }
+
+// Lost reports whether a device that received this index up to a number shows
+// that the store went back in time (as index.DB.Lost).
+func (s *Store) Lost(received uint64) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.seq
+	n := *s.numbers.Load()
+	lost, err := n.Lost(s.db, received)
+	s.numbers.Store(&n)
+	return lost, err
+}
+
+// Renew makes a new index of a store that went back in time, once Lost has
+// told so: with a new ID, the trusted devices ask for all of it.
+func (s *Store) Renew() (renewed bool, err error) {
+	err = s.number(func(tx *sql.Tx, n *index.Numbers) error {
+		if renewed = n.WentBack(); !renewed {
+			return nil
+		}
+		return n.Renew(tx)
+	})
+	return renewed && err == nil, err
+}
+
+// LastEntry is the highest sequence number among the entries kept now: a
+// device that read up to it has read them all.
+func (s *Store) LastEntry() (uint64, error) {
+	var seq sql.NullInt64
+	err := s.db.QueryRow(`SELECT MAX(sequence) FROM entries`).Scan(&seq)
+	return uint64(seq.Int64), err
 }
 
 func vectorBytes(v *pb.Vector) []byte {
@@ -169,8 +276,13 @@ func parseVector(b []byte) *pb.Vector {
 	return v
 }
 
+// pageBytes bounds a page of entries in bytes when it has more than one: the
+// entry of a file grows with its size.
+const pageBytes = 1 << 20
+
 // LocalSince returns up to limit entries with a sequence above seq, in
-// sequence order, as they are sent to trusted devices.
+// sequence order, as they are sent to trusted devices; fewer when they are
+// large: only an empty page is the end.
 func (s *Store) LocalSince(seq uint64, limit int) ([]*pb.SealedFile, error) {
 	rows, err := s.db.Query(`SELECT sequence, envelope, sealed FROM entries WHERE sequence > ? ORDER BY sequence LIMIT ?`, int64(seq), limit)
 	if err != nil {
@@ -178,11 +290,15 @@ func (s *Store) LocalSince(seq uint64, limit int) ([]*pb.SealedFile, error) {
 	}
 	defer rows.Close()
 	var out []*pb.SealedFile
+	size := 0
 	for rows.Next() {
 		var q int64
 		sf := &pb.SealedFile{}
 		if err := rows.Scan(&q, &sf.Envelope, &sf.Sealed); err != nil {
 			return nil, err
+		}
+		if size += len(sf.Envelope) + len(sf.Sealed); len(out) > 0 && size > pageBytes {
+			return out, nil
 		}
 		sf.Sequence = uint64(q)
 		out = append(out, sf)
@@ -213,6 +329,12 @@ func (s *Store) RemoteState(dev identity.DeviceID) (indexID []byte, maxSeq uint6
 }
 
 func (s *Store) update(fn func(tx *sql.Tx) error) error {
+	return s.number(func(tx *sql.Tx, _ *index.Numbers) error { return fn(tx) })
+}
+
+// number is update for a transaction that gives sequence numbers: what it
+// does with them is kept when it commits.
+func (s *Store) number(fn func(tx *sql.Tx, n *index.Numbers) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tx, err := s.db.BeginTx(context.Background(), nil)
@@ -225,13 +347,16 @@ func (s *Store) update(fn func(tx *sql.Tx) error) error {
 			tx.Rollback()
 		}
 	}()
-	if err := fn(tx); err != nil {
+	numbers := *s.numbers.Load()
+	if err := fn(tx, &numbers); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
 	committed = true
+	s.numbers.Store(&numbers)
+	s.changes.Add(1)
 	return nil
 }
 
@@ -258,12 +383,33 @@ type Rejected struct {
 	Reason   string
 }
 
-// PutRemote stores entries announced by trusted device dev and records the
-// highest sequence received. An entry with an invalid envelope, a retired
-// key or a generation below the purge floor is refused (and reported).
-func (s *Store) PutRemote(dev identity.DeviceID, indexID []byte, files []*pb.SealedFile) ([]Rejected, error) {
-	var rejected []Rejected
-	err := s.update(func(tx *sql.Tx) error {
+// refusedKey says why an entry sealed with this key is not accepted, empty
+// when it is: a key retired by a purge, or a generation below the floor that
+// the purges of an earlier version set.
+func refusedKey(tx *sql.Tx, env *pb.Envelope) (string, error) {
+	retired, err := isRetired(tx, env.KeyId)
+	if err != nil {
+		return "", err
+	}
+	floor, err := floorOf(tx)
+	if err != nil {
+		return "", err
+	}
+	if retired || env.Generation < floor {
+		return errRetiredKey.Error(), nil
+	}
+	return "", nil
+}
+
+// PutRemote stores entries announced by trusted device dev and records how
+// far its index was received. An entry with an invalid envelope or a retired
+// key is refused (and reported). What it announced of a file that it withdraws
+// is forgotten, and not waited for any more; the entry the node keeps stays.
+// prev is the sequence number the update follows, nil from a device that does
+// not say; missed reports that an earlier update never came (as
+// index.Tx.PutRemote).
+func (s *Store) PutRemote(dev identity.DeviceID, indexID []byte, prev *uint64, files []*pb.SealedFile, withdrawn ...*pb.WithdrawnFile) (rejected []Rejected, missed bool, err error) {
+	err = s.update(func(tx *sql.Tx) error {
 		rejected = nil
 		var storedID []byte
 		var maxSeq int64
@@ -277,23 +423,20 @@ func (s *Store) PutRemote(dev identity.DeviceID, indexID []byte, files []*pb.Sea
 			}
 			maxSeq = 0
 		}
-		floor, err := floorOf(tx)
-		if err != nil {
-			return err
-		}
+		last := maxSeq
 		for _, sf := range files {
-			maxSeq = max(maxSeq, int64(sf.Sequence))
+			last = max(last, int64(sf.Sequence))
 			env, err := ParseEnvelope(s.folder, sf)
 			if err != nil {
 				rejected = append(rejected, Rejected{sf.Sequence, err.Error()})
 				continue
 			}
-			retired, err := isRetired(tx, env.KeyId)
+			reason, err := refusedKey(tx, env)
 			if err != nil {
 				return err
 			}
-			if retired || env.Generation < floor {
-				rejected = append(rejected, Rejected{sf.Sequence, "sealed with a retired folder key"})
+			if reason != "" {
+				rejected = append(rejected, Rejected{sf.Sequence, reason})
 				continue
 			}
 			if _, err := tx.Exec(`INSERT INTO remote(device, file_id, key_id, generation, version, envelope, sealed)
@@ -306,12 +449,24 @@ func (s *Store) PutRemote(dev identity.DeviceID, indexID []byte, files []*pb.Sea
 				return err
 			}
 		}
+		for _, w := range withdrawn {
+			last = max(last, int64(w.Sequence))
+			if _, err := tx.Exec(`DELETE FROM remote WHERE device=? AND file_id=?`, dev[:], w.FileId); err != nil {
+				return err
+			}
+			if err := refreshNeed(tx, w.FileId); err != nil {
+				return err
+			}
+		}
+		if missed = prev != nil && int64(*prev) > maxSeq; !missed {
+			maxSeq = last
+		}
 		_, err = tx.Exec(`INSERT INTO remote_state(device, index_id, max_sequence) VALUES (?,?,?)
 			ON CONFLICT(device) DO UPDATE SET index_id=excluded.index_id, max_sequence=excluded.max_sequence`,
 			dev[:], indexID, maxSeq)
 		return err
 	})
-	return rejected, err
+	return rejected, missed, err
 }
 
 func dropRemote(tx *sql.Tx, dev identity.DeviceID) error {
@@ -343,6 +498,11 @@ func fileIDs(tx *sql.Tx, query string, args ...any) ([][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return blobs(rows)
+}
+
+// blobs reads the single column of rows, and closes them.
+func blobs(rows *sql.Rows) ([][]byte, error) {
 	defer rows.Close()
 	var out [][]byte
 	for rows.Next() {
@@ -403,8 +563,8 @@ func refreshNeed(tx *sql.Tx, fileID []byte) error {
 		}
 		needBytes = max(needBytes, n)
 	}
-	if err := rows.Close(); err != nil {
-		return err
+	if err := cmp.Or(rows.Err(), rows.Close()); err != nil {
+		return err // an entry not read may be the one needed
 	}
 	if needBytes < 0 {
 		_, err = tx.Exec(`DELETE FROM need WHERE file_id=?`, fileID)
@@ -528,72 +688,124 @@ func blockPath(id []byte) string {
 	return path.Join("blocks", h[:2], h)
 }
 
-// HasBlock reports whether a block is stored.
+// HasBlock reports whether a block is stored and, as far as can be told
+// without reading it, intact. One whose file is gone or cut short is recorded
+// as damaged, as by ReadBlock.
 func (s *Store) HasBlock(id []byte) (bool, error) {
-	var n int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM blocks WHERE id=?`, id).Scan(&n)
-	return n > 0, err
+	size, ok, err := recordedBlock(s.db, id)
+	if err != nil || !ok {
+		return false, err
+	}
+	if ok, err := s.hasFile(id, size); err != nil || ok {
+		return ok, err
+	}
+	_, err = s.markDamaged(id, size)
+	return false, err
 }
 
-// PutBlock stores an encrypted block after checking it matches its ID. The
-// block is durable before it is recorded.
-func (s *Store) PutBlock(id, data []byte, now time.Time) error {
-	if sum := sha256.Sum256(data); !bytes.Equal(sum[:], id) || len(data) > MaxBlockSize {
-		return errors.New("encrypted block does not match its ID")
+// recordedBlock returns the size of a block that is recorded, and not as
+// damaged.
+func recordedBlock(q interface {
+	QueryRow(string, ...any) *sql.Row
+}, id []byte) (size int, ok bool, err error) {
+	err = q.QueryRow(`SELECT size FROM blocks WHERE id=?1 AND NOT EXISTS (SELECT 1 FROM damaged WHERE id=?1)`, id).Scan(&size)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
 	}
-	if ok, err := s.HasBlock(id); err != nil || ok {
-		return err
-	}
-	final := blockPath(id)
-	tmp := path.Join("tmp", hex.EncodeToString(id))
-	f, err := s.fs.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
-	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	if err := s.fs.MkdirAll(path.Dir(final), 0o700); err != nil {
-		return err
-	}
-	if err := s.fs.Rename(tmp, final); err != nil {
-		return err
-	}
-	if err := s.fs.SyncDir(path.Dir(final)); err != nil {
-		return err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, err = s.db.Exec(`INSERT OR IGNORE INTO blocks(id, size, unref_at) VALUES (?,?,?)`, id, len(data), now.Unix())
-	return err
+	return size, err == nil, err
 }
 
-// ReadBlock returns a stored block, checked against its ID.
+// hasFile reports whether the file of a block is on the disk, with its size.
+func (s *Store) hasFile(id []byte, size int) (bool, error) {
+	st, err := s.fs.Lstat(blockPath(id))
+	if fsys.IsNotExist(err) {
+		return false, nil
+	}
+	return err == nil && st.Mode().IsRegular() && st.Size() == int64(size), err
+}
+
+// ReadBlock returns a stored block, checked against its ID. One that is gone
+// or altered is recorded as damaged: Damaged lists it until it is stored
+// again.
 func (s *Store) ReadBlock(id []byte) ([]byte, error) {
-	if ok, err := s.HasBlock(id); err != nil || !ok {
+	var size int
+	err := s.db.QueryRow(`SELECT size FROM blocks WHERE id=?`, id).Scan(&size)
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errBlockMissing
 	}
-	f, err := s.fs.Open(blockPath(id))
-	if err != nil {
-		return nil, errBlockMissing
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, MaxBlockSize+1))
 	if err != nil {
 		return nil, err
 	}
-	if sum := sha256.Sum256(data); verifyStoredBlocks && !bytes.Equal(sum[:], id) {
-		return nil, ErrCorruptBlock
+	data, err := s.readBlockFile(id)
+	switch {
+	case err == nil && (isBlock(data, id) || !verifyStoredBlocks):
+		return data, nil
+	case err != nil && !errors.Is(err, fs.ErrNotExist):
+		return nil, err // the disk does not answer: this says nothing of the block
 	}
-	return data, nil
+	if damaged, err := s.markDamaged(id, size); err != nil {
+		return nil, err
+	} else if !damaged {
+		return nil, errBlockMissing
+	}
+	return nil, ErrCorruptBlock
+}
+
+func isBlock(data, id []byte) bool {
+	sum := sha256.Sum256(data)
+	return bytes.Equal(sum[:], id)
+}
+
+func (s *Store) readBlockFile(id []byte) ([]byte, error) {
+	f, err := s.fs.Open(blockPath(id))
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, MaxBlockSize+1))
+}
+
+// markDamaged records a block as damaged, unless it was forgotten or stored
+// again since it was read.
+func (s *Store) markDamaged(id []byte, size int) (bool, error) {
+	s.files.Lock()
+	defer s.files.Unlock()
+	if data, err := s.readBlockFile(id); err == nil && isBlock(data, id) {
+		return false, nil
+	}
+	var damaged bool
+	err := s.update(func(tx *sql.Tx) error {
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM blocks WHERE id=?)`, id).Scan(&damaged); err != nil || !damaged {
+			return err
+		}
+		_, err := tx.Exec(`INSERT OR IGNORE INTO damaged(id, size) VALUES (?,?)`, id, size)
+		return err
+	})
+	return damaged, err
+}
+
+// BlockRef is an encrypted block and its size.
+type BlockRef struct {
+	ID   []byte
+	Size uint32
+}
+
+// Damaged lists the blocks an entry needs and the disk lost or altered.
+func (s *Store) Damaged() ([]BlockRef, error) {
+	rows, err := s.db.Query(`SELECT id, size FROM damaged WHERE EXISTS (SELECT 1 FROM refs WHERE refs.id=damaged.id) ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []BlockRef
+	for rows.Next() {
+		var b BlockRef
+		if err := rows.Scan(&b.ID, &b.Size); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
 }
 
 // verifyStoredBlocks is false only in the malicious node built for the
@@ -603,150 +815,305 @@ var verifyStoredBlocks = true
 
 var errBlockMissing = errors.New("block not stored here")
 
-// ErrCorruptBlock: a stored block no longer matches its ID (disk fault, or
-// an edit by hand). It is never served.
+// ErrCorruptBlock: a stored block is gone or no longer matches its ID (disk
+// fault, or an edit by hand). It is never served.
 var ErrCorruptBlock = errors.New("stored block is corrupt")
 
-// Commit makes a remote entry the kept entry of its file ID. Every block
-// must be stored already.
-func (s *Store) Commit(sf *pb.SealedFile, env *pb.Envelope, now time.Time) (uint64, error) {
-	var seq uint64
+// ErrStorage: the node's own disk refuses a block (full, read-only).
+var ErrStorage = errors.New("cannot store")
+
+var (
+	errNotNewer   = errors.New("entry is not newer than the kept one")
+	errRetiredKey = errors.New("sealed with a retired folder key")
+)
+
+// PurgeRefused is why a purge request was refused: nothing was deleted.
+type PurgeRefused string
+
+func (r PurgeRefused) Error() string { return "purge refused: " + string(r) }
+
+// Purge forgets the entries sealed with the keys a trusted device names, and
+// their blocks; those keys are retired (docs/CRYPTO.md §6.6). Only that
+// device could check that each of these entries exists under its current
+// key; what can be checked without the keys is, and one doubt is enough to
+// refuse it all (PurgeRefused). It returns the number of entries removed.
+func (s *Store) Purge(p *pb.VaultPurge) (int, error) {
+	s.purging.Lock()
+	defer s.purging.Unlock()
+	var forget [][]byte
+	if err := s.update(func(tx *sql.Tx) (err error) {
+		forget, err = s.purgeable(tx, p)
+		return err
+	}); err != nil || len(forget) == 0 {
+		return 0, err
+	}
+	if ok, err := s.checkBlocks(p.KeepKeyId); err != nil {
+		return 0, err
+	} else if !ok {
+		return 0, PurgeRefused("the disk lost blocks of the entries to keep")
+	}
+	removed := 0
 	err := s.update(func(tx *sql.Tx) error {
-		local, err := localVersion(tx, env.FileId)
+		removed = 0
+		forget, err := s.purgeable(tx, p) // entries may have come meanwhile
 		if err != nil {
 			return err
 		}
-		if !newer(env.Version, local) {
-			return errors.New("entry is not newer than the kept one")
-		}
-		for _, b := range env.Blocks {
-			var n int
-			if err := tx.QueryRow(`SELECT COUNT(*) FROM blocks WHERE id=?`, b.Id).Scan(&n); err != nil {
+		for _, key := range forget {
+			n, err := purgeKey(tx, key)
+			if err != nil {
 				return err
 			}
-			if n == 0 {
-				return errBlockMissing
-			}
+			removed += n
 		}
-		old, err := fileIDs(tx, `SELECT id FROM refs WHERE file_id=?`, env.FileId)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`DELETE FROM refs WHERE file_id=?`, env.FileId); err != nil {
-			return err
-		}
-		for _, b := range env.Blocks {
-			if _, err := tx.Exec(`INSERT OR IGNORE INTO refs(id, file_id) VALUES (?,?)`, b.Id, env.FileId); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(`UPDATE blocks SET unref_at=NULL WHERE id=?`, b.Id); err != nil {
-				return err
-			}
-		}
-		for _, id := range old {
-			if _, err := tx.Exec(`UPDATE blocks SET unref_at=? WHERE id=? AND NOT EXISTS (SELECT 1 FROM refs WHERE refs.id=blocks.id)`,
-				now.Unix(), id); err != nil {
-				return err
-			}
-		}
-		seq = s.seq + 1
-		if _, err := tx.Exec(`INSERT INTO entries(file_id, sequence, key_id, generation, version, deleted, envelope, sealed)
-			VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(file_id) DO UPDATE SET sequence=excluded.sequence, key_id=excluded.key_id,
-			generation=excluded.generation, version=excluded.version, deleted=excluded.deleted,
-			envelope=excluded.envelope, sealed=excluded.sealed`,
-			env.FileId, int64(seq), env.KeyId, env.Generation, vectorBytes(env.Version), env.Deleted, sf.Envelope, sf.Sealed); err != nil {
-			return err
-		}
-		return refreshNeed(tx, env.FileId)
+		// Every block without a use goes: nothing says which key they were
+		// encrypted with, and the ones of a retired key must not stay
+		// readable.
+		return forgetBlocks(tx, "")
 	})
 	if err != nil {
 		return 0, err
 	}
-	s.mu.Lock()
-	s.seq = max(s.seq, seq)
-	s.mu.Unlock()
-	return seq, nil
+	// What the disk does not delete now is tried again by GC.
+	s.deleteForgotten()
+	return removed, nil
 }
 
-// Purge forgets every entry sealed with another key than keep, of
-// generation gen or below, and their blocks; those keys are retired and gen
-// becomes the lowest accepted generation (docs/CRYPTO.md §6.6). It returns
-// the number of entries removed.
-func (s *Store) Purge(keep []byte, gen uint32) (int, error) {
-	if len(keep) != KeyIDSize || gen == 0 {
-		return 0, errors.New("invalid purge request")
-	}
-	var removed int
-	var blocks [][]byte
-	err := s.update(func(tx *sql.Tx) error {
-		removed, blocks = 0, nil
-		cond := `key_id != ? AND generation <= ?`
-		keys, err := fileIDs(tx, `SELECT DISTINCT key_id FROM entries WHERE `+cond+
-			` UNION SELECT DISTINCT key_id FROM remote WHERE `+cond, keep, gen, keep, gen)
+// checkBlocks looks for the file of each block of the entries sealed with a
+// key, and records as damaged the ones the disk lost.
+func (s *Store) checkBlocks(key []byte) (all bool, err error) {
+	all = true
+	for after := []byte{}; ; {
+		// In the order of the blocks, whatever the statistics say: each page
+		// starts where the last one ended.
+		rows, err := s.db.Query(`SELECT DISTINCT b.id FROM blocks b CROSS JOIN refs r ON r.id=b.id CROSS JOIN entries e ON e.file_id=r.file_id
+			WHERE b.id > ? AND e.key_id=? ORDER BY b.id LIMIT 1000`, after, key)
 		if err != nil {
-			return err
+			return false, err
 		}
-		for _, k := range keys {
-			if _, err := tx.Exec(`INSERT OR IGNORE INTO retired(key_id) VALUES (?)`, k); err != nil {
-				return err
-			}
-		}
-		ids, err := fileIDs(tx, `SELECT file_id FROM entries WHERE `+cond, keep, gen)
-		if err != nil {
-			return err
-		}
-		remoteIDs, err := fileIDs(tx, `SELECT file_id FROM remote WHERE `+cond, keep, gen)
-		if err != nil {
-			return err
+		ids, err := blobs(rows)
+		if err != nil || len(ids) == 0 {
+			return all, err
 		}
 		for _, id := range ids {
-			if _, err := tx.Exec(`DELETE FROM refs WHERE file_id=?`, id); err != nil {
-				return err
+			ok, err := s.HasBlock(id)
+			if err != nil {
+				return false, err
 			}
+			all = all && ok
+			after = id
 		}
-		res, err := tx.Exec(`DELETE FROM entries WHERE `+cond, keep, gen)
+	}
+}
+
+// purgeable checks a purge request and returns the keys to forget, the ones
+// already retired left out.
+func (s *Store) purgeable(tx *sql.Tx, p *pb.VaultPurge) ([][]byte, error) {
+	switch {
+	case len(p.KeepKeyId) != KeyIDSize || p.Generation == 0:
+		return nil, PurgeRefused("no key to keep")
+	case len(p.ForgetKeyIds) == 0:
+		return nil, PurgeRefused("the device does not say which keys to forget")
+	case !bytes.Equal(p.IndexId, s.IndexID()):
+		return nil, PurgeRefused("the device read another index")
+	case p.MaxSequence > s.Sequence():
+		return nil, PurgeRefused("the device read entries this store no longer has")
+	}
+	if retired, err := isRetired(tx, p.KeepKeyId); err != nil {
+		return nil, err
+	} else if retired {
+		return nil, PurgeRefused("the key to keep is retired")
+	}
+	keep, err := keyUse(tx, p.KeepKeyId)
+	if err != nil {
+		return nil, err
+	}
+	if keep.entries == 0 || keep.generation != p.Generation {
+		return nil, PurgeRefused("no entry is sealed with the key to keep")
+	}
+	var forget [][]byte
+	for _, id := range p.ForgetKeyIds {
+		if len(id) != KeyIDSize || bytes.Equal(id, p.KeepKeyId) {
+			return nil, PurgeRefused("invalid key to forget")
+		}
+		if retired, err := isRetired(tx, id); err != nil {
+			return nil, err
+		} else if retired {
+			continue // a request sent twice
+		}
+		use, err := keyUse(tx, id)
 		if err != nil {
+			return nil, err
+		}
+		switch {
+		case use.generation > p.Generation:
+			return nil, PurgeRefused("a key to forget is more recent than the key to keep")
+		case use.last > p.MaxSequence:
+			return nil, PurgeRefused("a key to forget sealed an entry the device has not read")
+		case use.entries > keep.entries:
+			// Each path under the old key has its own entry under the new
+			// one: there cannot be fewer of them.
+			return nil, PurgeRefused("the key to keep seals fewer entries than a key to forget")
+		}
+		forget = append(forget, id)
+	}
+	return forget, nil
+}
+
+// usage is what a key seals in the store.
+type usage struct {
+	entries    int
+	generation uint32 // the highest one
+	last       uint64 // the highest sequence number
+}
+
+func keyUse(tx *sql.Tx, id []byte) (usage, error) {
+	var u usage
+	var gen, last sql.NullInt64
+	err := tx.QueryRow(`SELECT COUNT(*), MAX(generation), MAX(sequence) FROM entries WHERE key_id=?`, id).Scan(&u.entries, &gen, &last)
+	u.generation, u.last = uint32(gen.Int64), uint64(last.Int64)
+	return u, err
+}
+
+// purgeKey retires a key and removes its entries, adopted or not.
+func purgeKey(tx *sql.Tx, key []byte) (removed int, err error) {
+	ids, err := fileIDs(tx, `SELECT file_id FROM entries WHERE key_id=?1 UNION SELECT file_id FROM remote WHERE key_id=?1`, key)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(`DELETE FROM refs WHERE file_id IN (SELECT file_id FROM entries WHERE key_id=?)`, key); err != nil {
+		return 0, err
+	}
+	res, err := tx.Exec(`DELETE FROM entries WHERE key_id=?`, key)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(`DELETE FROM remote WHERE key_id=?`, key); err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO retired(key_id) VALUES (?)`, key); err != nil {
+		return 0, err
+	}
+	for _, id := range ids {
+		if err := refreshNeed(tx, id); err != nil {
+			return 0, err
+		}
+	}
+	return int(n), nil
+}
+
+// forgetBlocks forgets the blocks that no entry uses, and among them only
+// those that meet a condition, if there is one. Those already fetched for an
+// entry not adopted yet are in use. Their files are left to deleteForgotten:
+// a node that stops before the end does not lose track of them.
+func forgetBlocks(tx *sql.Tx, condition string, args ...any) error {
+	// Those stored again since: from here on, a block both recorded and
+	// doomed is one to forget now.
+	if _, err := tx.Exec(`DELETE FROM doomed WHERE EXISTS (SELECT 1 FROM blocks WHERE blocks.id=doomed.id)`); err != nil {
+		return err
+	}
+	res, err := tx.Exec(`INSERT INTO doomed(id) SELECT id FROM blocks
+		WHERE NOT EXISTS (SELECT 1 FROM refs WHERE refs.id=blocks.id)`+condition, args...)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return err
+	}
+	spare, err := tx.Prepare(`DELETE FROM doomed WHERE id=?1 AND EXISTS (SELECT 1 FROM blocks WHERE id=?1)`)
+	if err != nil {
+		return err
+	}
+	defer spare.Close()
+	rows, err := tx.Query(`SELECT envelope FROM remote WHERE file_id IN (SELECT file_id FROM need)`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var b sql.RawBytes
+		env := &pb.Envelope{}
+		if err := rows.Scan(&b); err != nil {
 			return err
 		}
-		n, _ := res.RowsAffected()
-		removed = int(n)
-		if _, err := tx.Exec(`DELETE FROM remote WHERE `+cond, keep, gen); err != nil {
+		if err := proto.Unmarshal(b, env); err != nil {
 			return err
 		}
-		floor, err := floorOf(tx)
-		if err != nil {
-			return err
-		}
-		if gen > floor {
-			fb := []byte{byte(gen >> 24), byte(gen >> 16), byte(gen >> 8), byte(gen)}
-			if _, err := tx.Exec(`UPDATE meta SET value=? WHERE key='floor'`, fb); err != nil {
+		for _, b := range env.Blocks {
+			if _, err := spare.Exec(b.Id); err != nil {
 				return err
 			}
 		}
-		for _, id := range append(ids, remoteIDs...) {
-			if err := refreshNeed(tx, id); err != nil {
-				return err
-			}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM blocks WHERE id IN (SELECT id FROM doomed)`); err != nil {
+		return err
+	}
+	_, err = tx.Exec(`DELETE FROM damaged WHERE id IN (SELECT id FROM doomed)`)
+	return err
+}
+
+// deleteForgotten deletes the files of the blocks that were forgotten, and
+// returns how many it had to.
+func (s *Store) deleteForgotten() (deleted int, err error) {
+	for after := []byte{}; ; {
+		n, last, batchErr := s.deleteSome(after)
+		deleted, err = deleted+n, cmp.Or(err, batchErr)
+		if last == nil {
+			return deleted, err
 		}
-		// Blocks no entry references any more are readable with the
-		// retired key: they go now, not after the retention.
-		if blocks, err = fileIDs(tx, `SELECT id FROM blocks WHERE NOT EXISTS (SELECT 1 FROM refs WHERE refs.id=blocks.id)`); err != nil {
-			return err
+		after = last
+	}
+}
+
+// deleteSome is deleteForgotten for a batch of blocks after an ID, in their
+// order: they share a few directories. A file that cannot be deleted does not
+// keep the others. last is nil when there was none left.
+func (s *Store) deleteSome(after []byte) (deleted int, last []byte, failed error) {
+	s.files.Lock()
+	defer s.files.Unlock()
+	rows, err := s.db.Query(`SELECT id FROM doomed WHERE id > ? AND NOT EXISTS (SELECT 1 FROM blocks WHERE blocks.id=doomed.id)
+		ORDER BY id LIMIT 1000`, after)
+	if err != nil {
+		return 0, nil, err
+	}
+	ids, err := blobs(rows)
+	if err != nil || len(ids) == 0 {
+		return 0, nil, err
+	}
+	var gone [][]byte
+	dirs := map[string]bool{}
+	for _, id := range ids {
+		if err := s.fs.Remove(blockPath(id)); err != nil && !fsys.IsNotExist(err) {
+			failed = cmp.Or(failed, err)
+			continue
 		}
-		for _, b := range blocks {
-			if _, err := tx.Exec(`DELETE FROM blocks WHERE id=?`, b); err != nil {
+		dirs[path.Dir(blockPath(id))] = true
+		gone = append(gone, id)
+	}
+	for dir := range dirs {
+		if err := s.fs.SyncDir(dir); err != nil && !fsys.IsNotExist(err) {
+			return 0, nil, err
+		}
+	}
+	err = s.update(func(tx *sql.Tx) error {
+		for _, id := range gone {
+			if _, err := tx.Exec(`DELETE FROM doomed WHERE id=?`, id); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
-	for _, b := range blocks {
-		s.fs.Remove(blockPath(b))
-	}
-	return removed, nil
+	return len(gone), ids[len(ids)-1], failed
 }
 
 // HoldsKey reports whether an entry sealed with this key is stored: a
@@ -759,6 +1126,15 @@ func (s *Store) HoldsKey(keyID []byte) (bool, error) {
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// OnlyFrom reports whether dev is the only device that announces entries sealed
+// with this key.
+func (s *Store) OnlyFrom(dev identity.DeviceID, keyID []byte) (bool, error) {
+	var its, others bool
+	err := s.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM remote WHERE key_id=?1 AND device=?2), EXISTS (SELECT 1 FROM remote WHERE key_id=?1 AND device<>?2)`,
+		keyID, dev[:]).Scan(&its, &others)
+	return its && !others, err
 }
 
 // Retired lists the retired key IDs.
@@ -779,48 +1155,61 @@ func (s *Store) Retired() ([][]byte, error) {
 	return out, rows.Err()
 }
 
-// GC deletes the blocks no entry has referenced for retention, and removes
-// stale temporary files. It returns the number of blocks deleted.
+// storeClock is part of the date in blocks.unref_at of a block that a collection
+// has found unused: the rest is the time it was then by the clock of the store
+// (index.Clock). A smaller number is the clock of the computer when the block
+// was stored or lost its last use, which may be wrong: it only says that no
+// collection has seen the block unused since. An earlier version, which reads
+// all of them as such dates, deletes none of those.
+const storeClock = 1 << 40
+
+// GC deletes the blocks no entry has referenced for retention, the files that
+// a purge or an earlier GC left behind, and stale temporary files. It returns
+// the number of blocks deleted.
 func (s *Store) GC(now time.Time, retention time.Duration) (int, error) {
-	var gone [][]byte
 	err := s.update(func(tx *sql.Tx) error {
-		if _, err := tx.Exec(`UPDATE blocks SET unref_at=? WHERE unref_at IS NULL AND NOT EXISTS (SELECT 1 FROM refs WHERE refs.id=blocks.id)`,
-			now.Unix()); err != nil {
-			return err
-		}
-		var err error
-		gone, err = fileIDs(tx, `SELECT id FROM blocks WHERE unref_at IS NOT NULL AND unref_at < ?
-			AND NOT EXISTS (SELECT 1 FROM refs WHERE refs.id=blocks.id)`, now.Add(-retention).Unix())
+		clock, err := index.ReadClock(tx, now)
 		if err != nil {
 			return err
 		}
-		for _, b := range gone {
-			if _, err := tx.Exec(`DELETE FROM blocks WHERE id=?`, b); err != nil {
-				return err
-			}
+		if err := clock.Save(tx); err != nil {
+			return err
 		}
-		return nil
+		earliest, latest := clock.Found(retention)
+		if _, err := tx.Exec(`UPDATE blocks SET unref_at = ?1 + min(max(coalesce(unref_at, ?3), ?2), ?3)
+			WHERE coalesce(unref_at, 0) < ?1 AND NOT EXISTS (SELECT 1 FROM refs WHERE refs.id=blocks.id)`,
+			storeClock, earliest, latest); err != nil {
+			return err
+		}
+		return forgetBlocks(tx, ` AND unref_at <= ?`, storeClock+clock.Now-int64(retention/time.Second))
 	})
 	if err != nil {
 		return 0, err
 	}
-	for _, b := range gone {
-		s.fs.Remove(blockPath(b))
-	}
-	if entries, err := s.fs.ReadDir("tmp"); err == nil {
-		for _, e := range entries {
-			if now.Sub(e.ModTime()) > time.Hour {
-				s.fs.Remove(path.Join("tmp", e.Name()))
-			}
-		}
-	}
-	return len(gone), nil
+	n, err := s.deleteForgotten()
+	s.sweepTemporary()
+	return n, err
 }
 
-// Counts summarizes a store.
+// sweepTemporary deletes the temporary files that a stop left behind: nothing
+// is being written while files is held.
+func (s *Store) sweepTemporary() {
+	s.files.Lock()
+	defer s.files.Unlock()
+	entries, err := s.fs.ReadDir("tmp")
+	if err != nil || s.staged.Load() > 0 {
+		return // the next collection tries again
+	}
+	for _, e := range entries {
+		s.fs.Remove(path.Join("tmp", e.Name()))
+	}
+}
+
+// Counts summarizes a store. Damaged: blocks in use that the disk lost or
+// altered.
 type Counts struct {
-	Entries, Deleted, Blocks, Needed int
-	Bytes, NeededBytes               int64
+	Entries, Deleted, Blocks, Needed, Damaged int
+	Bytes, NeededBytes                        int64
 }
 
 // HasNeeds reports whether an entry is needed.
@@ -848,5 +1237,6 @@ func (s *Store) Counts() (Counts, error) {
 		return c, err
 	}
 	c.NeededBytes = needBytes.Int64
-	return c, nil
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM damaged WHERE EXISTS (SELECT 1 FROM refs WHERE refs.id=damaged.id)`).Scan(&c.Damaged)
+	return c, err
 }

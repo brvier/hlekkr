@@ -3,10 +3,12 @@ package node
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -101,12 +103,17 @@ func TestPairingBothDirections(t *testing.T) {
 		t.Fatal("untrusted device got a folder key")
 	}
 
-	// The untrusted device cannot revoke anyone: its revocation is
-	// ignored and reported.
+	// The untrusted device cannot revoke anyone: it says so, and a
+	// revocation that it signs nevertheless is ignored and reported.
 	waitFor(t, "gamma connected to alpha", 10*time.Second, func() bool { return c.Model().Connected(a.ID()) })
-	if err := c.RevokePeer(b.ID()); err != nil {
+	if err := c.RevokePeer(b.ID()); err == nil || !c.Model().IsKnown(b.ID()) {
+		t.Fatalf("an untrusted device removed another one: %v", err)
+	}
+	forged, err := pairing.Revoke(c.id, b.ID(), time.Now(), nil)
+	if err != nil {
 		t.Fatal(err)
 	}
+	c.relay(forged, identity.DeviceID{})
 	waitFor(t, "untrusted statement reported on alpha", 10*time.Second, func() bool { return hasProblem(a, "untrusted-statement") })
 	if !a.Model().IsKnown(b.ID()) {
 		t.Fatal("revocation by an untrusted device applied")
@@ -116,9 +123,7 @@ func TestPairingBothDirections(t *testing.T) {
 	}
 	// The same statement relayed again (each new connection carries it)
 	// stays quiet once reported.
-	if st := c.group.Statements(); len(st) > 0 {
-		a.handleStatements(c.ID(), st)
-	}
+	a.handleStatements(c.ID(), append(c.group.Statements(), forged.Signed))
 	if hasProblem(a, "untrusted-statement") {
 		t.Fatal("dismissed statement reported again")
 	}
@@ -316,6 +321,7 @@ func TestAcceptPeerRejectsRevokedKnownDevice(t *testing.T) {
 	if !a.group.Revoked(b.ID()) {
 		t.Fatal("test peer was not marked revoked")
 	}
+	a.letHear(b.ID()) // the only call that is let in, to hear it
 	if err := a.acceptPeer(transport.Peer{ID: b.ID(), Name: b.Name()}); err == nil {
 		t.Fatal("a known peer marked revoked was accepted")
 	}
@@ -330,18 +336,41 @@ func TestRevokedPeerCannotConnect(t *testing.T) {
 	}
 	a.group.Record(st)
 
-	raw, err := net.Dial("tcp", a.ListenAddrs()[0])
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	connect := func() (*transport.Conn, error) {
+		raw, err := net.Dial("tcp", a.ListenAddrs()[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { raw.Close() })
+		return transport.Connect(ctx, raw, transport.Options{Identity: b.id, Name: b.Name()}, a.ID())
+	}
+	// The configuration still has it: it is told that it was removed, and gets
+	// no session.
+	c, err := connect()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer raw.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	c, err := transport.Connect(ctx, raw, transport.Options{Identity: b.id, Name: b.Name()}, a.ID())
-	if c != nil {
-		c.Close()
+	defer c.Close()
+	var got []string
+	for closed := false; !closed; {
+		m, err := c.ReadMessage()
+		if err != nil {
+			t.Fatalf("after %q: %v", got, err)
+		}
+		got, closed = append(got, fmt.Sprintf("%T", m.Body)), m.GetClose() != nil
 	}
-	if !errors.Is(err, transport.ErrRejected) {
+	if want := []string{"*pb.Message_DeviceRevoke", "*pb.Message_Close"}; !slices.Equal(got, want) {
+		t.Fatalf("a revoked peer gets %q, want %q", got, want)
+	}
+	if a.session(b.ID()) != nil || a.Model().Connected(b.ID()) {
+		t.Fatal("a revoked peer has a session")
+	}
+	if c, err := connect(); !errors.Is(err, transport.ErrRejected) {
+		if c != nil {
+			c.Close()
+		}
 		t.Fatalf("revoked peer connection error = %v, want transport.ErrRejected", err)
 	}
 }
@@ -381,7 +410,7 @@ func TestBatchEffectsAfterFixedPoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	n.group.Record(st)
-	n.dropRevoked()
+	n.followRegistry()
 	if n.Model().IsKnown(b.ID()) {
 		t.Fatal("a device the registry holds revoked stays in the configuration")
 	}
@@ -401,22 +430,32 @@ func TestPairingSessionsBounded(t *testing.T) {
 		t.Fatal(err)
 	}
 	p, _ := pairing.Parse(offer.Payload)
-	stranger := func() *transport.Conn {
+	// The strangers come together: each one is let in for 5 s only.
+	strangers := func(count int) []*transport.Conn {
 		t.Helper()
-		id, err := identity.Generate()
-		if err != nil {
+		conns, errs := make([]*transport.Conn, count), make([]error, count)
+		var wg sync.WaitGroup
+		for i := range count {
+			id, err := identity.Generate()
+			if err != nil {
+				t.Fatal(err)
+			}
+			wg.Go(func() {
+				raw, err := net.Dial("tcp", a.ListenAddrs()[0])
+				if err == nil {
+					conns[i], err = transport.Connect(ctx, raw, transport.Options{Identity: id, Name: "stranger"}, a.ID())
+				}
+				errs[i] = err
+			})
+		}
+		wg.Wait()
+		if err := errors.Join(errs...); err != nil {
 			t.Fatal(err)
 		}
-		raw, err := net.Dial("tcp", a.ListenAddrs()[0])
-		if err != nil {
-			t.Fatal(err)
+		for _, c := range conns {
+			t.Cleanup(func() { c.Close() })
 		}
-		c, err := transport.Connect(ctx, raw, transport.Options{Identity: id, Name: "stranger"}, a.ID())
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { c.Close() })
-		return c
+		return conns
 	}
 	closed := func(c *transport.Conn, within time.Duration) bool {
 		c.SetReadDeadline(time.Now().Add(within))
@@ -429,16 +468,35 @@ func TestPairingSessionsBounded(t *testing.T) {
 		defer a.mu.Unlock()
 		return len(a.pairWaiting)
 	}
+	// With one more, the one that waited longest gives way, the others stay.
+	// Tried again when the machine was so slow that they had to leave anyway.
 	var held []*transport.Conn
-	for i := range maxPairSessions {
-		held = append(held, stranger())
-		waitFor(t, "pairing session open", 10*time.Second, func() bool { return waiting() == i+1 })
-	}
-	// One more: the one that waited longest gives way, the others stay.
-	held = append(held, stranger())
-	if !closed(held[0], 5*time.Second) || waiting() != maxPairSessions {
-		t.Fatalf("a further session did not push the oldest out: %d waiting", waiting())
-	}
+	waitFor(t, "one more than every pairing session", 3*time.Minute, func() bool {
+		start := time.Now()
+		inTime := func() bool { return time.Since(start) < pairRequestTimeout }
+		reach := func(count int) {
+			for waiting() != count && inTime() {
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+		held = strangers(1)
+		reach(1)
+		held = append(held, strangers(maxPairSessions-1)...)
+		reach(maxPairSessions)
+		held = append(held, strangers(1)...)
+		pushed, left := closed(held[0], pairRequestTimeout), waiting()
+		if inTime() {
+			if !pushed || left != maxPairSessions {
+				t.Fatalf("a further session did not push the oldest out: %d waiting", left)
+			}
+			return true
+		}
+		for _, c := range held {
+			c.Close()
+		}
+		waitFor(t, "no pairing session open", time.Minute, func() bool { return waiting() == 0 })
+		return false
+	})
 	// A request larger than a group description: the session ends, and the
 	// right token inside it is not used up.
 	big := &pb.PairRequest{Token: p.Token, DeviceName: "stranger", Addresses: []string{string(make([]byte, maxPairRequest))}}

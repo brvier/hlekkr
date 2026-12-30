@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -75,6 +76,21 @@ func (p Payload) Marshal() (string, error) {
 		return "", err
 	}
 	return p.encode(), nil
+}
+
+// Fit returns the payload with what it can hold: at most maxAddresses of
+// each list, the first ones, in maxPayloadLen. The hubs, tried last, are left
+// out first. A device with many addresses can thus always show a code.
+func (p Payload) Fit() Payload {
+	p.Addresses = p.Addresses[:min(len(p.Addresses), maxAddresses)]
+	p.Hubs = p.Hubs[:min(len(p.Hubs), maxAddresses)]
+	for len(p.encode()) > maxPayloadLen && len(p.Hubs) > 0 {
+		p.Hubs = p.Hubs[:len(p.Hubs)-1]
+	}
+	for len(p.encode()) > maxPayloadLen && len(p.Addresses) > 0 {
+		p.Addresses = p.Addresses[:len(p.Addresses)-1]
+	}
+	return p
 }
 
 // ErrPayload is returned for any malformed payload.
@@ -174,9 +190,15 @@ func parseAddresses(values []string) ([]string, error) {
 	return out, nil
 }
 
-// ValidAddress checks a "host:port" address. The port must be numeric and
-// usable, and the address must not contain the payload's list separator or
-// whitespace/control characters that could make its round trip ambiguous.
+// servicePort is the form of a port given by the name of its service.
+var servicePort = regexp.MustCompile(`^[0-9A-Za-z_-]*[A-Za-z][0-9A-Za-z_-]*$`)
+
+// ValidAddress checks a "host:port" address. The port must be a usable number
+// or the name of a service ("https"), looked up by the device that dials it:
+// whether the name exists depends on the device, and a signed statement has to
+// be valid on all of them. The address must not contain the payload's list
+// separator or whitespace/control characters that could make its round trip
+// ambiguous.
 func ValidAddress(a string) error {
 	if len(a) > maxAddressLen {
 		return fmt.Errorf("address too long")
@@ -190,10 +212,8 @@ func ValidAddress(a string) error {
 	if err != nil || host == "" || port == "" {
 		return fmt.Errorf("address %q: expected host:port", a)
 	}
-	for _, r := range port {
-		if r < '0' || r > '9' {
-			return fmt.Errorf("address %q: port is not numeric", a)
-		}
+	if servicePort.MatchString(port) {
+		return nil
 	}
 	n, err := strconv.ParseUint(port, 10, 16)
 	if err != nil || n == 0 {

@@ -2,6 +2,7 @@ package discovery
 
 import (
 	"context"
+	"net"
 	"strings"
 	"sync"
 	"testing"
@@ -134,6 +135,37 @@ func TestTwoServices(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatal("device not found within 10s")
+}
+
+// TestQueryOnAnotherNetwork: a device that is on another network since the last
+// round asks for the others there, without waiting for the next round.
+func TestQueryOnAnotherNetwork(t *testing.T) {
+	s := New(Config{Self: newID(t), Interval: time.Hour})
+	listed := make(chan struct{}, 10)
+	s.interfaces = func() []net.Interface {
+		listed <- struct{}{}
+		return nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	ended := make(chan error, 1)
+	go func() { ended <- s.Run(ctx) }()
+	for range 3 { // the rounds of the start
+		select {
+		case <-listed:
+		case err := <-ended:
+			t.Skip("multicast sockets unavailable: ", err)
+		case <-time.After(30 * time.Second):
+			t.Fatal("the interfaces are not listed for each round")
+		}
+	}
+	s.Query()
+	select {
+	case <-listed:
+	case <-time.After(30 * time.Second):
+		t.Error("the query goes to the interfaces of the start")
+	}
+	cancel()
+	<-ended
 }
 
 func FuzzParsePacket(f *testing.F) {

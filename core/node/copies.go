@@ -2,10 +2,8 @@ package node
 
 import (
 	"bytes"
-	"slices"
 	"time"
 
-	"hlekkr/core/engine"
 	"hlekkr/core/identity"
 	"hlekkr/core/index"
 	"hlekkr/core/model"
@@ -71,6 +69,38 @@ func holds(local, remote *pb.FileInfo) bool {
 	return true
 }
 
+// taker is a device that takes the changes made here.
+type taker struct {
+	id identity.DeviceID
+	// receiveOnly: it keeps those it makes to itself.
+	receiveOnly bool
+}
+
+// takes reports whether the device takes a local file, by what it said of it:
+// not if it has it, nor if it replaced or deleted it since, nor if it excludes
+// it. One that changed it in a receive-only folder keeps that until this
+// device changes the file again.
+func (t taker) takes(e index.LocalRemotes) bool {
+	for _, r := range e.Remotes {
+		if r.Device != t.id {
+			continue
+		}
+		theirs := r.File
+		c := index.Compare(theirs.Version, e.Local.Version)
+		switch {
+		case c == index.Greater:
+			return false
+		case theirs.Invalid && theirs.Deleted && len(theirs.GetVersion().GetCounters()) == 0:
+			return true // it has nothing there, and does not exclude it any more
+		case theirs.Invalid:
+			return t.receiveOnly && c != index.Equal
+		case c == index.Equal:
+			return !holds(e.Local, theirs)
+		}
+	}
+	return true
+}
+
 // copiesOf builds the copies of a live local file among the folder's
 // devices; ok is false for directories and deletions.
 func copiesOf(e index.LocalRemotes, devices map[identity.DeviceID]model.Trust) (FileCopies, bool) {
@@ -94,19 +124,36 @@ func copiesOf(e index.LocalRemotes, devices map[identity.DeviceID]model.Trust) (
 	return fc, true
 }
 
-// folderDevices maps the devices a folder is shared with to their trust.
-func (n *Node) folderDevices(r *runner) map[identity.DeviceID]model.Trust {
-	out := map[identity.DeviceID]model.Trust{}
+// devicesOf lists the known devices a folder is shared with.
+func (n *Node) devicesOf(r *runner) (out []model.Device) {
 	for _, s := range r.cfg.Devices {
-		id, err := identity.ParseDeviceID(s)
-		if err != nil {
-			continue
-		}
-		if d, ok := n.model.Device(id); ok {
-			out[id] = d.Trust
+		if d, ok := n.deviceByString(s); ok {
+			out = append(out, d)
 		}
 	}
 	return out
+}
+
+// folderDevices maps the devices that keep copies of a folder to their trust:
+// those it is shared with, but the ones that no longer have it, or have it in
+// a form that nothing is exchanged with.
+func (n *Node) folderDevices(r *runner) map[identity.DeviceID]model.Trust {
+	out := map[identity.DeviceID]model.Trust{}
+	for _, d := range n.devicesOf(r) {
+		if n.share(r, d.ID).Keeps() {
+			out[d.ID] = d.Trust
+		}
+	}
+	return out
+}
+
+// share returns what a device last said of a folder.
+func (n *Node) share(r *runner, d identity.DeviceID) model.Share {
+	s, err := n.model.Share(r.cfg.ID, d)
+	if err != nil {
+		n.log.Warn("what a device said of a folder", "folder", r.cfg.ID, "device", d.Short(), "err", err)
+	}
+	return s
 }
 
 // eachCopies calls fn for every live local file of a folder, in name order,
@@ -120,156 +167,66 @@ func (n *Node) eachCopies(folder, after string, fn func(FileCopies) bool) error 
 		return errVault
 	}
 	devices := n.folderDevices(r)
-	for {
-		page, err := r.db.LocalPage(after, filesPageMax)
-		if err != nil {
+	return r.eachLocal(after, func(e index.LocalRemotes) bool {
+		fc, ok := copiesOf(e, devices)
+		return !ok || fn(fc)
+	})
+}
+
+// eachLocal calls fn for every entry of the index, in name order, starting
+// after `after`; fn returns false to stop.
+func (r *runner) eachLocal(after string, fn func(index.LocalRemotes) bool) error {
+	for more := true; more; {
+		if err := r.interrupted(r.ctx.Err()); err != nil {
 			return err
 		}
+		var page []index.LocalRemotes
+		var err error
+		if page, more, err = r.db.LocalPage(after, filesPageMax); err != nil {
+			return r.interrupted(err)
+		}
 		for _, e := range page {
-			if fc, ok := copiesOf(e, devices); ok && !fn(fc) {
+			after = e.Local.Name
+			if !r.eng.Excluded(after) && !fn(e) {
 				return nil
 			}
 		}
-		if len(page) < filesPageMax {
-			return nil
-		}
-		after = page[len(page)-1].Local.Name
 	}
+	return nil
 }
 
-// FolderFiles lists up to limit files of a folder after `after`, with
-// their copies.
+// FolderFiles lists up to limit files of a folder after `after`, in name
+// order, with their copies.
 func (n *Node) FolderFiles(folder, after string, limit int) (FilesPage, error) {
-	if limit <= 0 {
-		limit = filesPageDefault
-	}
-	limit = min(limit, filesPageMax)
-	out := FilesPage{Files: []FileCopies{}}
-	err := n.eachCopies(folder, after, func(fc FileCopies) bool {
-		if len(out.Files) == limit {
-			out.Next = out.Files[limit-1].Name
-			return false
-		}
-		out.Files = append(out.Files, fc)
-		return true
-	})
-	return out, err
+	return n.ListFiles(folder, FilesQuery{After: after, Limit: limit})
 }
 
 // FolderBackup counts where a folder's files are kept.
 func (n *Node) FolderBackup(folder string) (BackupSummary, error) {
-	var s BackupSummary
-	err := n.eachCopies(folder, "", func(fc FileCopies) bool {
-		s.Files++
-		s.Bytes += fc.Size
-		switch {
-		case len(fc.Trusted) > 0:
-			s.OnTrusted++
-		case len(fc.Untrusted) > 0:
-			s.OnNodesOnly++
-		default:
-			s.Nowhere++
-			s.NowhereBytes += fc.Size
-		}
-		return true
-	})
-	return s, err
-}
-
-// Exchange is where a background synchronization stands.
-type Exchange struct {
-	Done   bool   `json:"done"`
-	Reason string `json:"reason,omitempty"`
-	// Transfer: files remain to receive from connected devices or to reach
-	// them (a phone shows its transfer notification then).
-	Transfer bool `json:"transfer,omitempty"`
-}
-
-// Exchanged reports whether everything that can be exchanged with the
-// connected devices is: no folder scanning, nothing left to receive from
-// them, and each has every local file it would take. Left aside: what the
-// current network holds back (folder held, files over a size limit, here
-// or on the peer), what a send-only peer never takes, and local changes of
-// a receive-only folder, which no one takes.
-func (n *Node) Exchanged() Exchange {
-	for _, id := range n.folderIDs() {
-		r, err := n.runner(id)
-		if err != nil || r.db == nil || r.cfg.Paused || n.model.Held(id) {
-			continue
-		}
-		peers := n.model.SharingPeers(id)
-		if len(peers) == 0 {
-			continue
-		}
-		st, err := r.eng.Status()
-		if err != nil {
-			return Exchange{Reason: id + ": " + err.Error()}
-		}
-		// "syncing" also covers items only absent devices have: what is
-		// pulled from connected ones is checked just below.
-		if st.State == engine.StateScanning {
-			return Exchange{Reason: id + ": " + string(st.State)}
-		}
-		needed, err := r.db.NeededFrom(peers)
-		if err != nil {
-			return Exchange{Reason: id + ": " + err.Error()}
-		}
-		for _, e := range needed {
-			for _, rm := range e.Remotes {
-				if !n.model.Allowed(id, rm.Device, rm.File.Size) {
-					continue
-				}
-				if e.Local == nil {
-					return Exchange{Reason: id + ": items to receive", Transfer: true}
-				}
-				if c := index.Compare(rm.File.Version, e.Local.Version); c == index.Greater || c == index.Concurrent {
-					return Exchange{Reason: id + ": items to receive", Transfer: true}
-				}
-			}
-		}
-		// Peers that take our changes: not those that only send.
-		var takers []identity.DeviceID
-		for _, p := range peers {
-			if n.model.PeerFolderType(p, id) != pb.FolderType_SEND_ONLY {
-				takers = append(takers, p)
-			}
-		}
-		if len(takers) == 0 {
-			continue
-		}
-		devices := n.folderDevices(r)
-		lacking := ""
-		for after := ""; ; {
-			page, err := r.db.LocalPage(after, filesPageMax)
-			if err != nil {
-				return Exchange{Reason: id + ": " + err.Error()}
-			}
-			for _, e := range page {
-				if e.Local.Invalid {
-					continue
-				}
-				fc, ok := copiesOf(e, devices)
-				if !ok {
-					continue
-				}
-				for _, p := range takers {
-					if n.model.Allowed(id, p, fc.Size) && !slices.Contains(fc.Trusted, p.String()) && !slices.Contains(fc.Untrusted, p.String()) {
-						lacking = fc.Name
-						break
-					}
-				}
-				if lacking != "" {
-					break
-				}
-			}
-			if lacking != "" || len(page) < filesPageMax {
-				break
-			}
-			after = page[len(page)-1].Local.Name
-		}
-		if lacking != "" {
-			return Exchange{Reason: id + ": not yet on every connected device (" + lacking + ")", Transfer: true}
-		}
+	r, err := n.runner(folder)
+	if err != nil {
+		return BackupSummary{}, err
 	}
-	return Exchange{Done: true}
+	if r.db == nil {
+		return BackupSummary{}, errVault
+	}
+	s, err := r.spreadNow()
+	if err != nil {
+		return BackupSummary{}, err
+	}
+	return s.BackupSummary, nil
+}
+
+func (s *BackupSummary) add(fc FileCopies) {
+	s.Files++
+	s.Bytes += fc.Size
+	switch {
+	case len(fc.Trusted) > 0:
+		s.OnTrusted++
+	case len(fc.Untrusted) > 0:
+		s.OnNodesOnly++
+	default:
+		s.Nowhere++
+		s.NowhereBytes += fc.Size
+	}
 }

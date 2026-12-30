@@ -134,7 +134,7 @@ func TestPulledFileChangeTimeOnDisk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := b.ApplyRemote(a.id, a.db.IndexID(), files); err != nil {
+	if _, err := b.ApplyRemote(a.id, index.NewBatch(a.db.IndexID(), nil, files)); err != nil {
 		t.Fatal(err)
 	}
 	if st, err := b.Pull(context.Background(), newSource(a)); err != nil || st.Applied != 3 {

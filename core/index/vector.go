@@ -5,9 +5,12 @@
 package index
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	"slices"
 
+	"hlekkr/core/identity"
 	"hlekkr/core/protocol/pb"
 )
 
@@ -41,12 +44,20 @@ func counters(v *pb.Vector) []*pb.Counter {
 	return v.Counters
 }
 
+// maxCounters bounds a version vector, which has one counter for each index
+// that changed the file. A device passes on what it received with a counter
+// of its own added: an entry must not grow past what the others take.
+const maxCounters = 10_000
+
 // ValidateVector checks the canonical wire representation of a version
 // vector. Empty vectors are structurally valid; callers decide whether a
 // version is required for the entry being validated.
 func ValidateVector(v *pb.Vector) error {
 	if v == nil {
 		return nil
+	}
+	if n := len(v.Counters); n > maxCounters {
+		return fmt.Errorf("version with %d counters", n)
 	}
 	var previous uint64
 	for i, c := range v.Counters {
@@ -177,10 +188,26 @@ func Clone(v *pb.Vector) *pb.Vector {
 	return out
 }
 
+// CounterID names the counter that a device's local index increments: the
+// first 8 bytes of SHA-256(label, device ID, index ID), docs/CRYPTO.md §1.
+//
+// The device alone would not do. One that starts again from a new index
+// (folder removed and added again, state lost) does not know which versions
+// of its own the others hold: with a single counter, whatever it finds on
+// its disk, an old backup included, would count as newer than all of them,
+// or as older if its clock is late, and nobody would see a conflict.
+func CounterID(device identity.DeviceID, indexID []byte) uint64 {
+	h := sha256.New()
+	h.Write([]byte("version counter v1\x00"))
+	h.Write(device[:])
+	h.Write(indexID)
+	return binary.BigEndian.Uint64(h.Sum(nil))
+}
+
 // Update returns a copy of v where id's counter is incremented to
 // max(current+1, now), saturating instead of wrapping at the uint64 limit.
-// Using wall-clock seconds as a floor keeps counters increasing even if a
-// device's index is lost and rebuilt.
+// Wall-clock seconds as a floor keep the counters of version 0.14.4 and
+// before increasing, which a device kept from one index to the next.
 func Update(v *pb.Vector, id uint64, nowUnix int64) *pb.Vector {
 	out := Normalize(Clone(v))
 	cur := Get(v, id)

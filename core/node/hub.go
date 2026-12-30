@@ -5,17 +5,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"os/exec"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"hlekkr/core/config"
 	"hlekkr/core/identity"
 	"hlekkr/core/model"
 	"hlekkr/core/pairing"
+	"hlekkr/core/protocol"
 	"hlekkr/core/transport"
 )
 
@@ -27,19 +30,27 @@ const (
 	maxAdvertised = 8
 	// selfTestFailures consecutive failures raise hub-unreachable.
 	selfTestFailures = 2
-	// externalProof: an incoming connection from outside the LAN this
-	// recent shows that the hub is reachable, whatever the self-test says
+	// externalProof: a device connected from outside the LAN, now or this
+	// recently, shows that the hub is reachable, whatever the self-test says
 	// (a router may not loop a connection back to its own public address).
 	externalProof = time.Hour
 	// ddnsFailures consecutive failures raise ddns-failed.
 	ddnsFailures = 2
-	// ddnsTimeout bounds one run of the dynamic DNS command.
-	ddnsTimeout = time.Minute
+	// ddnsGrace is how long the output of the dynamic DNS command is waited
+	// for once its shell is over: a program it left running may keep it open.
+	ddnsGrace = 2 * time.Second
 	// DefaultDDNSInterval is how often the dynamic DNS command runs.
 	DefaultDDNSInterval = 10 * time.Minute
 	// DefaultHubCheckInterval is how often the hub checks its public address.
 	DefaultHubCheckInterval = 10 * time.Minute
+	// advertisedEvery is the shortest time between two writes of what peers
+	// say of themselves.
+	advertisedEvery = time.Minute
 )
+
+// ddnsTimeout bounds one run of the dynamic DNS command (a variable for
+// tests).
+var ddnsTimeout = time.Minute
 
 type hubState struct {
 	selfTestAt    time.Time
@@ -47,7 +58,7 @@ type hubState struct {
 	selfTestErr   string
 	selfTestFails int
 	failingSince  time.Time
-	lastExternal  time.Time
+	lastExternal  time.Time // end of the last session from outside (external)
 	ddnsAt        time.Time
 	ddnsOK        time.Time
 	ddnsErr       string
@@ -63,8 +74,8 @@ type HubStatus struct {
 	SelfTest      time.Time `json:"selfTest,omitzero"`
 	SelfTestOK    time.Time `json:"selfTestOk,omitzero"`
 	SelfTestError string    `json:"selfTestError,omitempty"`
-	// LastExternal is the last connection of a known device from an
-	// address outside the local network.
+	// LastExternal is when a known device was last connected from an address
+	// outside the local network: now, as long as one is.
 	LastExternal time.Time `json:"lastExternal,omitzero"`
 	DDNS         time.Time `json:"ddns,omitzero"`
 	DDNSOK       time.Time `json:"ddnsOk,omitzero"`
@@ -88,8 +99,12 @@ func isLocalAddress(addr string) bool {
 }
 
 // validAddress accepts "host:port" with a usable port and a short host.
-// Public advertisements keep their historical 255-byte limit.
-func validAddress(a string) bool { return len(a) <= 255 && pairing.ValidAddress(a) == nil }
+// Public advertisements keep their historical limits: 255 bytes, and a port
+// given by its number.
+func validAddress(a string) bool {
+	_, port, err := net.SplitHostPort(a)
+	return err == nil && strings.Trim(port, "0123456789") == "" && len(a) <= 255 && pairing.ValidAddress(a) == nil
+}
 
 // advertise is what this device says of itself in every cluster
 // configuration: its public address, and whether it is a hub.
@@ -105,6 +120,8 @@ func (n *Node) advertise() ([]string, bool) {
 // advertised records what a peer says of itself: its public addresses
 // (kept in the state, tried last) and its hub flag (kept in the
 // configuration). A session is authenticated: a peer speaks for itself only.
+// It speaks as often as it likes: advertisedLoop writes this down, so that a
+// session neither waits for the disk nor wears it out.
 func (n *Node) advertised(from identity.DeviceID, addrs []string, hub bool) {
 	var clean []string
 	for _, a := range addrs {
@@ -121,33 +138,70 @@ func (n *Node) advertised(from identity.DeviceID, addrs []string, hub bool) {
 			n.learned[from] = clean
 		}
 	}
+	if said, ok := n.hubFlags[from]; !ok || said != hub {
+		n.hubFlags[from] = hub
+		changed = true
+	}
 	n.mu.Unlock()
 	if changed {
-		n.log.Info("public addresses of a device", "device", from.Short(), "addresses", clean)
-		n.saveState()
+		n.log.Debug("a device describes itself", "device", from.Short(), "addresses", clean, "hub", hub)
+		signal(n.advertKick)
 	}
-	if d, ok := n.model.Device(from); ok && d.Hub != hub {
-		n.cfgMu.Lock()
-		cfg, err := n.updateConfig(func(c *config.Config) error {
-			p, ok := c.Peer(from)
-			if !ok {
-				return errUnknownDevice
-			}
-			p.Hub = hub
-			return nil
-		})
-		n.cfgMu.Unlock()
-		if err != nil {
-			n.log.Debug("record hub flag", "device", from.Short(), "err", err)
+}
+
+// advertisedLoop saves what peers say of themselves: at once, then after a
+// pause during which only the last word of each one counts.
+func (n *Node) advertisedLoop() {
+	defer n.wg.Done()
+	for {
+		select {
+		case <-n.ctx.Done():
 			return
+		case <-n.advertKick:
 		}
-		if p, ok := cfg.Peer(from); ok {
-			n.applyPeer(*p)
+		n.saveState()
+		n.saveHubFlags()
+		select {
+		case <-n.ctx.Done():
+			return
+		case <-time.After(advertisedEvery):
 		}
 	}
 }
 
-var errUnknownDevice = errors.New("unknown device")
+// saveHubFlags records in the configuration the peers that no longer say of
+// themselves what it holds.
+func (n *Node) saveHubFlags() {
+	n.cfgMu.Lock()
+	defer n.cfgMu.Unlock()
+	n.mu.Lock()
+	flags := maps.Clone(n.hubFlags)
+	n.mu.Unlock()
+	var changed []identity.DeviceID
+	c, err := n.updateConfig(func(c *config.Config) error {
+		for id, hub := range flags {
+			if p, ok := c.Peer(id); ok && p.Hub != hub {
+				p.Hub = hub
+				changed = append(changed, id)
+			}
+		}
+		if len(changed) == 0 {
+			return errNoChange
+		}
+		return nil
+	})
+	if errors.Is(err, errNoChange) {
+		return
+	}
+	if err != nil {
+		n.log.Warn("the devices that are hubs are not recorded", "err", err)
+		return
+	}
+	for _, id := range changed {
+		p, _ := c.Peer(id)
+		n.applyPeer(*p)
+	}
+}
 
 // orderAddresses puts addresses in the order of SPEC.md §6: local addresses
 // known, addresses found by local discovery, then public addresses (names,
@@ -337,15 +391,64 @@ func (n *Node) selfTest() {
 	}
 }
 
-// noteIncoming records a session opened by a known device from outside the
-// local network: proof that the public address works.
-func (n *Node) noteIncoming(remote net.Addr) {
-	if remote == nil || isLocalAddress(remote.String()) {
+// noteIncoming records the session of a known device that dialed this one
+// from outside the local network: it proves that the public address works,
+// for as long as it lasts.
+func (n *Node) noteIncoming(s *protocol.Session, remote net.Addr) {
+	if remote == nil || !n.fromOutside(remote.String()) {
 		return
 	}
+	id := s.DeviceID()
 	n.mu.Lock()
+	defer n.mu.Unlock()
 	n.hub.lastExternal = n.now()
-	n.mu.Unlock()
+	// Another session may have been kept instead of that one (startSession),
+	// which this device dialed.
+	if e := n.sessions[id]; e != nil && e.s == s && e.client == id {
+		e.external = true
+	}
+}
+
+// fromOutside reports whether addr is out of the local network. An IPv6
+// address says nothing by itself, they are all public: one that shares the
+// /64 prefix of this device is on its network.
+func (n *Node) fromOutside(addr string) bool {
+	if isLocalAddress(addr) {
+		return false
+	}
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	own := lanKeys(n.ownAddresses())
+	return !slices.ContainsFunc(lanKeys([]net.IP{net.ParseIP(host)}), func(k string) bool { return slices.Contains(own, k) })
+}
+
+// ownAddresses returns this device's addresses, as the host gave them or as
+// the system lists them.
+func (n *Node) ownAddresses() []net.IP {
+	if ips := n.hostAddresses(); ips != nil {
+		return ips
+	}
+	var ips []net.IP
+	addrs, _ := net.InterfaceAddrs()
+	for _, a := range addrs {
+		if ipn, ok := a.(*net.IPNet); ok {
+			ips = append(ips, ipn.IP)
+		}
+	}
+	return ips
+}
+
+// lastExternalLocked is when a device was last connected from outside. Called
+// with mu held.
+func (n *Node) lastExternalLocked() time.Time {
+	for _, e := range n.sessions {
+		if e.external && !e.ended() {
+			return n.now()
+		}
+	}
+	return n.hub.lastExternal
 }
 
 // ---------------------------------------------------------------- dynamic DNS
@@ -401,9 +504,17 @@ func (n *Node) runDDNS(command string) {
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command)
 	var out tailBuffer
 	cmd.Stdout, cmd.Stderr = &out, &out
+	// The shell runs in a process group of its own, which ends whole: the
+	// program that hangs is most often a child of the shell.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = ddnsGrace
 	err := cmd.Run()
 	if n.ctx.Err() != nil {
 		return
+	}
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil // the shell succeeded, and left a program running
 	}
 	if err != nil {
 		if ctx.Err() != nil {
@@ -448,23 +559,22 @@ func (n *Node) hubStatus(cfg *config.Config) *HubStatus {
 		return nil
 	}
 	n.mu.Lock()
-	h := n.hub
+	h, external := n.hub, n.lastExternalLocked()
 	n.mu.Unlock()
 	return &HubStatus{
 		Hub: cfg.Device.Hub, PublicAddress: cfg.Device.PublicAddress,
 		SelfTest: h.selfTestAt, SelfTestOK: h.selfTestOK, SelfTestError: h.selfTestErr,
-		LastExternal: h.lastExternal,
+		LastExternal: external,
 		DDNS:         h.ddnsAt, DDNSOK: h.ddnsOK, DDNSError: h.ddnsErr,
 	}
 }
 
 func (n *Node) hubProblems(cfg *config.Config, now time.Time, add func(Problem)) {
 	n.mu.Lock()
-	h := n.hub
+	h, external := n.hub, n.lastExternalLocked()
 	n.mu.Unlock()
 	pub := cfg.Device.PublicAddress
-	if cfg.Device.Hub && pub != "" && h.selfTestFails >= selfTestFailures &&
-		(h.lastExternal.IsZero() || now.Sub(h.lastExternal) > externalProof) {
+	if cfg.Device.Hub && pub != "" && h.selfTestFails >= selfTestFailures && now.Sub(external) > externalProof {
 		add(Problem{Level: StateWarning, Kind: "hub-unreachable", Since: h.failingSince,
 			Message: pub + ": " + h.selfTestErr})
 	}

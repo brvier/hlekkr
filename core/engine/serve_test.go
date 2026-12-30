@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"hlekkr/core/index"
 	"hlekkr/core/protocol/pb"
 )
 
@@ -69,7 +70,7 @@ func TestApplyRemoteMalformedVersionIsNotPulled(t *testing.T) {
 			&pb.Counter{Id: c.Id, Value: c.Value},
 		)
 	}
-	if err := local.f.ApplyRemote(remote.id, remote.db.IndexID(), files); err != nil {
+	if _, err := local.f.ApplyRemote(remote.id, index.NewBatch(remote.db.IndexID(), nil, files)); err != nil {
 		t.Fatal(err)
 	}
 	stored, err := local.db.Remote(remote.id, "f")

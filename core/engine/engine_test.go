@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -58,6 +60,13 @@ func (n *tnode) open() {
 	n.t.Cleanup(func() { db.Close() })
 }
 
+// newIndex gives n an empty index, to use with another directory than the one
+// the previous index knows.
+func (n *tnode) newIndex() {
+	n.dbPath = filepath.Join(n.t.TempDir(), "new.db")
+	n.open()
+}
+
 func (n *tnode) write(name, content string) {
 	n.t.Helper()
 	n.clock.tick()
@@ -106,7 +115,7 @@ func send(t *testing.T, a, b *tnode) {
 	if len(files) == 0 && idx != nil {
 		return
 	}
-	if err := b.f.ApplyRemote(a.id, a.db.IndexID(), files); err != nil {
+	if missed, err := b.f.ApplyRemote(a.id, index.NewBatch(a.db.IndexID(), &seq, files)); err != nil || missed {
 		t.Fatal(err)
 	}
 }
@@ -116,7 +125,7 @@ type source struct {
 	calls int
 }
 
-func (s *source) Fetch(devs []identity.DeviceID, folder, name string, off int64, size uint32, hash []byte) ([]byte, error) {
+func (s *source) Fetch(_ context.Context, devs []identity.DeviceID, folder, name string, off int64, size uint32, hash []byte) ([]byte, error) {
 	for _, d := range devs {
 		if n, ok := s.nodes[d]; ok {
 			s.calls++
@@ -126,6 +135,10 @@ func (s *source) Fetch(devs []identity.DeviceID, folder, name string, off int64,
 		}
 	}
 	return nil, ErrNoSource
+}
+
+func (s *source) SharingPeers(string) []identity.DeviceID {
+	return slices.SortedFunc(maps.Keys(s.nodes), func(a, b identity.DeviceID) int { return bytes.Compare(a[:], b[:]) })
 }
 
 func newSource(nodes ...*tnode) *source {
@@ -331,7 +344,7 @@ func TestMassDeletionNeedsConfirmation(t *testing.T) {
 	a := newNode(t, "a", clock, Config{})
 	b := newNode(t, "b", clock, Config{})
 	for i := range 20 {
-		a.write(fmt.Sprintf("f%02d", i), "x")
+		a.write(fmt.Sprintf("f%02d", i), fmt.Sprint(i))
 	}
 	syncAll(t, a, b)
 	a.fs.UserDo(func() error {
@@ -350,7 +363,9 @@ func TestMassDeletionNeedsConfirmation(t *testing.T) {
 	if status.PendingDeletions != 15 {
 		t.Fatalf("pending deletions = %d", status.PendingDeletions)
 	}
-	b.f.ConfirmDeletions()
+	if err := b.f.ConfirmDeletions(0); err != nil {
+		t.Fatal(err)
+	}
 	b.pull(newSource(a))
 	if b.exists("f00") || !b.exists("f19") {
 		t.Fatal("confirmed deletion not applied")
@@ -432,12 +447,10 @@ func TestCrashDuringDownloadResumes(t *testing.T) {
 	b.fs.Crash()
 	b.db.Close()
 	b.open()
-	callsBefore := src.calls
 	b.pull(src)
 	if got, _ := b.fs.ReadFile("big.bin"); !bytes.Equal(got, big) {
 		t.Fatal("file corrupted after crash and resume")
 	}
-	_ = callsBefore
 	syncAll(t, a, b)
 	assertSame(t, a, b)
 }
@@ -481,9 +494,10 @@ func TestConflictNameDeterministic(t *testing.T) {
 // on b). The states must still converge, the modification winning.
 func TestEqualVersionsDifferentContentConverge(t *testing.T) {
 	clock := &testClock{t: time.Unix(1700000000, 0)}
-	a := newNode(t, "a", clock, Config{})
-	b := newNode(t, "b", clock, Config{})
-	c := newNode(t, "c", clock, Config{})
+	alone := Config{MassDeleteRatio: 2} // the only file may go
+	a := newNode(t, "a", clock, alone)
+	b := newNode(t, "b", clock, alone)
+	c := newNode(t, "c", clock, alone)
 	b.write("x", "base")
 	syncAll(t, a, b, c)
 	src := newSource(a, b, c)
@@ -577,10 +591,10 @@ type steppedSource struct {
 	step    chan struct{}
 }
 
-func (g *steppedSource) Fetch(devs []identity.DeviceID, folder, name string, off int64, size uint32, hash []byte) ([]byte, error) {
+func (g *steppedSource) Fetch(ctx context.Context, devs []identity.DeviceID, folder, name string, off int64, size uint32, hash []byte) ([]byte, error) {
 	g.waiting <- struct{}{}
 	<-g.step
-	return g.source.Fetch(devs, folder, name, off, size, hash)
+	return g.source.Fetch(ctx, devs, folder, name, off, size, hash)
 }
 
 // TestPullProgressWhileRunning: an item applied and a block received count

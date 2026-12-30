@@ -25,35 +25,52 @@ type MobileData struct {
 	CapReached bool   `json:"capReached,omitempty"`
 }
 
-type mobileData struct {
-	mu    sync.Mutex
-	month string
-	used  int64
-	dirty bool
+// monthlyUse is what a month used, as the state of the node keeps it.
+type monthlyUse struct {
+	Month string `json:"month"` // "2006-01"
+	Used  int64  `json:"used"`
+	// Before is what was used in the month before it. A version up to 0.14.4
+	// does not have it.
+	Before int64 `json:"before,omitempty"`
 }
 
-func monthOf(t time.Time) string { return t.Local().Format("2006-01") }
+func monthOf(t time.Time) string { return localTime(t).Format("2006-01") }
+
+// at returns the use of the month it is now. A month that goes back was not
+// over, whether the time zone changed or the clock was ahead: it has what was
+// counted before it was left, and since.
+func (u monthlyUse) at(now time.Time) monthlyUse {
+	switch m := monthOf(now); {
+	case m > u.Month:
+		return monthlyUse{Month: m, Before: u.Used}
+	case m < u.Month:
+		return monthlyUse{Month: m, Used: u.Before + u.Used}
+	}
+	return u
+}
+
+type mobileData struct {
+	mu    sync.Mutex
+	use   monthlyUse // when bytes were last counted
+	dirty bool
+}
 
 // add counts k bytes; it returns the month's total.
 func (d *mobileData) add(k int64, now time.Time) int64 {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if m := monthOf(now); m != d.month {
-		d.month, d.used = m, 0
-	}
-	d.used += k
+	d.use = d.use.at(now)
+	d.use.Used += k
 	d.dirty = true
-	return d.used
+	return d.use.Used
 }
 
 // get returns the month's total (0 after a change of month).
 func (d *mobileData) get(now time.Time) (string, int64) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if m := monthOf(now); m != d.month {
-		return m, 0
-	}
-	return d.month, d.used
+	u := d.use.at(now)
+	return u.Month, u.Used
 }
 
 // meteredConn counts what goes through a connection while the network is
@@ -150,9 +167,27 @@ func (n *Node) mobileLoop() {
 // every folder once the monthly cap is reached, and the others exchange
 // files only up to their size limit.
 func (n *Node) applyNetwork() {
+	n.netMu.Lock()
+	defer n.netMu.Unlock()
+	n.applyNetworkLocked()
+}
+
+func (n *Node) applyNetworkLocked() {
 	for _, f := range n.Config().Folders {
-		held, limit := n.networkPolicy(f)
-		n.model.SetSizeLimit(f.ID, limit)
-		n.model.SetHeld(f.ID, held)
+		n.applyPolicyLocked(f)
 	}
+}
+
+// applyPolicy does the same for one folder, whose configuration changed or
+// which was just opened.
+func (n *Node) applyPolicy(f config.Folder) {
+	n.netMu.Lock()
+	defer n.netMu.Unlock()
+	n.applyPolicyLocked(f)
+}
+
+func (n *Node) applyPolicyLocked(f config.Folder) {
+	held, limit := n.networkPolicy(f)
+	n.model.SetSizeLimit(f.ID, limit)
+	n.model.SetHeld(f.ID, held)
 }

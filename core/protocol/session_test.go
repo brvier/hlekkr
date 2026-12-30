@@ -12,12 +12,6 @@ import (
 	"hlekkr/core/protocol/pb"
 )
 
-// pipeConn adapts net.Pipe to MessageConn (no TLS: the session does not care).
-type pipeConn struct{ net.Conn }
-
-func (p pipeConn) ReadMessage() (*pb.Message, error) { return ReadMessage(p.Conn, MaxMessageSize) }
-func (p pipeConn) WriteMessage(m *pb.Message) error  { return WriteMessage(p.Conn, m) }
-
 type handler struct {
 	mu       sync.Mutex
 	messages []*pb.Message
@@ -38,10 +32,17 @@ func (h *handler) OnBlockRequest(s *Session, req *pb.BlockRequest) *pb.BlockResp
 	return h.block(req)
 }
 
+// begun is a session that already sent its cluster configuration.
+func begun(conn Stream, peer identity.DeviceID, opts SessionOptions) *Session {
+	s := NewSession(conn, peer, opts)
+	s.begin()
+	return s
+}
+
 func sessions(t *testing.T, opts SessionOptions, ha, hb *handler) (*Session, *Session, chan error, chan error) {
 	a, b := net.Pipe()
-	sa := NewSession(pipeConn{a}, identity.DeviceID{1}, opts)
-	sb := NewSession(pipeConn{b}, identity.DeviceID{2}, opts)
+	sa := begun(a, identity.DeviceID{1}, opts) // no TLS: the session does not care
+	sb := begun(b, identity.DeviceID{2}, opts)
 	ea, eb := make(chan error, 1), make(chan error, 1)
 	go func() { ea <- sa.Run(ha) }()
 	go func() { eb <- sb.Run(hb) }()
@@ -124,7 +125,7 @@ func TestHandlerErrorClosesBothSides(t *testing.T) {
 func TestIdlePeerTimesOut(t *testing.T) {
 	a, b := net.Pipe()
 	defer b.Close()
-	s := NewSession(pipeConn{a}, identity.DeviceID{1}, SessionOptions{PingInterval: 40 * time.Millisecond, IdleTimeout: 100 * time.Millisecond})
+	s := begun(a, identity.DeviceID{1}, SessionOptions{PingInterval: 40 * time.Millisecond, IdleTimeout: 100 * time.Millisecond})
 	// The far end reads (so pings can be written) but never answers.
 	go func() {
 		buf := make([]byte, 1024)
@@ -148,4 +149,37 @@ func TestPingsKeepSessionAlive(t *testing.T) {
 	if sa.Err() != nil || sb.Err() != nil {
 		t.Fatalf("session died while idle: %v / %v", sa.Err(), sb.Err())
 	}
+}
+
+// The cluster configuration is the first message of a session, whoever else
+// had something to send before it was ready: a device that is being paired
+// takes the first one it reads for the answer.
+func TestConfigurationGoesFirst(t *testing.T) {
+	a, b := net.Pipe()
+	defer b.Close()
+	s := NewSession(a, identity.DeviceID{1}, SessionOptions{})
+	defer s.Close("test end")
+	var senders sync.WaitGroup
+	for range 3 {
+		senders.Go(func() { s.Send(&pb.Message{Body: &pb.Message_ProblemReport{ProblemReport: &pb.ProblemReport{}}}) })
+	}
+	time.Sleep(20 * time.Millisecond) // they had time to send, if nothing held them
+	senders.Go(func() { s.Send(&pb.Message{Body: &pb.Message_ClusterConfig{ClusterConfig: &pb.ClusterConfig{}}}) })
+	b.SetReadDeadline(time.Now().Add(30 * time.Second))
+	for i := range 4 {
+		m, err := ReadMessage(b, MaxMessageSize)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if first := m.GetClusterConfig() != nil; first != (i == 0) {
+			t.Fatalf("message %d is %T", i, m.Body)
+		}
+	}
+	senders.Wait()
+
+	// Nor does anyone wait for a session that ends before it.
+	s = NewSession(a, identity.DeviceID{1}, SessionOptions{})
+	senders.Go(func() { s.Send(&pb.Message{Body: &pb.Message_ProblemReport{ProblemReport: &pb.ProblemReport{}}}) })
+	s.Close("replaced")
+	senders.Wait()
 }

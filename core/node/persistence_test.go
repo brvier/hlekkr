@@ -2,7 +2,10 @@ package node
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -40,5 +43,18 @@ func TestConcurrentStateAndGroupSaves(t *testing.T) {
 		if strings.Contains(entry.Name(), ".tmp") {
 			t.Fatalf("temporary save file remains: %s", entry.Name())
 		}
+	}
+}
+
+// TestSaveErrorIsTheSameEachTime: a list of problems goes to the other devices
+// each time that it changes. A disk that refuses the same file for hours is one
+// problem: its error does not give the name of the temporary file.
+func TestSaveErrorIsTheSameEachTime(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	readOnlyDir(t, dir)
+	path := filepath.Join(dir, "state.json")
+	first, second := writeAtomicFile(path, nil), writeAtomicFile(path, nil)
+	if first == nil || second == nil || first.Error() != second.Error() || !errors.Is(first, fs.ErrPermission) {
+		t.Errorf("%v, then %v", first, second)
 	}
 }

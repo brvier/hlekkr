@@ -12,6 +12,7 @@ import (
 
 	"hlekkr/core/config"
 	"hlekkr/core/identity"
+	"hlekkr/core/model"
 )
 
 func TestTrimMap(t *testing.T) {
@@ -188,10 +189,10 @@ func TestConcurrentFolderAddAndStop(t *testing.T) {
 			t.Fatalf("iteration %d: AddFolder: %v", iteration, addErr)
 		}
 		n.mu.Lock()
-		runners := len(n.runners)
+		keepers := len(n.keepers)
 		n.mu.Unlock()
-		if runners != 0 {
-			t.Fatalf("iteration %d: Stop retained %d runners", iteration, runners)
+		if keepers != 0 {
+			t.Fatalf("iteration %d: Stop retained %d folders", iteration, keepers)
 		}
 	}
 }
@@ -227,10 +228,10 @@ func TestRestartRecreatesRuntimeEntries(t *testing.T) {
 	})
 	a.Stop()
 	a.mu.Lock()
-	empty := len(a.listeners) == 0 && len(a.dialers) == 0 && len(a.sessions) == 0 && len(a.runners) == 0
+	empty := len(a.listeners) == 0 && len(a.dialers) == 0 && len(a.sessions) == 0 && len(a.keepers) == 0
 	a.mu.Unlock()
 	if !empty {
-		t.Fatal("Stop retained runtime listeners, dialers, sessions or runners")
+		t.Fatal("Stop retained runtime listeners, dialers, sessions or folders")
 	}
 	if err := a.Start(context.Background()); err != nil {
 		t.Fatal(err)
@@ -248,6 +249,8 @@ func TestDialSoonDoesNotSurviveRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Known, but not in the configuration, whose devices Start dials.
+	a.model.SetDevice(model.Device{ID: id.ID, Name: "paired"})
 	a.dialSoon(id.ID)
 	a.Stop()
 	if err := a.Start(context.Background()); err != nil {
@@ -259,6 +262,36 @@ func TestDialSoonDoesNotSurviveRestart(t *testing.T) {
 	a.mu.Unlock()
 	if exists {
 		t.Fatal("a pairing callback from the previous lifecycle started a dialer")
+	}
+}
+
+// TestNoDialerForARemovedDevice: a device paired by mistake is removed at once,
+// before the call that follows a pairing (dialSoon). That call starts nothing,
+// and what it started while the device was being removed ends by itself. Paired
+// again, the device is dialed.
+func TestNoDialerForARemovedDevice(t *testing.T) {
+	a := newTestNode(t, "a")
+	id, err := identity.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dialed := func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.dialers[id.ID] != nil
+	}
+	if a.startDialerIfCurrent(id.ID, a.lifecycleGeneration.Load()) || dialed() {
+		t.Error("a device that is not known is dialed")
+	}
+	must(t, a.AddPeer(config.Peer{ID: id.ID.String(), Name: "late"}))
+	if !dialed() {
+		t.Fatal("a device that was added is not dialed")
+	}
+	a.model.RemoveDevice(id.ID)
+	waitFor(t, "the end of the calls to a removed device", 30*time.Second, func() bool { return !dialed() })
+	must(t, a.AddPeer(config.Peer{ID: id.ID.String(), Name: "late"}))
+	if !dialed() {
+		t.Error("a device that was added again is not dialed")
 	}
 }
 

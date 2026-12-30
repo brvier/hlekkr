@@ -758,6 +758,19 @@ private slots:
         QCOMPARE(mac.notices.size(), kinds.size() > 3 ? 1 : kinds.size());
         QVERIFY2(!mac.notices.join("").contains("%1"), qPrintable(mac.notices.join("\n")));
 
+        // Closed on a pairing code, the window does not leave it good for use.
+        fake.reply("POST /pairing", R"({"code":"MADEUP","uri":"MADEUP","expires":"2999-01-01T00:00:00Z"})");
+        fake.reply("DELETE /pairing", "{}");
+        window->show();
+        QMetaObject::invokeMethod(window, "choose", Q_ARG(QVariant, "pair"), Q_ARG(QVariant, ""));
+        QObject *pair = nullptr;
+        QTRY_VERIFY((pair = window->findChild<QObject *>("pairView")));
+        QVERIFY(QMetaObject::invokeMethod(pair, "show"));
+        QTRY_VERIFY(!daemon.property("code").toJsonObject().isEmpty());
+        QCOMPARE(fake.count("DELETE /pairing"), 0);
+        window->close();
+        QTRY_COMPARE(fake.count("DELETE /pairing"), 1);
+
         // It is stuck: there is nothing to turn on, but an agent to start
         // again, by the name of the one that the application carries.
         mac.background = "on";

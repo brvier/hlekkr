@@ -18,8 +18,14 @@ static void person() {
         return;
     auto *timer = new QTimer(QCoreApplication::instance());
     QObject::connect(timer, &QTimer::timeout, timer, [timer] {
-        QWindow *window = QGuiApplication::topLevelWindows().value(0);
-        QObject *pair = window ? window->findChild<QObject *>("pairView") : nullptr;
+        // Not always the first: the menu bar of a Mac has windows too.
+        QWindow *window = nullptr;
+        QObject *pair = nullptr;
+        for (QWindow *each : QGuiApplication::topLevelWindows())
+            if (QObject *found = each->findChild<QObject *>("pairView")) {
+                window = each;
+                pair = found;
+            }
         if (!pair)
             return;
         static bool asked = false;

@@ -5199,8 +5199,8 @@ desktop application had no button.
   `hlekkrd -log-file` opens the log itself, `~/Library/Logs/hlekkrd.log` as before, with the
   crashes of the program; over 10 MB, it is set aside as `.old` when the daemon starts.
 - The menu bar shows the state (a chain, a dot for a problem, paler when the daemon does not
-  answer). Closing the window leaves the application there and takes it out of the Dock. It can be
-  opened with the session, without its window. On macOS alone: a tray is still to come for the
+  answer). Closing the window leaves the application there and takes it out of the Dock; a pairing
+  code that it showed is cancelled, and a recovery sheet forgotten. It can be opened with the session, without its window. On macOS alone: a tray is still to come for the
   others (D55).
 - The notifications are the application's, for the daemon has no `notify-send` there: the same
   problems and the same rules (`Notices.js`), once each when they have lasted, those of one kind on

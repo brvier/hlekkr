@@ -198,7 +198,13 @@ ApplicationWindow {
         })
     }
 
-    onVisibleChanged: if (mac) mac.windowShown(visible)
+    onVisibleChanged: {
+        if (!mac) return
+        mac.windowShown(visible)
+        // The application goes on without its window, but not what is secret
+        // in it: the pairing code stops working, the recovery sheet is gone.
+        if (!visible && (view === "pair" || view === "sheet")) choose("", "")
+    }
     Timer { id: noticeTimer; interval: Notices.LASTS; onTriggered: win.notifyProblems() }
     Connections {
         target: mac

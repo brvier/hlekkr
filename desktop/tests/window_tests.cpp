@@ -426,6 +426,10 @@ private slots:
     }
     void closingTheApplicationCancelsTheCode() {
         QFETCH(QString, gesture);
+#if defined(Q_OS_MACOS)
+        if (gesture != "quit")
+            QSKIP("the application stays in the menu bar: windowOnAMac");
+#endif
         QTemporaryDir dir;
         FakeDaemon fake(dir.filePath("api.sock"));
         world(fake);

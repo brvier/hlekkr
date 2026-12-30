@@ -11,6 +11,8 @@ include(../brand.pri)
 INCLUDEPATH += ../src
 
 HEADERS += \
+    fake_daemon.h \
+    suites.h \
     ../src/app.h \
     ../src/daemon.h \
     ../src/catalog.h \
@@ -18,7 +20,11 @@ HEADERS += \
     ../src/theme.h
 
 SOURCES += \
+    main.cpp \
+    application.cpp \
     desktop_tests.cpp \
+    window_tests.cpp \
+    printer_tests.cpp \
     ../src/daemon.cpp \
     ../src/catalog.cpp \
     ../src/printer.cpp \

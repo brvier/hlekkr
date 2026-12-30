@@ -18,7 +18,8 @@ test("every action a problem offers has a request and an icon", () => {
   for (const p of problems) {
     for (const action of Model.problemActions(p)) {
       seen++
-      const request = Requests.forProblem(p, action.id)
+      // Deletions are applied after a question, with their number.
+      const request = action.id === "confirm" ? Requests.confirmDeletions(p.folder, 12) : Requests.forProblem(p, action.id)
       assert.ok(request, `no request for ${action.id}`)
       assert.strictEqual(request.method, "POST")
       assert.ok(Icons.PATHS[Icons.ACTIONS[action.id]], `no icon for ${action.id}`)
@@ -26,6 +27,22 @@ test("every action a problem offers has a request and an icon", () => {
   }
   assert.strictEqual(seen, 7)
   assert.strictEqual(Requests.forProblem(problems[0], "unknown"), null)
+})
+
+test("a node is given up by its own request, after a question", () => {
+  const p = { kind: "restore-pending", action: "give-up-node", device: "NODE", message: "not accepted yet" }
+  const [action] = Model.problemActions(p)
+  assert.ok(Icons.PATHS[Icons.ACTIONS[action.id]])
+  // Nothing sends it as it does the actions that take no question.
+  assert.strictEqual(Requests.forProblem(p, action.id), null)
+  assert.deepStrictEqual(Requests.giveUp(p),
+    { method: "POST", path: "/problems/dismiss", body: { kind: "restore-pending", device: "NODE" } })
+})
+
+test("no more deletions are applied than the person was shown", () => {
+  assert.strictEqual(Requests.forProblem({ action: "confirm-deletions", folder: "docs" }, "confirm"), null)
+  assert.deepStrictEqual(Requests.confirmDeletions("docs", 12),
+    { method: "POST", path: "/folders/docs/confirm-deletions", body: { count: 12 } })
 })
 
 test("a conflict is resolved by naming what to keep", () => {
@@ -76,7 +93,6 @@ test("pairing grants trust and folders", () => {
   assert.deepStrictEqual(Requests.pairing(true, ["docs"]).body, { trust: "untrusted", folders: ["docs"] })
   assert.deepStrictEqual(Requests.adopt(" x://join?abc ", false, ["docs"]).body, { payload: "x://join?abc", folders: ["docs"] })
   assert.deepStrictEqual(Requests.use("x://pair?abc").body, { payload: "x://pair?abc" })
-  assert.strictEqual(Requests.cancelPairing().method, "DELETE")
 })
 
 test("only pairing and adoption strings are recognized", () => {
@@ -92,6 +108,6 @@ test("only pairing and adoption strings are recognized", () => {
 test("every icon a state or an action names is drawn", () => {
   for (const name of Object.values(Icons.ACTIONS).concat(Object.values(Icons.STATES)))
     assert.ok(Icons.PATHS[name], `no path for ${name}`)
-  for (const state of ["ok", "syncing", "problem", "offline"])
+  for (const state of ["ok", "syncing", "problem", "offline", "silent"])
     assert.ok(Icons.STATES[state], `no icon for ${state}`)
 })

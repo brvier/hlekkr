@@ -15,11 +15,10 @@ function request(method, path, body) {
 }
 
 // forProblem: the request behind one of the actions Model.problemActions
-// lists for a problem, by the action's id; null for an unknown one.
+// lists for a problem, by the action's id; null for one that takes more than
+// a request (a question, a view).
 function forProblem(p, actionId) {
   switch (actionId) {
-  case "confirm":
-    return request("POST", folder(p.folder, "confirm-deletions"))
   case "rescan":
     return request("POST", folder(p.folder, "rescan"))
   case "rotate":
@@ -38,12 +37,19 @@ function forProblem(p, actionId) {
   return null
 }
 
+// giveUp: waiting no more for the node of a restoration that a problem names.
+function giveUp(p) {
+  return request("POST", "/problems/dismiss", { kind: p.kind, device: p.device })
+}
+
 function setPaused(folderId, paused) {
   return request("POST", folder(folderId, paused ? "pause" : "resume"))
 }
 
-function confirmDeletions(folderId) {
-  return request("POST", folder(folderId, "confirm-deletions"))
+// confirmDeletions applies the deletions that wait in a folder, no more than
+// the count the person was shown.
+function confirmDeletions(folderId, count) {
+  return request("POST", folder(folderId, "confirm-deletions"), { count: count })
 }
 
 function share(folderId, deviceId) {
@@ -80,6 +86,10 @@ function createFolder(id, path, label, type, deviceIds) {
   return request("POST", "/folders", body)
 }
 
+function recoverySheet() {
+  return request("POST", "/recovery-sheet")
+}
+
 // grant: the trust and the folders a pairing code or an adoption gives.
 function grant(body, untrusted, folderIds) {
   if (untrusted) body.trust = "untrusted"
@@ -89,10 +99,6 @@ function grant(body, untrusted, folderIds) {
 
 function pairing(untrusted, folderIds) {
   return request("POST", "/pairing", grant({}, untrusted, folderIds))
-}
-
-function cancelPairing() {
-  return request("DELETE", "/pairing")
 }
 
 function adopt(payload, untrusted, folderIds) {
@@ -118,6 +124,7 @@ function isJoinString(text) {
 if (typeof module !== "undefined") {
   module.exports = {
     forProblem: forProblem,
+    giveUp: giveUp,
     setPaused: setPaused,
     confirmDeletions: confirmDeletions,
     share: share,
@@ -127,8 +134,8 @@ if (typeof module !== "undefined") {
     accept: accept,
     ignore: ignore,
     createFolder: createFolder,
+    recoverySheet: recoverySheet,
     pairing: pairing,
-    cancelPairing: cancelPairing,
     adopt: adopt,
     use: use,
     isPairString: isPairString,

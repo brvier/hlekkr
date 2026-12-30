@@ -2,7 +2,6 @@
 // devices and its problems. It is a client of the daemon's local API, like
 // the command-line client; the daemon does the work, with or without it.
 
-#include <QApplication>
 #include <QCommandLineParser>
 #include <QIcon>
 #include <QQmlApplicationEngine>
@@ -13,8 +12,7 @@
 #include "app.h"
 
 int main(int argc, char *argv[]) {
-    // Not a QGuiApplication: the system's print dialog is a widget.
-    QApplication app(argc, argv);
+    Application app(argc, argv);
     app.setApplicationName(BRAND_NAME);
     app.setApplicationDisplayName(BRAND_DISPLAY);
     app.setApplicationVersion(APP_VERSION);
@@ -60,5 +58,9 @@ int main(int argc, char *argv[]) {
     if (engine.rootObjects().isEmpty())
         return 1;
 
-    return app.exec();
+    const int code = app.exec();
+    // The window is closed: the pairing code it may have shown stops working,
+    // and what was asked last has reached the daemon, before this ends.
+    daemon.finish(3000);
+    return code;
 }

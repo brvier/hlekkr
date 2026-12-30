@@ -6,6 +6,8 @@
   "desktop.usePlaceholder": "Text of the pairing code",
   "desktop.useButton": "Join",
   "desktop.offlineHelpMac": "Start it with: launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/fr.rvier.%1.plist",
+  "desktop.silentHelpMac": "It is stuck, or very busy. Restart it with: launchctl kickstart -k gui/$(id -u)/fr.rvier.%1",
+  "desktop.oldDaemon": "The running daemon is older than this command: restart it, then try again.",
   "desktop.badPair": "This text is not a pairing code (…://pair?…).",
   "sheet.title": "Recovery sheet",
   "sheet.text": "With this sheet and an untrusted node, a new device restores the folders that node keeps, even if every other device is lost.",
@@ -13,9 +15,19 @@
   "sheet.create": "Create the sheet",
   "sheet.print": "Print…",
   "sheet.hide": "Hide",
-  "sheet.printed": "Sheet sent to the printer.",
+  "sheet.leaveConfirm": "This sheet was not printed. Once closed, it cannot be shown again, and no warning will say that it is missing. Close it anyway?",
+  "sheet.leaveButton": "Close the sheet",
+  "sheet.lost": "Nobody has seen the recovery sheet that was just created: it is lost. Create another one, from the page of the untrusted node.",
+  "sheet.printed": {
+    "one": "Sheet sent to the printer, on one page.",
+    "other": "Sheet sent to the printer, on %1 numbered pages: it is of use only whole."
+  },
+  "sheet.printFailed": "The sheet did not come out whole: printing failed.",
+  "sheet.page": "Recovery sheet of %1, page %2 of %3.",
+  "sheet.noQr": "Too long for a QR code: it is typed back, or restored from a file.",
   "sheet.created": "Created on %1",
   "sheet.folders": "Folders: %1",
   "sheet.nodes": "Untrusted nodes: %1",
+  "sheet.unreceived": "None of these nodes is connected: the sheet will open nothing until one of them has seen this device again.",
   "sheet.restore": "With it and one of these nodes, a new device restores these folders: %1 restore FILE FOLDER. It does not cover the keys renewed after it was made."
 }

@@ -36,8 +36,18 @@ ApplicationWindow {
     property string viewId: ""
     // A destructive action waiting for confirmation.
     property var pendingAction: null
+    // A recovery sheet is on the screen or on its way, and was not printed.
+    // For the daemon it is made: once it is gone, nothing says that there is
+    // none.
+    property bool sheetAtRisk: false
     // A word about something the window did itself ("Copié").
     property string flash: ""
+    // An action is on its way, or was a moment ago: what is asked with a
+    // double click is asked once, even when the list has moved under the
+    // pointer between the two.
+    readonly property bool busy: daemon.busy || doubleClick.running
+    // It takes long enough to be said.
+    property bool slow: false
     // Relative times ("vu il y a 3 min") are drawn against this.
     property double now: Date.now()
 
@@ -45,12 +55,12 @@ ApplicationWindow {
     readonly property var info: overview.status
     readonly property var folderList: overview.folders
     readonly property var deviceList: overview.devices
-    readonly property string syncState: Model.barState(overview, daemon.online)
+    readonly property string syncState: Model.barState(overview, daemon.online, daemon.silent)
     readonly property string stateText: syncState === "problem"
         ? strings.n("state.problem", Model.problemCount(overview)) : strings.t("state." + syncState)
     readonly property color stateColor: syncState === "ok" ? theme.green
         : syncState === "syncing" ? theme.accent
-        : syncState === "offline" ? theme.dim
+        : syncState === "offline" || syncState === "silent" ? theme.dim
         : Model.hasErrors(overview) ? theme.red : theme.yellow
 
     function tr(key) {
@@ -69,23 +79,56 @@ ApplicationWindow {
         return Number(value).toLocaleString(Qt.locale(), "f", d)
     }
 
-    function byId(list, id) {
-        for (var i = 0; i < list.length; i++)
-            if (list[i].id === id) return list[i]
-        return null
-    }
-
     // choose shows a folder, a device or an offered folder; the view is made
-    // anew each time, so that nothing typed for one stays for the next.
+    // anew each time, so that nothing typed for one stays for the next. The
+    // one on show stays as it is, with what is typed in it.
     function choose(kind, id) {
+        if (kind === view && id === viewId) return
+        if (sheetAtRisk) return leaveSheet(function() { choose(kind, id) })
         view = ""
         viewId = id
         view = kind
     }
 
-    // run sends one of Requests.js's requests; done is shown when it succeeds.
-    function run(request, done) {
-        if (request) daemon.run(request.method, request.path, request.body, done === undefined ? tr("done") : done)
+    // run sends one of Requests.js's requests, with the words for its outcome
+    // (Daemon.announce): name at least.
+    function run(request, words) {
+        if (request) daemon.run(request.method, request.path, request.body, Object.assign({ done: tr("done") }, words))
+    }
+
+    // act does what a problem offers: opens the view made for it (the
+    // recovery sheet), asks before it deletes, or sends the request.
+    function act(problem, action) {
+        if (action.view) choose(action.view, "")
+        else if (action.id === "confirm") confirmDeletions(problem.folder)
+        else if (action.id === "giveUp") giveUp(problem)
+        else run(Requests.forProblem(problem, action.id),
+            { name: Model.named(tr(action.tip), Model.problemWhere(problem, deviceList)) })
+    }
+
+    // confirmDeletions asks with the number of files, which the daemon then
+    // holds to: it refuses when more of them wait by the time of the answer.
+    function confirmDeletions(folderId) {
+        var folder = Model.byId(folderList, folderId)
+        var count = folder ? folder.pendingDeletions || 0 : 0
+        // Done in the meantime: there is nothing left to ask.
+        if (count === 0) return daemon.refresh()
+        // Version 0.14.4 does not read the number, and applies all that waits.
+        if (!(info.api >= 1)) return daemon.report(tr("desktop.oldDaemon"))
+        var name = Model.folderTitle(folder)
+        ask(strings.n("manager.deletionsConfirm", count).arg(name), tr("manager.deletionsButton"), function() {
+            run(Requests.confirmDeletions(folderId, count), { name: Model.named(tr("action.confirmDeletions"), name) })
+        })
+    }
+
+    // giveUp asks before a restoration waits no more for the node that a
+    // problem names: the files that it alone keeps are lost to it.
+    function giveUp(problem) {
+        var name = Model.deviceName(problem.device, deviceList)
+        var button = tr("action.giveUpNode")
+        ask(tr("manager.giveUpConfirm").arg(name), button, function() {
+            run(Requests.giveUp(problem), { name: Model.named(button, name), done: tr("manager.givenUp").arg(name) })
+        })
     }
 
     // ask shows the confirmation dialog for an action that is hard to undo.
@@ -96,13 +139,29 @@ ApplicationWindow {
         confirm.open()
     }
 
-    // say shows a word from the window itself, for a moment.
+    // leaveSheet asks before a sheet that was not printed goes away.
+    function leaveSheet(then) {
+        ask(tr("sheet.leaveConfirm"), tr("sheet.leaveButton"), function() {
+            sheetAtRisk = false
+            then()
+        })
+    }
+
+    onClosing: function(close) {
+        if (!sheetAtRisk) return
+        close.accepted = false
+        leaveSheet(function() { win.close() })
+    }
+
+    // say shows a word from the window itself, for a moment. It does not hide
+    // what failed.
     function say(text) {
         flash = text
         flashTimer.restart()
     }
 
     function copy(text) {
+        daemon.clearError()
         clipboard.text = String(text)
         clipboard.selectAll()
         clipboard.copy()
@@ -111,6 +170,21 @@ ApplicationWindow {
 
     Timer { interval: 30000; repeat: true; running: true; onTriggered: win.now = Date.now() }
     Timer { id: flashTimer; interval: 2500; onTriggered: win.flash = "" }
+    Timer { id: doubleClick; interval: Qt.styleHints.mouseDoubleClickInterval }
+    Timer { interval: 600; running: daemon.busy; onTriggered: win.slow = true }
+    Connections {
+        target: daemon
+        function onBusyChanged() {
+            if (daemon.busy) {
+                doubleClick.restart()
+                win.flash = ""
+            } else {
+                win.slow = false
+            }
+        }
+        // What went well before is not what is said last.
+        function onErrorChanged() { if (daemon.error !== "") win.flash = "" }
+    }
     Binding { target: daemon; property: "watching"; value: win.visible }
     TextEdit { id: clipboard; visible: false }
 
@@ -138,14 +212,14 @@ ApplicationWindow {
             ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 2
-                Label {
+                Plain {
                     Layout.fillWidth: true
                     text: daemon.loaded ? win.stateText : ""
                     font.pixelSize: 20
                     font.weight: Font.DemiBold
                     elide: Text.ElideRight
                 }
-                Label {
+                Plain {
                     Layout.fillWidth: true
                     visible: daemon.online
                     text: (win.info.name || "") + " · " + Model.shortId(win.info.deviceId)
@@ -174,7 +248,7 @@ ApplicationWindow {
             Layout.fillWidth: true
             Layout.fillHeight: true
 
-            // The daemon does not answer: say so, and how to start it.
+            // The daemon is stopped, or stuck: say so, and how to start it.
             ColumnLayout {
                 anchors.centerIn: parent
                 width: Math.min(parent.width - 80, 520)
@@ -182,19 +256,20 @@ ApplicationWindow {
                 spacing: 10
 
                 Glyph { Layout.alignment: Qt.AlignHCenter; name: "offline"; color: theme.faint; size: 48 }
-                Label {
+                Plain {
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
-                    text: win.tr("state.offline")
+                    text: win.stateText
                     font.pixelSize: 18
                 }
                 // systemd starts it on Linux, launchd on a Mac.
-                Label {
+                readonly property string help: daemon.silent ? "silentHelp" : "offlineHelp"
+                Plain {
                     objectName: "offlineHelp"
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
-                    text: win.tr(Qt.platform.os === "osx" ? "desktop.offlineHelpMac" : "state.offlineHelp").arg(brand.daemon)
+                    text: win.tr(Qt.platform.os === "osx" ? "desktop." + parent.help + "Mac" : "state." + parent.help).arg(brand.daemon)
                     color: theme.dim
                 }
             }
@@ -217,7 +292,7 @@ ApplicationWindow {
 
                         SectionTitle { text: win.tr("section.problems"); visible: win.info.problems.length > 0 }
                         Repeater {
-                            model: win.info.problems
+                            model: Model.shownProblems(win.info.problems)
                             delegate: Item {
                                 id: problem
                                 required property var modelData
@@ -231,19 +306,17 @@ ApplicationWindow {
                                     width: parent.width - 24
                                     glyph: problem.modelData.level === "error" ? "error" : "warning"
                                     glyphColor: problem.modelData.level === "error" ? theme.red : theme.yellow
-                                    title: Model.problemHeading(problem.modelData, win.deviceList, win.tr)
+                                    title: Model.problemHeading(problem.modelData, win.deviceList, win.tr, win.fmt)
                                     meta: Model.problemMeta(problem.modelData, win.now, win.tr, win.fmt)
 
                                     Repeater {
                                         model: Model.problemActions(problem.modelData)
                                         IconButton {
                                             required property var modelData
+                                            enabled: !win.busy
                                             glyph: Icons.ACTIONS[modelData.id] || "check"
                                             tip: win.tr(modelData.tip)
-                                            // An action with a view of its own opens it
-                                            // (the recovery sheet); the others are requests.
-                                            onClicked: modelData.view ? win.choose(modelData.view, "")
-                                                : win.run(Requests.forProblem(problem.modelData, modelData.id))
+                                            onClicked: win.act(problem.modelData, modelData)
                                         }
                                     }
                                 }
@@ -286,7 +359,7 @@ ApplicationWindow {
                                 required property var modelData
                                 glyph: "device"
                                 glyphColor: modelData.connected ? theme.green : theme.faint
-                                title: modelData.name || Model.shortId(modelData.id)
+                                title: Model.deviceTitle(modelData)
                                 meta: Model.deviceMeta(modelData, win.now, win.tr, win.fmt)
                                 selected: win.view === "device" && win.viewId === modelData.id
                                 onClicked: win.choose("device", modelData.id)
@@ -330,7 +403,9 @@ ApplicationWindow {
         Rectangle {
             id: report
             readonly property bool failed: daemon.error !== ""
-            readonly property string message: failed ? daemon.error : win.flash !== "" ? win.flash : daemon.notice
+            readonly property string done: win.flash !== "" ? win.flash : daemon.notice
+            readonly property bool waiting: !failed && done === "" && win.slow
+            readonly property string message: failed ? Model.clean(daemon.error) : waiting ? win.tr("busy") : done
 
             Layout.fillWidth: true
             visible: message !== ""
@@ -344,8 +419,12 @@ ApplicationWindow {
                 anchors.rightMargin: 12
                 spacing: 10
 
-                Glyph { name: report.failed ? "error" : "check"; color: report.failed ? theme.red : theme.green; size: 18 }
-                Label { Layout.fillWidth: true; text: report.message; wrapMode: Text.Wrap }
+                Glyph {
+                    name: report.failed ? "error" : report.waiting ? "sync" : "check"
+                    color: report.failed ? theme.red : report.waiting ? theme.accent : theme.green
+                    size: 18
+                }
+                Plain { Layout.fillWidth: true; text: report.message; wrapMode: Text.Wrap }
                 IconButton {
                     opacity: report.failed ? 1 : 0
                     enabled: report.failed
@@ -363,7 +442,7 @@ ApplicationWindow {
         width: Math.min(460, win.width - 48)
         modal: true
 
-        contentItem: Label { id: confirmMessage; wrapMode: Text.Wrap }
+        contentItem: Plain { id: confirmMessage; wrapMode: Text.Wrap }
         footer: DialogButtonBox {
             Button {
                 text: win.tr("pair.cancel")
@@ -377,8 +456,14 @@ ApplicationWindow {
                 DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
             }
         }
-        onAccepted: if (win.pendingAction) win.pendingAction()
-        onClosed: win.pendingAction = null
+        // Taken out before it is done: a second click, while the dialog goes
+        // away, has nothing left to do.
+        onAccepted: {
+            var action = win.pendingAction
+            win.pendingAction = null
+            if (action) action()
+        }
+        onRejected: win.pendingAction = null
     }
 
     // ============================================================ views
@@ -396,7 +481,7 @@ ApplicationWindow {
 
         ColumnLayout {
             id: fv
-            readonly property var found: win.byId(win.folderList, win.viewId)
+            readonly property var found: Model.byId(win.folderList, win.viewId)
             readonly property var f: found || ({ devices: [] })
             readonly property string name: found ? Model.folderTitle(f) : ""
             readonly property bool shareable: !!found && f.type !== "vault"
@@ -414,14 +499,14 @@ ApplicationWindow {
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 2
-                    Label {
+                    Plain {
                         Layout.fillWidth: true
                         text: fv.name
                         font.pixelSize: 22
                         font.weight: Font.DemiBold
                         elide: Text.ElideRight
                     }
-                    Label {
+                    Plain {
                         Layout.fillWidth: true
                         text: fv.found ? Model.folderMeta(fv.f, win.tr, win.fmt) : ""
                         color: theme.dim
@@ -431,23 +516,25 @@ ApplicationWindow {
                 Button {
                     visible: fv.shareable
                     flat: true
+                    enabled: !win.busy
                     text: win.tr(fv.f.paused ? "action.resume" : "action.pause")
-                    onClicked: win.run(Requests.setPaused(fv.f.id, !fv.f.paused))
+                    onClicked: win.run(Requests.setPaused(fv.f.id, !fv.f.paused), { name: Model.named(text, fv.name) })
                 }
             }
 
             Card {
                 visible: !!fv.found
                 Line {
-                    title: fv.f.path || ""
+                    title: Model.clean(fv.f.path)
                     meta: fv.found ? win.tr("manager.folderInfo").arg(fv.f.id).arg(win.tr("type." + fv.f.type)) : ""
                     IconButton {
                         visible: !!fv.f.path
                         glyph: "open"
                         tip: win.tr("action.open")
-                        onClicked: Qt.openUrlExternally("file://" + encodeURI(String(fv.f.path)))
+                        onClicked: Qt.openUrlExternally(Model.fileUrl(fv.f.path))
                     }
                 }
+                Hint { visible: (fv.f.receiveOnlyChanges || 0) > 0; text: win.tr("manager.typeHelp.receiveonly"); leftPadding: 0 }
             }
 
             // A mass deletion waits for a yes.
@@ -459,8 +546,9 @@ ApplicationWindow {
                     title: strings.n("manager.deletions", fv.f.pendingDeletions || 0)
                     Button {
                         flat: true
+                        enabled: !win.busy
                         text: win.tr("action.confirmDeletions")
-                        onClicked: win.run(Requests.confirmDeletions(fv.f.id))
+                        onClicked: win.confirmDeletions(fv.f.id)
                     }
                 }
             }
@@ -477,12 +565,14 @@ ApplicationWindow {
                         readonly property var device: modelData.device
                         glyph: "device"
                         glyphColor: device && device.connected ? theme.green : theme.faint
-                        title: device && device.name ? device.name : Model.shortId(modelData.id)
+                        title: device ? Model.deviceTitle(device) : Model.shortId(modelData.id)
                         meta: device ? Model.deviceMeta(device, win.now, win.tr, win.fmt) : win.tr("manager.unknownDevice")
                         IconButton {
+                            enabled: !win.busy
                             glyph: "minus"
                             tip: win.tr("manager.unshare")
-                            onClicked: win.run(Requests.unshare(fv.f.id, member.modelData.id))
+                            onClicked: win.run(Requests.unshare(fv.f.id, member.modelData.id),
+                                { name: Model.named(tip, fv.name, member.title) })
                         }
                     }
                 }
@@ -498,12 +588,14 @@ ApplicationWindow {
                         required property var modelData
                         glyph: "device"
                         glyphColor: modelData.connected ? theme.green : theme.faint
-                        title: modelData.name || Model.shortId(modelData.id)
+                        title: Model.deviceTitle(modelData)
                         meta: Model.deviceMeta(modelData, win.now, win.tr, win.fmt)
                         IconButton {
+                            enabled: !win.busy
                             glyph: "add"
                             tip: win.tr("manager.share")
-                            onClicked: win.run(Requests.share(fv.f.id, candidate.modelData.id))
+                            onClicked: win.run(Requests.share(fv.f.id, candidate.modelData.id),
+                                { name: Model.named(tip, fv.name, candidate.title) })
                         }
                     }
                 }
@@ -516,8 +608,9 @@ ApplicationWindow {
                 text: win.tr("manager.stop")
                 onClicked: {
                     var id = fv.f.id
+                    var words = { name: Model.named(text, fv.name), undone: win.tr("manager.stopUndone").arg(fv.name) }
                     win.ask(win.tr("manager.stopConfirm").arg(fv.name), win.tr("manager.stopButton"), function() {
-                        win.run(Requests.removeFolder(id))
+                        win.run(Requests.removeFolder(id), words)
                         win.choose("", "")
                     })
                 }
@@ -531,11 +624,12 @@ ApplicationWindow {
 
         ColumnLayout {
             id: dv
-            readonly property var found: win.byId(win.deviceList, win.viewId)
+            readonly property var found: Model.byId(win.deviceList, win.viewId)
             readonly property var d: found || ({})
-            readonly property string name: found ? (d.name || Model.shortId(d.id)) : ""
+            readonly property string name: found ? Model.deviceTitle(d) : ""
             readonly property var shared: found ? Model.deviceFolders(d.id, win.folderList, true) : []
             readonly property var candidates: found ? Model.deviceFolders(d.id, win.folderList, false) : []
+            readonly property string hereOnly: Model.hereOnly(win.info, win.viewId, win.tr)
             spacing: 18
 
             Message { visible: !dv.found; text: win.tr("manager.gone") }
@@ -549,14 +643,14 @@ ApplicationWindow {
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 2
-                    Label {
+                    Plain {
                         Layout.fillWidth: true
                         text: dv.name
                         font.pixelSize: 22
                         font.weight: Font.DemiBold
                         elide: Text.ElideRight
                     }
-                    Label {
+                    Plain {
                         Layout.fillWidth: true
                         text: dv.found ? Model.deviceMeta(dv.d, win.now, win.tr, win.fmt) : ""
                         color: theme.dim
@@ -602,11 +696,26 @@ ApplicationWindow {
                         meta: Model.folderMeta(modelData, win.tr, win.fmt)
                         IconButton {
                             visible: sharedFolder.modelData.type !== "vault"
+                            enabled: !win.busy
                             glyph: "minus"
                             tip: win.tr("manager.unshareFolder")
-                            onClicked: win.run(Requests.unshare(sharedFolder.modelData.id, dv.d.id))
+                            onClicked: win.run(Requests.unshare(sharedFolder.modelData.id, dv.d.id),
+                                { name: Model.named(tip, sharedFolder.title, dv.name) })
                         }
                     }
+                }
+            }
+
+            // The warning that there is no sheet goes once one is made: this
+            // leads to another.
+            Card {
+                visible: dv.d.trust === "untrusted" && dv.shared.length > 0
+                Heading { text: win.tr("sheet.title") }
+                Hint { text: win.tr("sheet.text"); leftPadding: 0 }
+                Button {
+                    flat: true
+                    text: win.tr("action.recoverySheet")
+                    onClicked: win.choose("sheet", "")
                 }
             }
 
@@ -622,24 +731,28 @@ ApplicationWindow {
                         title: Model.folderTitle(modelData)
                         meta: Model.folderMeta(modelData, win.tr, win.fmt)
                         IconButton {
+                            enabled: !win.busy
                             glyph: "add"
                             tip: win.tr("manager.shareFolderTip")
-                            onClicked: win.run(Requests.share(otherFolder.modelData.id, dv.d.id))
+                            onClicked: win.run(Requests.share(otherFolder.modelData.id, dv.d.id),
+                                { name: Model.named(tip, otherFolder.title, dv.name) })
                         }
                     }
                 }
             }
 
-            Hint { visible: !!dv.found; text: win.tr("manager.revokeHelp"); leftPadding: 0 }
+            Hint { visible: !!dv.found; text: dv.hereOnly || win.tr("manager.revokeHelp"); leftPadding: 0 }
             Button {
                 visible: !!dv.found
                 flat: true
                 Material.foreground: theme.red
-                text: win.tr("manager.revoke")
+                text: win.tr(dv.hereOnly ? "manager.revokeHere" : "manager.revoke")
                 onClicked: {
                     var id = dv.d.id
-                    win.ask(win.tr("manager.revokeConfirm").arg(dv.name), win.tr("manager.revokeButton"), function() {
-                        win.run(Requests.revoke(id))
+                    var words = { name: Model.named(text, dv.name), undone: win.tr("manager.revokeUndone").arg(dv.name) }
+                    var question = win.tr(dv.hereOnly ? "manager.revokeHereConfirm" : "manager.revokeConfirm")
+                    win.ask(Model.fill(question, dv.name, dv.hereOnly), win.tr("manager.revokeButton"), function() {
+                        win.run(Requests.revoke(id), words)
                         win.choose("", "")
                     })
                 }
@@ -653,16 +766,24 @@ ApplicationWindow {
 
         ColumnLayout {
             id: ov
-            readonly property var found: win.byId(win.info.offered, win.viewId)
+            readonly property var found: Model.byId(win.info.offered, win.viewId)
             readonly property var o: found || ({})
             readonly property string name: o.label || o.id || ""
             spacing: 18
 
             function accept() {
-                if (offeredPath.text.trim() === "") return
-                var id = ov.o.id
-                win.run(Requests.accept(id, offeredPath.text))
-                win.choose("folder", id)
+                if (win.busy || offeredPath.text.trim() === "") return
+                offeredForm.send(Requests.accept(ov.o.id, offeredPath.text))
+            }
+
+            // The place to suggest is given once: what is typed over it is
+            // the person's, whatever the daemon says in the meantime.
+            Component.onCompleted: offeredPath.text = Model.suggestedPath(ov.o.label, ov.o.id)
+
+            Submission {
+                id: offeredForm
+                name: Model.named(win.tr("action.accept"), ov.name)
+                onAccepted: win.choose("folder", win.viewId)
             }
 
             Message { visible: !ov.found; text: win.tr("manager.gone") }
@@ -676,14 +797,14 @@ ApplicationWindow {
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 2
-                    Label {
+                    Plain {
                         Layout.fillWidth: true
                         text: ov.name
                         font.pixelSize: 22
                         font.weight: Font.DemiBold
                         elide: Text.ElideRight
                     }
-                    Label {
+                    Plain {
                         Layout.fillWidth: true
                         text: win.tr("manager.offeredBy").arg(Model.deviceName(ov.o.device, win.deviceList))
                         color: theme.dim
@@ -694,28 +815,34 @@ ApplicationWindow {
 
             Card {
                 visible: !!ov.found
-                Label { Layout.fillWidth: true; text: win.tr("manager.offeredHelp"); wrapMode: Text.Wrap }
+                Plain { Layout.fillWidth: true; text: win.tr("manager.offeredHelp"); wrapMode: Text.Wrap }
                 TextField {
                     id: offeredPath
                     Layout.fillWidth: true
                     placeholderText: win.tr("addFolder.path")
-                    text: Model.suggestedPath(ov.o.label, ov.o.id)
                     onAccepted: ov.accept()
                 }
+                Refusal { form: offeredForm }
                 RowLayout {
                     spacing: 8
                     Primary {
-                        enabled: offeredPath.text.trim() !== ""
+                        enabled: !win.busy && offeredPath.text.trim() !== ""
                         text: win.tr("action.accept")
                         onClicked: ov.accept()
                     }
                     Button {
                         flat: true
+                        enabled: !win.busy
                         text: win.tr("manager.ignore")
                         onClicked: {
                             var id = ov.o.id
+                            var words = {
+                                name: Model.named(text, ov.name),
+                                undone: win.tr("manager.ignoreUndone").arg(ov.name),
+                                done: win.tr("offered.ignored")
+                            }
                             win.ask(win.tr("manager.ignoreConfirm").arg(ov.name), win.tr("manager.ignoreButton"), function() {
-                                win.run(Requests.ignore(id), win.tr("offered.ignored"))
+                                win.run(Requests.ignore(id), words)
                                 win.choose("", "")
                             })
                         }
@@ -737,6 +864,7 @@ ApplicationWindow {
             id: nf
             property string type: "sendreceive"
             property var chosen: []
+            property string newId: ""
             readonly property string defaultName: Model.labelFromPath(pathField.text)
             spacing: 18
 
@@ -746,18 +874,23 @@ ApplicationWindow {
 
             function create() {
                 var path = pathField.text.trim()
-                if (path === "") return
+                if (win.busy || path === "") return
                 var label = nameField.text.trim() || defaultName || path
-                var id = Model.newFolderId(label, Model.randomTail())
-                win.run(Requests.createFolder(id, path, label, type, chosen))
-                win.choose("folder", id)
+                newId = Model.newFolderId(label, Model.randomTail())
+                newForm.send(Requests.createFolder(newId, path, label, type, chosen))
+            }
+
+            Submission {
+                id: newForm
+                name: Model.named(win.tr("manager.create"), pathField.text)
+                onAccepted: win.choose("folder", nf.newId)
             }
 
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 14
                 Glyph { name: "folder"; color: theme.accent; size: 32 }
-                Label {
+                Plain {
                     Layout.fillWidth: true
                     text: win.tr("manager.newFolder")
                     font.pixelSize: 22
@@ -786,7 +919,7 @@ ApplicationWindow {
                     id: nameField
                     Layout.fillWidth: true
                     placeholderText: nf.defaultName !== ""
-                        ? win.tr("manager.nameDefault").arg(nf.defaultName) : win.tr("manager.name")
+                        ? win.tr("manager.nameDefault").arg(Model.unmarked(nf.defaultName)) : win.tr("manager.name")
                     onAccepted: nf.create()
                 }
             }
@@ -810,9 +943,9 @@ ApplicationWindow {
                 Hint { visible: win.deviceList.length === 0; text: win.tr("manager.noDevice"); leftPadding: 0 }
                 Repeater {
                     model: win.deviceList
-                    CheckBox {
+                    Check {
                         required property var modelData
-                        text: (modelData.name || Model.shortId(modelData.id)) + " · "
+                        text: Model.deviceTitle(modelData) + " · "
                             + win.tr(modelData.trust === "untrusted" ? "device.untrusted" : "device.trusted")
                         checked: nf.chosen.indexOf(modelData.id) >= 0
                         onClicked: nf.toggle(modelData.id)
@@ -820,8 +953,9 @@ ApplicationWindow {
                 }
             }
 
+            Refusal { form: newForm }
             Primary {
-                enabled: pathField.text.trim() !== ""
+                enabled: !win.busy && pathField.text.trim() !== ""
                 text: win.tr("manager.create")
                 onClicked: nf.create()
             }
@@ -843,33 +977,55 @@ ApplicationWindow {
             id: sv
             objectName: "sheetView"
             property var sheet: null
-            property int pending: -1
             readonly property string layout: sv.sheet ? Model.sheetLayout(sv.sheet.text) : ""
+            readonly property string created: sv.sheet ? new Date(sv.sheet.created).toLocaleString(Qt.locale(), Locale.ShortFormat) : ""
             readonly property var lines: sv.sheet ? [
-                win.tr("sheet.created").arg(new Date(sv.sheet.created).toLocaleString(Qt.locale(), Locale.ShortFormat)),
-                win.tr("sheet.folders").arg((sv.sheet.folders || []).join(", ")),
-                win.tr("sheet.nodes").arg((sv.sheet.nodes || []).join(", "))
-            ] : []
+                win.tr("sheet.created").arg(sv.created),
+                win.tr("sheet.folders").arg(sv.names(sv.sheet.folders)),
+                win.tr("sheet.nodes").arg(sv.names(sv.sheet.nodes))
+            ].concat(sv.sheet.qr ? [] : [win.tr("sheet.noQr")]) : []
             spacing: 18
 
+            function names(list) {
+                return (list || []).map(function(name) { return Model.clean(name) }).join(", ")
+            }
+
             function create() {
-                sv.pending = daemon.call("POST", "/recovery-sheet", null)
+                sheetForm.send(Requests.recoverySheet())
             }
 
+            // A sheet of which a page is missing restores nothing: what came
+            // out is said, and how many pages that is. The foot of a page ends
+            // with a character that no sheet has: some viewers copy several
+            // pages without a break between two of them.
             function printSheet() {
-                var page = sv.lines.concat(["", win.tr("sheet.restore").arg(brand.cli), win.tr("sheet.warning")])
-                if (printer.printSheet(win.tr("sheet.title"), page, sv.layout, sv.sheet.qr ? sv.sheet.qr.rows : []))
-                    win.say(win.tr("sheet.printed"))
+                var above = sv.lines.concat(["", win.tr("sheet.restore").arg(brand.cli), win.tr("sheet.warning")])
+                var pages = printer.printSheet(win.tr("sheet.title"), above, sv.layout, sv.sheet.qr ? sv.sheet.qr.rows : [],
+                    win.tr("sheet.page").arg(sv.created))
+                if (pages > 0) {
+                    win.sheetAtRisk = false
+                    daemon.clearError()
+                    win.say(strings.n("sheet.printed", pages))
+                } else if (pages < 0) {
+                    daemon.report(win.tr("sheet.printFailed"))
+                }
             }
 
-            Connections {
-                target: daemon
+            function hide() {
+                if (win.sheetAtRisk) win.leaveSheet(function() { sv.sheet = null })
+                else sv.sheet = null
+            }
 
-                function onReplied(id, ok, reply, error) {
-                    if (id !== sv.pending) return
-                    sv.pending = -1
-                    if (ok && reply && reply.text) sv.sheet = reply
-                    else daemon.report(error)
+            Submission {
+                id: sheetForm
+                name: win.tr("sheet.create")
+                lost: win.tr("sheet.lost")
+                // One on its way is as lost as one on show if the view goes.
+                onWaitingChanged: win.sheetAtRisk = waiting
+                onAccepted: function(reply) {
+                    if (!reply.text) return
+                    sv.sheet = reply
+                    win.sheetAtRisk = true
                 }
             }
 
@@ -877,7 +1033,7 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 spacing: 14
                 Glyph { name: "lock"; color: theme.accent; size: 32 }
-                Label {
+                Plain {
                     Layout.fillWidth: true
                     text: win.tr("sheet.title")
                     font.pixelSize: 22
@@ -886,11 +1042,12 @@ ApplicationWindow {
             }
 
             Card {
-                Label { Layout.fillWidth: true; text: win.tr("sheet.text"); wrapMode: Text.Wrap }
-                Label { Layout.fillWidth: true; text: win.tr("sheet.warning"); color: theme.yellow; wrapMode: Text.Wrap }
+                Plain { Layout.fillWidth: true; text: win.tr("sheet.text") + " " + win.tr("sheet.without"); wrapMode: Text.Wrap }
+                Plain { Layout.fillWidth: true; text: win.tr("sheet.warning"); color: theme.yellow; wrapMode: Text.Wrap }
+                Refusal { form: sheetForm }
                 Primary {
                     visible: !sv.sheet
-                    enabled: sv.pending < 0
+                    enabled: !win.busy
                     text: win.tr("sheet.create")
                     onClicked: sv.create()
                 }
@@ -898,10 +1055,18 @@ ApplicationWindow {
 
             Card {
                 visible: !!sv.sheet
-                Label {
+                Plain {
                     Layout.fillWidth: true
                     text: sv.lines.join("\n")
                     color: theme.dim
+                    wrapMode: Text.Wrap
+                }
+                // Not on the paper: it is only so until one of them is back.
+                Plain {
+                    Layout.fillWidth: true
+                    visible: !!(sv.sheet && sv.sheet.connected && !sv.sheet.connected.length)
+                    text: win.tr("sheet.unreceived")
+                    color: theme.yellow
                     wrapMode: Text.Wrap
                 }
                 TextEdit {
@@ -923,7 +1088,7 @@ ApplicationWindow {
                     offer: sv.sheet && sv.sheet.qr ? sv.sheet.qr : null
                     side: 300
                 }
-                Label {
+                Plain {
                     Layout.fillWidth: true
                     text: win.tr("sheet.restore").arg(brand.cli)
                     color: theme.dim
@@ -938,7 +1103,7 @@ ApplicationWindow {
                     Button {
                         flat: true
                         text: win.tr("sheet.hide")
-                        onClicked: sv.sheet = null
+                        onClicked: sv.hide()
                     }
                 }
             }
@@ -954,10 +1119,9 @@ ApplicationWindow {
             objectName: "pairView"
             property bool untrusted: false
             property var granted: []
-            // The code being shown, and the call that asked for it.
-            property var offer: null
-            property int pending: -1
-            property double offerTime: 0
+            // The code being shown: the daemon client keeps it, to cancel it
+            // whichever way it goes out of sight.
+            readonly property var offer: daemon.code.payload ? Model.parseOffer(JSON.stringify(daemon.code)) : null
             property double tick: Date.now()
             property string joinError: ""
             property string useError: ""
@@ -969,74 +1133,50 @@ ApplicationWindow {
                 granted = granted.indexOf(id) < 0 ? granted.concat([id]) : granted.filter(function(other) { return other !== id })
             }
 
-            // show asks the daemon for a code, with the trust and the folders
-            // chosen above.
+            // show asks for a code, with the trust and the folders chosen
+            // above.
             function show() {
-                offer = null
-                var request = Requests.pairing(untrusted, granted)
-                pending = daemon.call(request.method, request.path, request.body)
-            }
-
-            function cancel() {
-                if (offer) win.run(Requests.cancelPairing())
-                offer = null
+                daemon.showCode(Requests.pairing(untrusted, granted).body)
             }
 
             function adopt() {
-                if (!Requests.isJoinString(joinField.text)) {
-                    joinError = win.tr("manager.badJoin")
-                    return
-                }
-                joinError = ""
-                win.run(Requests.adopt(joinField.text, untrusted, granted))
-                joinField.text = ""
+                if (win.busy) return
+                joinError = Requests.isJoinString(joinField.text) ? "" : win.tr("manager.badJoin")
+                if (joinError === "") joinForm.send(Requests.adopt(joinField.text, untrusted, granted))
             }
 
             function use() {
-                if (!Requests.isPairString(useField.text)) {
-                    useError = win.tr("desktop.badPair")
-                    return
-                }
-                useError = ""
-                win.run(Requests.use(useField.text))
-                useField.text = ""
+                if (win.busy) return
+                useError = Requests.isPairString(useField.text) ? "" : win.tr("desktop.badPair")
+                if (useError === "") useForm.send(Requests.use(useField.text))
             }
 
-            // A code left on the screen is of no use once the view is gone.
-            Component.onDestruction: if (offer) daemon.run("DELETE", "/pairing", null, "")
+            // met is for a device found with a pasted text, which has served.
+            function met(field, device) {
+                field.text = ""
+                win.say(device && device.name ? win.tr("pair.done").arg(Model.clean(device.name)) : win.tr("done"))
+            }
 
-            Timer { interval: 1000; repeat: true; running: !!pv.offer; onTriggered: pv.tick = Date.now() }
+            // A code opens the group to whoever has it: none stays valid once
+            // the view is gone.
+            Component.onDestruction: daemon.dropCode()
+
+            Timer { interval: 1000; repeat: true; running: !!pv.offer; triggeredOnStart: true; onTriggered: pv.tick = Date.now() }
 
             Connections {
                 target: daemon
-
-                function onReplied(id, ok, reply, error) {
-                    if (id !== pv.pending) return
-                    pv.pending = -1
-                    var parsed = ok ? Model.parseOffer(JSON.stringify(reply)) : null
-                    if (parsed && parsed.ok) {
-                        pv.offerTime = Date.now() - 1000
-                        pv.tick = Date.now()
-                        pv.offer = parsed
-                    } else {
-                        daemon.report(error)
-                    }
-                }
-
-                // The device that scanned the code is in: the code is spent.
-                function onPublished(event) {
-                    if (event.type === "device-paired" && pv.offer && Date.parse(event.time) >= pv.offerTime) {
-                        pv.offer = null
-                        win.say(win.tr("pair.done").arg(event.name || ""))
-                    }
-                }
+                function onCodeUsed(name) { win.say(win.tr("pair.done").arg(Model.clean(name))) }
+                function onCodeLost() { daemon.report(win.tr("pair.lost")) }
             }
+
+            Submission { id: joinForm; name: win.tr("manager.adopt"); onAccepted: function(reply) { pv.met(joinField, reply) } }
+            Submission { id: useForm; name: win.tr("desktop.useButton"); onAccepted: function(reply) { pv.met(useField, reply) } }
 
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 14
                 Glyph { name: "devices"; color: theme.accent; size: 32 }
-                Label {
+                Plain {
                     Layout.fillWidth: true
                     text: win.tr("manager.addDevice")
                     font.pixelSize: 22
@@ -1065,7 +1205,7 @@ ApplicationWindow {
                 Heading { text: win.tr("manager.grant") }
                 Repeater {
                     model: pv.grantable
-                    CheckBox {
+                    Check {
                         required property var modelData
                         text: Model.folderTitle(modelData)
                         checked: pv.granted.indexOf(modelData.id) >= 0
@@ -1076,7 +1216,7 @@ ApplicationWindow {
 
             Primary {
                 visible: !pv.offer
-                enabled: pv.pending < 0
+                enabled: !win.busy
                 text: win.tr("manager.showCode")
                 onClicked: pv.show()
             }
@@ -1084,15 +1224,15 @@ ApplicationWindow {
             // The code: to scan, or to paste on the other device.
             Card {
                 visible: !!pv.offer
-                Label { Layout.fillWidth: true; text: win.tr("pair.scan"); wrapMode: Text.Wrap }
+                Plain { Layout.fillWidth: true; text: win.tr("pair.scan"); wrapMode: Text.Wrap }
                 QrCode { Layout.alignment: Qt.AlignHCenter; offer: pv.offer; faded: pv.remaining === 0 }
-                Label {
+                Plain {
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
                     text: pv.remaining > 0 ? win.tr("pair.expires").arg(Model.formatCountdown(pv.remaining)) : win.tr("pair.expired")
                     color: pv.remaining > 0 ? theme.dim : theme.yellow
                 }
-                Label {
+                Plain {
                     Layout.fillWidth: true
                     text: pv.offer ? pv.offer.payload : ""
                     color: theme.dim
@@ -1108,13 +1248,14 @@ ApplicationWindow {
                     }
                     Button {
                         flat: true
+                        enabled: !win.busy
                         text: win.tr("desktop.newCode")
                         onClicked: pv.show()
                     }
                     Button {
                         flat: true
                         text: win.tr("pair.cancel")
-                        onClicked: pv.cancel()
+                        onClicked: daemon.dropCode()
                     }
                 }
             }
@@ -1127,13 +1268,16 @@ ApplicationWindow {
                 TextField {
                     id: joinField
                     Layout.fillWidth: true
+                    readOnly: joinForm.waiting
                     placeholderText: win.tr("manager.joinPlaceholder")
                     onAccepted: pv.adopt()
                 }
                 Hint { visible: pv.joinError !== ""; text: pv.joinError; color: theme.red; leftPadding: 0 }
+                Refusal { form: joinForm }
+                Hint { visible: joinForm.waiting; text: win.tr("pair.meeting"); leftPadding: 0 }
                 Button {
                     flat: true
-                    enabled: joinField.text.trim() !== ""
+                    enabled: !win.busy && joinField.text.trim() !== ""
                     text: win.tr("manager.adopt")
                     onClicked: pv.adopt()
                 }
@@ -1148,13 +1292,16 @@ ApplicationWindow {
                 TextField {
                     id: useField
                     Layout.fillWidth: true
+                    readOnly: useForm.waiting
                     placeholderText: win.tr("desktop.usePlaceholder")
                     onAccepted: pv.use()
                 }
                 Hint { visible: pv.useError !== ""; text: pv.useError; color: theme.red; leftPadding: 0 }
+                Refusal { form: useForm }
+                Hint { visible: useForm.waiting; text: win.tr("pair.meeting"); leftPadding: 0 }
                 Button {
                     flat: true
-                    enabled: useField.text.trim() !== ""
+                    enabled: !win.busy && useField.text.trim() !== ""
                     text: win.tr("desktop.useButton")
                     onClicked: pv.use()
                 }
@@ -1166,8 +1313,24 @@ ApplicationWindow {
     // They only draw what they are given: nothing of the window is read from
     // inside them, so each could live in a file of its own.
 
+    // Plain: every text of the window. Names, paths and messages come from
+    // other devices: they are shown as they are written, never as markup,
+    // which could rewrite a question or have the window fetch an address.
+    component Plain: Label { textFormat: Text.PlainText }
+
+    // Check: a box to tick, whose text is plain too.
+    component Check: CheckBox {
+        id: check
+        contentItem: Plain {
+            leftPadding: check.indicator.width + check.spacing
+            text: check.text
+            elide: Text.ElideRight
+            verticalAlignment: Text.AlignVCenter
+        }
+    }
+
     // SectionTitle: the name of a part of the list.
-    component SectionTitle: Label {
+    component SectionTitle: Plain {
         width: parent ? parent.width : 0
         leftPadding: 16
         topPadding: 18
@@ -1180,7 +1343,7 @@ ApplicationWindow {
     }
 
     // Heading: the name of a part of the detail.
-    component Heading: Label {
+    component Heading: Plain {
         Layout.fillWidth: true
         color: theme.dim
         font.pixelSize: 13
@@ -1188,7 +1351,7 @@ ApplicationWindow {
     }
 
     // Hint: a quiet sentence, where there is nothing to list or to explain.
-    component Hint: Label {
+    component Hint: Plain {
         Layout.fillWidth: true
         width: parent ? parent.width : 0
         leftPadding: 16
@@ -1197,8 +1360,17 @@ ApplicationWindow {
         wrapMode: Text.Wrap
     }
 
+    // Refusal: why the daemon did not take a form, next to it.
+    component Refusal: Hint {
+        property Submission form: null
+        visible: form.error !== ""
+        text: Model.clean(form.error)
+        color: theme.red
+        leftPadding: 0
+    }
+
     // Message: what the detail says when it has nothing to show.
-    component Message: Label {
+    component Message: Plain {
         Layout.fillWidth: true
         topPadding: 80
         horizontalAlignment: Text.AlignHCenter
@@ -1243,7 +1415,7 @@ ApplicationWindow {
             radius: theme.radius
             color: !primary.enabled ? theme.rule : primary.down ? Qt.darker(theme.accent, 1.15) : theme.accent
         }
-        contentItem: Label {
+        contentItem: Plain {
             text: primary.text
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
@@ -1273,8 +1445,8 @@ ApplicationWindow {
             ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 1
-                Label { Layout.fillWidth: true; text: entry.title; elide: Text.ElideRight }
-                Label {
+                Plain { Layout.fillWidth: true; text: entry.title; elide: Text.ElideRight }
+                Plain {
                     Layout.fillWidth: true
                     visible: text !== ""
                     text: entry.meta
@@ -1302,8 +1474,8 @@ ApplicationWindow {
         ColumnLayout {
             Layout.fillWidth: true
             spacing: 1
-            Label { Layout.fillWidth: true; visible: text !== ""; text: line.title; wrapMode: Text.Wrap }
-            Label {
+            Plain { Layout.fillWidth: true; visible: text !== ""; text: line.title; wrapMode: Text.Wrap }
+            Plain {
                 Layout.fillWidth: true
                 visible: text !== ""
                 text: line.meta

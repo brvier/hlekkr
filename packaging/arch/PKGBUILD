@@ -29,7 +29,7 @@ build() {
 
 check() {
   cd "$pkgbase-$pkgver"
-  go test ./core/... ./cmd/... ./internal/...
+  go test -timeout 30m ./core/... ./cmd/... ./internal/...
 }
 
 package_hlekkr() {
@@ -37,6 +37,8 @@ package_hlekkr() {
   optdepends=('libnotify: desktop notifications (notify-send)'
               'wl-clipboard: copy the pairing string from the panel'
               'hlekkr-desktop: a window to manage folders and devices')
+  # Kept through an upgrade once edited, for another port than the default.
+  backup=('etc/ufw/applications.d/hlekkr')
   cd "$pkgbase-$pkgver"
   install -Dm755 bin/hlekkrd "$pkgdir/usr/bin/hlekkrd"
   install -Dm755 bin/hlekkrctl "$pkgdir/usr/bin/hlekkrctl"

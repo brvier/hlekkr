@@ -32,6 +32,10 @@ func TestDecomposedNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	other := newNode(t, "other", clock, Config{})
+	// Enough beside it for the deletion of one file not to be a massive one.
+	for _, beside := range []string{"a.txt", "b.txt", "c.txt", "d.txt"} {
+		other.write(beside, beside)
+	}
 
 	const dir, name = "Été", "Été/Reçu à garder.txt"
 	onDisk := filepath.Join(root, norm.NFD.String(name))

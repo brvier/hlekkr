@@ -234,6 +234,11 @@ private slots:
     void narrowPaper() {
         const QString sheet = longSheet(3000);
         Paper paper;
+        // Without a display, a Mac may give a font whose letters differ in
+        // width: how many groups a line holds then depends on the letters.
+        const QFontMetricsF fixed(QFontDatabase::systemFont(QFontDatabase::FixedFont), &paper);
+        if (!qFuzzyCompare(fixed.horizontalAdvance('W'), fixed.horizontalAdvance('I')))
+            QSKIP("no fixed width font here");
         QPainter painter(&paper);
         const QRect a5(0, 0, Paper::dots(108), Paper::dots(170));
         const int pages = Printer::paintSheet(painter, a5, "Fiche de secours", heading(), layout(sheet), {}, footer, [&paper] {

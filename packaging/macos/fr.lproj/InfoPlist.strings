@@ -1,0 +1,7 @@
+/* The reasons of Info.plist, as the system shows them to a person who reads French. */
+"NSLocalNetworkUsageDescription" = "Hlekkr cherche vos autres appareils sur le réseau local et synchronise avec eux.";
+"NSDesktopFolderUsageDescription" = "Hlekkr synchronise les dossiers que vous avez choisis sur le Bureau.";
+"NSDocumentsFolderUsageDescription" = "Hlekkr synchronise les dossiers que vous avez choisis dans Documents.";
+"NSDownloadsFolderUsageDescription" = "Hlekkr synchronise les dossiers que vous avez choisis dans Téléchargements.";
+"NSRemovableVolumesUsageDescription" = "Hlekkr synchronise les dossiers que vous avez choisis sur ce disque.";
+"NSNetworkVolumesUsageDescription" = "Hlekkr synchronise les dossiers que vous avez choisis sur ce volume.";

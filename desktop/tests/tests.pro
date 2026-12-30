@@ -31,3 +31,11 @@ SOURCES += \
     ../src/theme.cpp
 
 RESOURCES += ../src/resources.qrc fixtures.qrc
+
+# application.cpp has main.cpp in it, which needs this on a Mac.
+macos {
+    HEADERS += ../src/mac.h
+    OBJECTIVE_SOURCES += ../src/mac.mm
+    QMAKE_OBJECTIVE_CFLAGS += -fobjc-arc
+    LIBS += -framework AppKit -framework ServiceManagement -framework UserNotifications
+}

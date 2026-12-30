@@ -25,12 +25,17 @@ func TestDecomposedNames(t *testing.T) {
 	}
 	clock := &testClock{t: time.Unix(1700000000, 0)}
 	mac := newNode(t, "mac", clock, Config{})
+	mac.newIndex() // the one it has knows another directory
 	mac.f = New(Config{ID: "f", MaxBlockParallelism: 1}, disk, mac.db, mac.id, clock.now,
 		func(e Event) { mac.events = append(mac.events, e) })
 	if err := mac.f.Init(); err != nil {
 		t.Fatal(err)
 	}
 	other := newNode(t, "other", clock, Config{})
+	// Enough beside it for the deletion of one file not to be a massive one.
+	for _, beside := range []string{"a.txt", "b.txt", "c.txt", "d.txt"} {
+		other.write(beside, beside)
+	}
 
 	const dir, name = "Été", "Été/Reçu à garder.txt"
 	onDisk := filepath.Join(root, norm.NFD.String(name))

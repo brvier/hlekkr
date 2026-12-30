@@ -426,6 +426,10 @@ private slots:
     }
     void closingTheApplicationCancelsTheCode() {
         QFETCH(QString, gesture);
+#if defined(Q_OS_MACOS)
+        if (gesture != "quit")
+            QSKIP("the application stays in the menu bar: windowOnAMac");
+#endif
         QTemporaryDir dir;
         FakeDaemon fake(dir.filePath("api.sock"));
         world(fake);
@@ -844,7 +848,12 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!desk.daemon->online(), 30000);
         QCOMPARE(desk.window->property("stateText").toString(), desk.t("state.silent"));
         QVERIFY(desk.says(desk.t("state.silent")));
-        QVERIFY(desk.window->findChild<QObject *>("offlineHelp")->property("text").toString().contains("restart"));
+#if defined(Q_OS_MACOS)
+        const QString again = "launchctl kickstart";
+#else
+        const QString again = "restart";
+#endif
+        QVERIFY(desk.window->findChild<QObject *>("offlineHelp")->property("text").toString().contains(again));
 
         // It moves again.
         QTRY_COMPARE(desk.fake.waiting(), 0);

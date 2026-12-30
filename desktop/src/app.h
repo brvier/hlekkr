@@ -29,10 +29,10 @@ protected:
 
 // What the QML sees of the C++ side, for the application and for the test
 // that loads the window: daemon, strings, theme, the printer, the view to
-// open on, and the names derived from the project's (as core/brand derives
+// open on, what is macOS's own (mac.h, null elsewhere), and the names derived from the project's (as core/brand derives
 // them).
 inline void exposeToQml(QQmlEngine &engine, Daemon *daemon, Catalog *strings, Theme *theme,
-                        const QString &startView = {}) {
+                        const QString &startView = {}, QObject *mac = nullptr) {
     daemon->setUnreachableText(strings->t("error.daemon"));
     daemon->setSilentText(strings->t("error.silent"));
     daemon->setFailureText(strings->t("error.failed"));
@@ -46,6 +46,7 @@ inline void exposeToQml(QQmlEngine &engine, Daemon *daemon, Catalog *strings, Th
     context->setContextProperty("printer", new Printer(&engine));
     context->setContextProperty("fixedFont", QFontDatabase::systemFont(QFontDatabase::FixedFont));
     context->setContextProperty("startView", startView);
+    context->setContextProperty("mac", mac);
     context->setContextProperty("brand", QVariantMap{
         {"name", BRAND_NAME},
         {"displayName", BRAND_DISPLAY},

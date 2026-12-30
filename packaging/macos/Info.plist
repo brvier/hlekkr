@@ -35,6 +35,24 @@
 	<string>${MACOSX_DEPLOYMENT_TARGET}</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<!-- Why it asks, in the system's questions (French: fr.lproj). The daemon
+	     inside the application asks under the application's name. -->
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_hlekkr._tcp</string>
+	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Hlekkr finds your other devices on the local network and synchronizes with them.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Hlekkr synchronizes the folders you chose on the Desktop.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Hlekkr synchronizes the folders you chose in Documents.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Hlekkr synchronizes the folders you chose in Downloads.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Hlekkr synchronizes the folders you chose on this disk.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>Hlekkr synchronizes the folders you chose on this volume.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSSupportsAutomaticGraphicsSwitching</key>

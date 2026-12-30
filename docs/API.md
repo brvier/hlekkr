@@ -289,3 +289,4 @@ and at most once a minute. The command is `notify-send`, or the one of the optio
 and the text, which may be several lines. When it fails, because no session is open for instance, or
 does not end within ten seconds, what it had to tell is told later: it is tried again after a
 minute, then less and less often, up to an hour.
+On macOS, the desktop application sends those of the problems (D241).

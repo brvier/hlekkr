@@ -6,6 +6,7 @@ import QtQuick.Layouts
 import "Model.js" as Model
 import "Requests.js" as Requests
 import "Icons.js" as Icons
+import "Notices.js" as Notices
 
 // The window: on the left what the daemon knows (its problems, the folders
 // offered to this computer, its folders, the devices of the group), on the
@@ -19,7 +20,8 @@ ApplicationWindow {
     height: 700
     minimumWidth: 720
     minimumHeight: 480
-    visible: true
+    // On a Mac, "mac" says when: not when the session starts the application.
+    visible: !mac
     title: brand.displayName
     color: theme.background
 
@@ -168,6 +170,62 @@ ApplicationWindow {
         say(tr("pair.copied"))
     }
 
+    // What the menu bar of a Mac shows, and the notifications: there the
+    // daemon has no way of its own to send them.
+    property var told: ({})
+
+    function notifyProblems() {
+        if (!mac || !daemon.online) return
+        var checked = Notices.check(told, info.problems, Date.now())
+        told = checked.memory
+        if (checked.waiting) noticeTimer.restart()
+        // Someone looking at the window sees them there.
+        if (win.visible && win.active) return
+        if (checked.notices.length > 3) {
+            mac.notify(brand.displayName, strings.n("state.problem", checked.notices.reduce(function (sum, n) { return sum + n.count }, 0)))
+            return
+        }
+        checked.notices.forEach(function (n) {
+            var p = n.problems[0]
+            if (n.problems.length === 1) {
+                mac.notify(Model.problemHeading(p, win.deviceList, win.tr, win.fmt), Model.problemMeta(p, Date.now(), win.tr, win.fmt))
+                return
+            }
+            var title = Model.problemTitle(p, win.tr)
+            if (p.source) title = (p.sourceName || Model.shortId(p.source)) + " · " + title
+            var lines = n.problems.slice(0, 3).map(function (q) { return Model.problemWhere(q, win.deviceList) || q.message || "" })
+            mac.notify(title, [strings.n("state.problem", n.count)].concat(lines).join("\n"))
+        })
+    }
+
+    onVisibleChanged: {
+        if (!mac) return
+        mac.windowShown(visible)
+        // The application goes on without its window, but not what is secret
+        // in it: the pairing code stops working, the recovery sheet is gone.
+        if (!visible && (view === "pair" || view === "sheet")) choose("", "")
+    }
+    Timer { id: noticeTimer; interval: Notices.LASTS; onTriggered: win.notifyProblems() }
+    Connections {
+        target: mac
+        function onOpenRequested() {
+            win.show()
+            win.raise()
+            win.requestActivate()
+        }
+        function onFailed(error) { daemon.report(error) }
+        // The system has just started the daemon.
+        function onBackgroundChanged() { daemon.refresh() }
+    }
+    Connections {
+        target: mac ? daemon : null
+        function onChanged() {
+            mac.showState(win.syncState, win.stateText)
+            if (daemon.online) mac.updated(win.info.version || "")
+            win.notifyProblems()
+        }
+    }
+
     Timer { interval: 30000; repeat: true; running: true; onTriggered: win.now = Date.now() }
     Timer { id: flashTimer; interval: 2500; onTriggered: win.flash = "" }
     Timer { id: doubleClick; interval: Qt.styleHints.mouseDoubleClickInterval }
@@ -254,6 +312,7 @@ ApplicationWindow {
                 width: Math.min(parent.width - 80, 520)
                 visible: daemon.loaded && !daemon.online
                 spacing: 10
+                readonly property bool ours: !!mac && mac.background !== "none" && mac.background !== "manual"
 
                 Glyph { Layout.alignment: Qt.AlignHCenter; name: "offline"; color: theme.faint; size: 48 }
                 Plain {
@@ -262,15 +321,28 @@ ApplicationWindow {
                     text: win.stateText
                     font.pixelSize: 18
                 }
-                // systemd starts it on Linux, launchd on a Mac.
+                // systemd starts it on Linux. On a Mac the application does,
+                // unless the person installed the launchd agent.
                 readonly property string help: daemon.silent ? "silentHelp" : "offlineHelp"
                 Plain {
                     objectName: "offlineHelp"
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
-                    text: win.tr(Qt.platform.os === "osx" ? "desktop." + parent.help + "Mac" : "state." + parent.help).arg(brand.daemon)
+                    // A daemon that is stuck runs: it is to restart, under
+                    // the name of the agent that started it.
+                    text: parent.ours && !daemon.silent
+                        ? win.tr("mac." + mac.background).arg(mac.background === "on" ? brand.daemon : brand.displayName)
+                        : win.tr(Qt.platform.os === "osx" ? "desktop." + parent.help + "Mac" : "state." + parent.help)
+                            .arg(parent.ours && mac.background === "on" ? brand.name + ".daemon" : brand.daemon)
                     color: theme.dim
+                }
+                Primary {
+                    objectName: "startDaemon"
+                    Layout.alignment: Qt.AlignHCenter
+                    visible: parent.ours && !daemon.silent && (mac.background === "off" || mac.background === "approval")
+                    text: win.tr(parent.ours && mac.background === "approval" ? "mac.settings" : "mac.enable")
+                    onClicked: mac.background === "approval" ? mac.openSettings() : mac.enable()
                 }
             }
 
@@ -601,10 +673,8 @@ ApplicationWindow {
                 }
             }
 
-            Button {
+            Destructive {
                 visible: !!fv.found
-                flat: true
-                Material.foreground: theme.red
                 text: win.tr("manager.stop")
                 onClicked: {
                     var id = fv.f.id
@@ -742,10 +812,8 @@ ApplicationWindow {
             }
 
             Hint { visible: !!dv.found; text: dv.hereOnly || win.tr("manager.revokeHelp"); leftPadding: 0 }
-            Button {
+            Destructive {
                 visible: !!dv.found
-                flat: true
-                Material.foreground: theme.red
                 text: win.tr(dv.hereOnly ? "manager.revokeHere" : "manager.revoke")
                 onClicked: {
                     var id = dv.d.id
@@ -1421,6 +1489,35 @@ ApplicationWindow {
             verticalAlignment: Text.AlignVCenter
             color: primary.enabled ? theme.accentForeground : theme.faint
             font.weight: Font.DemiBold
+        }
+    }
+
+    // Destructive: the button of what stops or removes something, drawn as
+    // macOS draws its own: a compact raised plate, its label in red.
+    component Destructive: Button {
+        id: destructive
+        flat: true
+        topInset: 0
+        bottomInset: 0
+        leftPadding: 14
+        rightPadding: 14
+        topPadding: 5
+        bottomPadding: 5
+        implicitHeight: 30
+        background: Rectangle {
+            radius: 6
+            color: destructive.down ? Qt.tint(theme.rule, Qt.alpha(theme.foreground, 0.18))
+                : destructive.hovered ? Qt.tint(theme.rule, Qt.alpha(theme.foreground, 0.08)) : theme.rule
+            border.width: destructive.visualFocus ? 2 : 1
+            border.color: destructive.visualFocus ? theme.accent : Qt.alpha(theme.foreground, 0.16)
+        }
+        contentItem: Plain {
+            text: destructive.text
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            color: theme.red
+            font.pixelSize: 13
+            font.weight: Font.Medium
         }
     }
 

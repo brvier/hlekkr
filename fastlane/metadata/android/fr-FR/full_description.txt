@@ -4,13 +4,13 @@ Cette application est un appareil d'un groupe. Il lui faut au moins un autre app
 
 Ce qu'elle fait :
 
-* Sauvegarde les photos dès qu'elles sont prises, et indique combien de vos appareils gardent chacune.
+* Sauvegarde les photos dès qu'elles sont prises, et indique combien de vos appareils gardent chacune. Une photo supprimée du téléphone l'est aussi chez eux, où elle reste un an dans la corbeille.
 * Synchronise d'autres dossiers dans les deux sens, en réception seule ou en envoi seul.
 * Relie les appareils par un QR code ou une chaîne, valable cinq minutes et à usage unique. Retirer un appareil le révoque chez tous les autres.
 * Trouve les appareils sur le réseau local. Hors de chez vous, elle les rejoint par un pivot à vous, un Raspberry Pi par exemple.
 * Peut garder des copies chiffrées sur une machine qui n'est pas à vous, qui ne peut ni lire les fichiers ni connaître leurs noms. Une fiche de secours imprimée restaure tout depuis elle.
 * Ne remplace ni ne supprime jamais un fichier sans corbeille, gardée un an. Un fichier modifié sur deux appareils garde ses deux versions. Une suppression en masse attend votre confirmation.
-* Affiche tout état anormal avec ce qui le résout : un conflit, un fichier en erreur, un appareil absent.
+* Affiche tout état anormal, avec ce qui le résout quand une action le peut : un conflit, un fichier en erreur, un appareil absent.
 * Limite les données mobiles : Wi-Fi seulement pour un dossier, taille maximale par fichier, plafond mensuel.
 * Se réveille toutes les 15 minutes et à chaque photo prise, puis se rendort. Rester connecté est une option.
 

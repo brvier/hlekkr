@@ -132,6 +132,25 @@ func TestSimulation(t *testing.T) {
 	runSeed(t, uint64(*oneSeed), mode, *twinFlag, Draw(uint64(*oneSeed)))
 }
 
+// TestSimulationSingleNode checks that a scenario without network links does
+// not try to deliver or partition a message.
+func TestSimulationSingleNode(t *testing.T) {
+	dir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		c, err := NewCluster(1, Options{Nodes: 1, Dir: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		if err := c.Run(120); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Check(); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 // TestSimulationOneTrait gives a few scenarios one trait each: a short run
 // leaves none of them to chance, and a failure names what brings it.
 func TestSimulationOneTrait(t *testing.T) {

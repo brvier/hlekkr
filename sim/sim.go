@@ -248,6 +248,9 @@ func (c *Cluster) step() error {
 			return c.work(n, "scan", 0)
 		}
 	case r < 68:
+		if len(c.links) == 0 {
+			return nil
+		}
 		l := c.links[c.rng.IntN(len(c.links))]
 		dir := c.rng.IntN(2)
 		k, err := c.deliver(l, dir, 1+c.rng.IntN(4))
@@ -264,6 +267,9 @@ func (c *Cluster) step() error {
 		}
 		return c.work(n, "pull", crashAfter)
 	case r < 93:
+		if len(c.links) == 0 {
+			return nil
+		}
 		l := c.links[c.rng.IntN(len(c.links))]
 		if l.up {
 			c.disconnect(l)

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -94,7 +95,10 @@ func TestNestedDiskIsWatched(t *testing.T) {
 		must(t, os.Mkdir(full, 0o755))
 		run("mount", "-t", "tmpfs", "disk", full)
 		run("cp", "-a", kept+"/.", full)
-		run("mount", "--move", full, disk)
+		// Not with mount --move: the one of util-linux 2.39 (Ubuntu 24.04)
+		// moves the disk, then fails, for its table in /run/mount belongs
+		// to the root outside the namespace.
+		must(t, syscall.Mount(full, disk, "", syscall.MS_MOVE, ""))
 		waitFor(t, "what the disk brings", 40*time.Second, func() bool { return indexed(a, "f", "my photos/"+brought) })
 		noticed(t, a, fmt.Sprintf("my photos/album/written%d", i))
 		run("cp", "-a", disk+"/.", kept)
